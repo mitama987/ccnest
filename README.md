@@ -96,6 +96,23 @@ refused, with a reason and exit code 1, when the window has only this one tab
 when the environment variables are missing (a window started before v0.1.51, or
 a shell outside ccnest: restart that window first).
 
+```sh
+ccnest --close --session <uuid>  # close the tab whose Claude session is <uuid> (repeatable)
+```
+
+Since v0.1.55 the tab is decided by **Claude session id** first. Without
+`--session`, `--close` walks up its parent processes to the nearest command line
+with `--session-id <uuid>`, `--resume <uuid>` or `--resume <...>\<uuid>.jsonl`
+(stopping at the window, any `ccnest.exe`, or a parent that is gone). The window
+closes the tab whose pane has one of those sessions — only when exactly one tab
+matches; none or several is refused and nothing closes. `CCNEST_PANE` is used
+only when no session id is found at all (for example a plain shell tab). This
+matters when Claude Code moves a session into a background job: the job is no
+longer a child of ccnest, and its `CCNEST_PANE` can be stale and even name
+another live tab. A window older than v0.1.55 can not read a close-by-session
+request and refuses it (exit code 1, nothing closes) instead of falling back to
+the pane.
+
 ### Add tabs to a running window
 
 ```sh
@@ -489,3 +506,4 @@ ver0.1.51 - 2026-11-23 - `ccnest --close [--after <seconds>]` closes the tab of 
 ver0.1.52 - 2026-11-23 - `--resume-model <model>` after a `--resume` starts that one session on the given model (`claude --resume <id> ... --model <model>`, before the first message if there is one), also through `--add`. For handing work over to a new session on a chosen model (Fable, or Opus when Fable is limited): `ccnest --add --resume <id>=<name> --resume-model fable`. Without it the session keeps the model it had (ccnest never passed a model before, so a handed-over tab started on whatever the resumed session or the settings default was). Misuse (before any `--resume`, empty, a leading `-`, spaces or other symbols) exits with an error before a window opens. E2E `scripts/e2e/add-tab.ps1` checks that `--model fable` reaches only the session that asked. `add-tab.ps1` now starts its throw-away ccnest with no console window (CREATE_NO_WINDOW) like the other tab E2E scripts.
 ver0.1.53 - 2026-11-23 - Two tab-colour fixes. (1) A pane scrolled up into its history kept the status it had when it was last at the bottom, so a tab that was replying while you scrolled stayed 🟢 after the reply ended and only turned 🟨 once you scrolled back down. The status is now judged from the bottom screen on every tick (the scroll position is restored within the same lock, so nothing moves on screen). (2) A reply that ends with a background shell, monitor or agent still running showed 🟢 at once, although the reply itself was waiting to be read. Now, if the reply ends while you are on another tab, that tab is 🟨 until you open it; after that it is 🟢 while the background work runs. A reply that ends while you watch the tab goes straight to 🟢 (user decision: "orange until I've seen it"). `CCNEST_STATUS_TRACE` now prints `status` (shown), `detected` (read from the screen), `unseen` and `scroll`. E2E `scripts/e2e/unseen-turn-end.ps1` (fake claude `turn-end-shim.ps1`, no window); the inner input helper of `dblclick-rename-tab.ps1` gained `wheelup:c,r,count`.
 ver0.1.54 - 2026-11-24 - A tab stayed 🟨 although a background agent was still running: some turns end without the `Waiting for … to finish` line above the prompt box (seen with Claude Code v2.1.331), and a background agent shows no footer pill, so nothing said "background". ccnest now also reads the agent list under the footer: a row ending in elapsed time and token count (`◯ general-purpose  …  2m 17s · ↓ 116.0k tokens`) means an agent is running, and the tab is 🟢 (the list disappears when the agent finishes; a "waiting for your decision" section and the "orange until seen" rule still win). The same row now also keeps a held tab's Claude alive: before, `Alt+C` on such a tab stopped Claude together with its background agent. E2E `scripts/e2e/agent-list-waiting.ps1` (fake claude, no window: verdict and hold) and `scripts/e2e/agent-list-real.ps1` (real claude, no window: captures the screens the tests are built from).
+ver0.1.55 - 2026-12-02 - `ccnest --close` decides the tab by Claude session id. When Claude Code moved a session into a background job, the job (no longer a child of ccnest) kept the old `CCNEST_PANE`; the pane was gone, so `--close` was refused, and a stale id could have named another live tab. Now `--close` takes `--session <uuid>` (repeatable) or walks up its parent processes to the nearest command line with `--session-id` / `--resume <uuid>` / `--resume <...>\<uuid>.jsonl` (new `src/ancestry.rs`: Toolhelp + GetProcessTimes + NtQueryInformationProcess, no new crate; stops at the window, any ccnest.exe, a gone, reused or unreadable parent). The window closes the tab whose pane has one of those sessions only when exactly one tab matches (none / several: refused, nothing closes); `CCNEST_PANE` is used only when no session is found. A close-by-session request carries no `pane`, so a window older than v0.1.55 can not read it and refuses it instead of closing by the stale pane. The reply line says which tab, decided by session or pane. E2E `scripts/e2e/close-tab.ps1` gains the stale-pane, background-job, no-match and explicit `--session` cases and an optional `-OldExe` check.

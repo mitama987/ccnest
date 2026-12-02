@@ -15,7 +15,7 @@ use crate::pane::status::{
     unseen_turn_end, ClaudeStatus,
 };
 use crate::pane::{Pane, PaneId};
-use crate::remote::{self, CloseReply, CloseRequest, Inbox, Reply};
+use crate::remote::{self, CloseReply, CloseRequest, Inbox, Reply, Request};
 use crate::sidebar::SidebarState;
 use crate::wake::{WakeRx, WakeTx};
 
@@ -659,7 +659,9 @@ impl App {
         let mut added = 0;
         for inc in incoming {
             let reply = match inc.request {
-                Ok(req) if req.close.is_some() => self.accept_close(req.close.unwrap()),
+                Ok(Request {
+                    close: Some(close), ..
+                }) => self.accept_close(close),
                 Ok(req) => {
                     // シェルに切り戻したペインのセッションは「開いている」に数えない。
                     let open: HashSet<Uuid> = self
@@ -698,10 +700,33 @@ impl App {
         true
     }
 
-    /// `ccnest --close` の依頼 1 件を受け付ける。そのペインが窓にあり、閉じても窓に
-    /// タブが残るなら期限を積み、返事に秒数とタブ名を入れる。断るときは `error` に理由。
+    /// `ccnest --close` の依頼 1 件を受け付ける。閉じるタブはセッションで決め、候補が
+    /// 無い依頼だけペインで決める ([`remote::pick_close_pane`])。そのタブが窓にあり、閉じても
+    /// 窓にタブが残るなら期限を積み、返事に秒数・タブ名・決め方を入れる。断るときは
+    /// `error` に理由 (何も閉じない)。
     fn accept_close(&mut self, close: CloseRequest) -> Reply {
-        let idx = self.tab_index_of_pane(close.pane);
+        let all = &self.panes;
+        let panes: Vec<(usize, PaneId, Uuid)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .flat_map(|(i, t)| {
+                t.layout
+                    .leaves()
+                    .into_iter()
+                    .filter_map(move |p| Some((i, p, all.get(&p)?.session_id)))
+            })
+            .collect();
+        let pick = match remote::pick_close_pane(&close, &panes) {
+            Ok(pick) => pick,
+            Err(e) => {
+                return Reply {
+                    error: Some(e),
+                    ..Reply::default()
+                }
+            }
+        };
+        let idx = self.tab_index_of_pane(pick.pane);
         if let Err(e) = remote::check_close(idx.is_some(), self.tabs.len()) {
             return Reply {
                 error: Some(e),
@@ -714,7 +739,7 @@ impl App {
         let tab_title = self.tab_display_name(idx);
         remote::schedule_close(
             &mut self.pending_closes,
-            close.pane,
+            pick.pane,
             Instant::now() + Duration::from_secs(close.after_secs),
         );
         self.set_notice(format!(
@@ -725,6 +750,8 @@ impl App {
             close: Some(CloseReply {
                 after_secs: close.after_secs,
                 tab_title,
+                session: pick.session,
+                pane: Some(pick.pane),
             }),
             ..Reply::default()
         }
@@ -2311,3 +2338,7 @@ mod tests {
 //                        accept_close() (pane must be in the window and not its last tab),
 //                        which queues it in pending_closes; process_pending_closes() (2 s tick)
 //                        closes the tab with close_tab() once the deadline passes.
+// ver0.25 - 2026-12-02 - accept_close() decides the tab by session id first
+//                        (remote::pick_close_pane over every pane's session_id: exactly one
+//                        tab or refuse) and by pane only when the request has no session;
+//                        the reply names the matched session / pane.

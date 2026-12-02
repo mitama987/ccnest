@@ -1,6 +1,6 @@
 [package]
 name = "ccnest"
-version = "0.1.54"
+version = "0.1.55"
 edition = "2021"
 description = "Claude Code-aware terminal multiplexer (Windows first)"
 license = "MIT"
@@ -44,6 +44,8 @@ windows-sys = { version = "0.52", features = [
     # Ctrl+V: クリップボードに画像 (CF_DIB/CF_BITMAP) があるかを IsClipboardFormatAvailable で見る。
     "Win32_System_DataExchange",
     "Win32_System_Ole",
+    # `ccnest --close`: 親プロセスのコマンドラインを読む (NtQueryInformationProcess)。
+    "Wdk_System_Threading",
 ] }
 
 [dependencies.git2]
