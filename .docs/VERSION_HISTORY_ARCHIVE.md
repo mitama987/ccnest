@@ -5,6 +5,30 @@
 
 ---
 
+## 2026-12-02 — ペインの ConPTY の大きさのずれを、タブが前面に来たときに戻す（v0.1.56）
+
+ブランチ: `fix/pane-size-resync`
+
+### 背景
+2026-12-02 の実例: あるタブの画面が崩れた。ペインは 121 桁で描いているのに ConPTY は 120 桁だった。ConPTY は最終列まで埋まった行を改行なしで送り、端末の自動折り返しに任せるので、行が 1 つごとに 1 桁ずつ前へ詰まる。中のアプリが `mode con cols=…` を打つ・`ESC[8;行;桁t` を書くと ConPTY の大きさは変わるが、ConPTY は ccnest へ何も知らせてこない（`ESC[8;…t` が来るのは起動直後の 1 回だけ・`CCNEST_PTY_DUMP` で確認）。ccnest は描く矩形が変わったときしか大きさを送らない（`Pane::resize_if_changed`）ので、ずれたままになっていた。出力から気づく直しは成り立たない。
+
+### 変更
+- `src/pane/pty.rs`: `PtyHandle::resize` が送れたか（ロック取得と `ResizePseudoConsole` の成否）を返す
+- `src/pane/mod.rs`: `resize_if_changed` は送れなかったとき `last_size` を更新しない（次の描画でもう一度送る）。戻り値は parser の大きさが変わったか（送り損ねが続いても描き直しを回し続けない）。`resend_size()` で `last_size` を PTY へだけ送り直す（parser は触らない・眠っているペイン／大きさ未定は何もしない）
+- `src/event.rs`: 描画のあと、描いたペインの id の組が前回の描画と違う（＝前面のタブが替わった最初の描画）とき、そのペインへ送り直す（純粋関数 `resync_due`・起動直後の最初の描画は送らない）。入力トレースに `pane_resync why=tab pane=N RxC ok=..`
+
+### 2 秒 tick では送り直さない（実測）
+ずれていない ConPTY へ同じ大きさを送り直すと、ConPTY は画面をまるごと描き直して送ってくる。場面 still（25x118）で 2 秒ごとに送り直した版を 20 秒置いたら、生バイトが 1 回 826 バイトずつ増えた（計 8260 バイト・中身は `ESC[?25l ESC[H` から全行）。毎 tick の描き直しになるので tick の送り直しは入れず、タブが替わったときだけにした。
+
+### テスト
+- 単体: `resync_due`（最初の描画・タブが替わった・同じタブ・描いたペインなし）、`drawn_pane_ids`、`apply_size`（送り損ねたら `last_size` は変わらず次で送る）、`resend_size`（眠っているペイン）、`PtyHandle::resize` が生きている ConPTY で true。`cargo test` 計 553 件
+- E2E `scripts/e2e/pane-size-resync.ps1`（窓なし・ASCII のみ・偽 claude `pane-size-resync-shim.ps1`）: modecon／esc はずらしてから 3 秒（tick 1 回以上）ずれたまま → Ctrl+T → Alt+Left で 67／104 ms 後にペインの大きさ（118x25）へ戻り、L01〜L06 が 1 行ずつ並ぶ。still はタブが前面のまま 7 秒、送り直し 0・生バイトの増え 0、そのあとタブを替えても行は並んだまま
+
+### 残る制限
+- タブを替えるまでは、ずれたまま（前面のタブの中でずれた場合は、別のタブへ行って戻ると直る）
+
+---
+
 ## 2026-12-02 — `ccnest --close` をセッション id でタブを決める形に（v0.1.55）
 
 ブランチ: `fix/close-by-session`

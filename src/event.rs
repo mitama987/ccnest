@@ -44,6 +44,8 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
     // サイドバー表示遷移の検知用。非表示中は 2 秒 tick の git status walk を
     // 止めるため、表示された瞬間にここで 1 回だけ即時 refresh する。
     let mut sidebar_was_visible = app.sidebar.visible;
+    // 前回の描画で描いたペイン (前面のタブが替わったかの判定用・`resync_due`)。
+    let mut drawn_panes: Option<Vec<PaneId>> = None;
 
     let rx = app
         .take_wake_rx()
@@ -106,6 +108,14 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
                 dirty = true;
                 input_dirty = true;
             }
+            // 中のアプリが ConPTY の大きさを変えても (`mode con`・`ESC[8;行;桁t`)
+            // ConPTY は何も知らせてこないので、前面のタブが替わった最初の描画で、
+            // 描いたペインへ覚えている大きさを送り直す。
+            let now_drawn = drawn_pane_ids(&pane_rects);
+            if resync_due(drawn_panes.as_deref(), &now_drawn) {
+                resend_pane_sizes(&app, &now_drawn, "tab");
+            }
+            drawn_panes = Some(now_drawn);
             if latency_trace_enabled() {
                 trace_latency_after_draw(&mut app);
             }
@@ -437,6 +447,39 @@ fn sync_pane_sizes(app: &mut App, pane_rects: &HashMap<PaneId, Rect>) -> bool {
         }
     }
     changed
+}
+
+/// 描画で描いたペインの id (並べ替え済み)。前面のタブが替わったかの比較に使う。
+fn drawn_pane_ids(pane_rects: &HashMap<PaneId, Rect>) -> Vec<PaneId> {
+    let mut ids: Vec<PaneId> = pane_rects.keys().copied().collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// 純粋判定: この描画のあとで、描いたペインへ大きさを送り直すか。描いたペインが
+/// 前回の描画と違う (= 前面のタブが替わった最初の描画) ときだけ送る。
+/// - 起動直後の最初の描画 (`prev` が None) は、`sync_pane_sizes` が送ったばかり
+///   なので送らない。描いたペインが無ければ送らない
+/// - 2 秒 tick ごとには送らない: ずれていない ConPTY へ同じ大きさを送っても、
+///   ConPTY は画面をまるごと描き直して送ってくる (2026-12-02 の実測で 25x118 の
+///   ペインに 1 回 826 バイト・`ESC[?25l ESC[H` から全行)
+fn resync_due(prev: Option<&[PaneId]>, drawn: &[PaneId]) -> bool {
+    !drawn.is_empty() && prev.is_some_and(|p| p != drawn)
+}
+
+/// 描いたペインへ、覚えている大きさを PTY へだけ送り直す (`Pane::resend_size`)。
+/// 入力トレースが有効なら 1 ペイン 1 行 `pane_resync why=<why> pane=<id> <rows>x<cols> ok=<bool>`。
+fn resend_pane_sizes(app: &App, drawn: &[PaneId], why: &str) {
+    for pid in drawn {
+        let Some(pane) = app.panes.get(pid) else {
+            continue;
+        };
+        if let Some(((r, c), ok)) = pane.resend_size() {
+            if input_trace_enabled() {
+                trace_append_line(&format!("pane_resync why={why} pane={pid} {r}x{c} ok={ok}"));
+            }
+        }
+    }
 }
 
 /// 純粋判定: 保留中の plain Up/Down (Defer) を実キーとして確定フラッシュすべきか。
@@ -5553,6 +5596,41 @@ mod tests {
         );
     }
 
+    // -- resync_due --
+
+    /// 起動直後の最初の描画は送らない (sync_pane_sizes が送ったばかり)。
+    #[test]
+    fn resync_due_skips_the_first_draw() {
+        assert!(!resync_due(None, &[1, 2]));
+    }
+
+    /// 前面のタブが替わった (描いたペインが前回と違う) 最初の描画で 1 回だけ送る。
+    /// 同じタブを描き続けている間は送らない (同じ大きさでも ConPTY が描き直すため)。
+    #[test]
+    fn resync_due_sends_once_when_the_drawn_tab_changes() {
+        assert!(resync_due(Some(&[1, 2]), &[3]));
+        assert!(!resync_due(Some(&[3]), &[3]));
+        assert!(resync_due(Some(&[3]), &[1, 2]));
+    }
+
+    /// 描いたペインが無ければ送らない。
+    #[test]
+    fn resync_due_needs_a_drawn_pane() {
+        assert!(!resync_due(Some(&[1]), &[]));
+    }
+
+    #[test]
+    fn drawn_pane_ids_are_sorted() {
+        let r = Rect {
+            x: 0,
+            y: 0,
+            w: 10,
+            h: 5,
+        };
+        let m: HashMap<PaneId, Rect> = [(7, r), (2, r), (5, r)].into_iter().collect();
+        assert_eq!(drawn_pane_ids(&m), vec![2, 5, 7]);
+    }
+
     // -- pending_arrow_expired --
 
     /// 窓ちょうど (経過 == PAIR_WINDOW) はまだフラッシュしない。classify_arrow の
@@ -5953,3 +6031,13 @@ mod tests {
 //                        `wake_pane id=N woke=..`.
 // ver0.27 - 2026-11-23 - The 2 s tick calls app.process_pending_closes() right after
 //                        accept_remote_requests() (`ccnest --close`).
+// ver0.28 - 2026-12-02 - Pane size re-sync: after the first draw of a newly
+//                        fronted tab (the drawn pane ids differ from the last
+//                        draw), the drawn panes get their last size sent to
+//                        the PTY again (pure resync_due / Pane::resend_size).
+//                        The app inside can change the ConPTY size (mode con,
+//                        ESC[8;r;ct) and ConPTY never tells ccnest; rows that
+//                        fill the last column then wrap one column early. Not
+//                        on the 2 s tick: ConPTY repaints the whole screen even
+//                        for the same size (826 bytes for 25x118 measured).
+//                        Trace: `pane_resync why=tab pane=N RxC ok=..`.
