@@ -4,11 +4,22 @@
 #   modecon = `mode con cols=<C> lines=<rows>` first: the ConPTY's size is changed from inside
 #   esc     = write ESC[8;<rows>;<C>t to the output first (how a relayed "resize the window"
 #             request from a background job's PTY would arrive)
+# After the change it notes the console size every 100 ms until the file -Go exists (the test
+# switches tabs meanwhile), then draws the rows.
 # The rows are exactly the console width each and are written back to back with no CR/LF,
 # so the console wraps them itself and ConPTY sends them WITHOUT a newline (the terminal has
 # to autowrap them at the same width - the bug shows when it does not).
 # -Log gets one line per step: "<time> <step> <WindowWidth> <WindowHeight> <BufferWidth> <BufferHeight>".
-param([string]$Mode = 'still', [string]$Log)
+# Only the first fake of a run does this; a fake started in a tab the test opened (Ctrl+T)
+# just waits quietly.
+param([string]$Mode = 'still', [string]$Log, [string]$Go)
+try {
+  $first = [IO.File]::Open($Log + '.first', 'CreateNew')
+  $first.Close()
+} catch {
+  Start-Sleep -Seconds 900
+  exit 0
+}
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -42,8 +53,9 @@ if ($Mode -eq 'modecon') {
   [Console]::Write("$([char]27)[8;$h0;$($target)t")
   Note 'shifted'
 }
-# Watch the console size for 2.5 s (every 100 ms).
-foreach ($i in 1..25) { Start-Sleep -Milliseconds 100; Note 'tick' }
+# Watch the console size every 100 ms until the test says go (at most 60 s).
+$deadline = (Get-Date).AddSeconds(60)
+while (-not (Test-Path $Go) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100; Note 'tick' }
 $w = [Console]::WindowWidth
 [Console]::Clear()
 $s = ''

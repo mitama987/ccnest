@@ -103,15 +103,22 @@ impl PtyHandle {
         }
     }
 
-    pub fn resize(&self, rows: u16, cols: u16) {
-        if let Ok(guard) = self.inner.lock() {
-            let _ = guard.master.resize(PtySize {
+    /// ConPTY の大きさを (rows, cols) にする。送れたら true (ロックが取れない・
+    /// `ResizePseudoConsole` が失敗したら false。呼び出し側は覚えた大きさを
+    /// 更新せず、次の描画でもう一度送る)。
+    pub fn resize(&self, rows: u16, cols: u16) -> bool {
+        let Ok(guard) = self.inner.lock() else {
+            return false;
+        };
+        guard
+            .master
+            .resize(PtySize {
                 rows,
                 cols,
                 pixel_width: 0,
                 pixel_height: 0,
-            });
-        }
+            })
+            .is_ok()
     }
 
     /// 子プロセスを子孫ごと終了させる。portable-pty の `Child::kill` は直下の子
@@ -603,6 +610,19 @@ mod tests {
         assert!(left.is_empty(), "still alive after kill: {left:?}");
     }
 
+    /// 生きている ConPTY への resize は送れたこと (true) を返す。
+    #[cfg(windows)]
+    #[test]
+    fn resize_reports_success_on_a_live_conpty() {
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(24, 80, 1000)));
+        let mut cmd = CommandBuilder::new("cmd.exe");
+        cmd.args(["/c", "ping -n 30 127.0.0.1"]);
+        let h = PtyHandle::spawn(cmd, parser, ReaderHooks::default()).expect("spawn");
+        assert!(h.resize(30, 100));
+        assert!(h.resize(30, 100), "the same size can be sent again");
+        h.kill();
+    }
+
     /// Job に入れられなかったときの代替経路 (`kill_descendants`) 単体。
     #[cfg(windows)]
     #[test]
@@ -627,6 +647,10 @@ mod tests {
 }
 
 // Version History
+// ver0.4 - 2026-12-02 - PtyHandle::resize returns whether the size was sent
+//                       (lock taken and ResizePseudoConsole succeeded), so the
+//                       pane keeps its last size unchanged on failure and
+//                       sends it again on the next draw (v0.1.56).
 // ver0.3 - 2026-10-27 - CCNEST_PTY_DUMP=<path> appends each pane's raw ConPTY
 //                       output bytes, unescaped, to <path> (for test
 //                       fixtures). `1` / empty / `true` / `on` keep the escaped

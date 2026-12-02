@@ -202,18 +202,52 @@ impl Pane {
     /// 描画クロージャから毎フレーム無条件に呼ばれ、同サイズでも
     /// `ResizePseudoConsole` (conhost 側は console lock + 再描画トリガ) と
     /// vt100 `set_size` (全行 resize) を 33 回/秒払っていた。適用したら true。
+    ///
+    /// PTY へ送れなかったとき (`PtyHandle::resize` が false) は `last_size` を
+    /// 更新しないので、次の描画でもう一度送る。戻り値は parser の大きさが
+    /// 変わったか (送り損ねが続いても描き直しを回し続けないため)。
     pub fn resize_if_changed(&mut self, rows: u16, cols: u16) -> bool {
+        self.apply_size(rows, cols, |me, r, c| {
+            me.pty.as_ref().is_none_or(|p| p.resize(r, c))
+        })
+    }
+
+    /// [`Pane::resize_if_changed`] の本体。`send` は PTY へ送って成否を返す
+    /// (眠っているペインは送り先が無いので true)。テストで失敗を差し込むため
+    /// に分けてある。
+    fn apply_size(
+        &mut self,
+        rows: u16,
+        cols: u16,
+        send: impl FnOnce(&Self, u16, u16) -> bool,
+    ) -> bool {
         let Some((r, c)) = next_size(self.last_size, rows, cols) else {
             return false;
         };
-        if let Some(pty) = &self.pty {
-            pty.resize(r, c);
-        }
+        let sent = send(self, r, c);
+        let mut parser_changed = false;
         if let Ok(mut p) = self.parser.lock() {
-            p.set_size(r, c);
+            if p.screen().size() != (r, c) {
+                p.set_size(r, c);
+                parser_changed = true;
+            }
         }
-        self.last_size = Some((r, c));
-        true
+        if sent {
+            self.last_size = Some((r, c));
+        }
+        parser_changed
+    }
+
+    /// いま覚えている大きさ (`last_size`) を、PTY へだけもう一度送る。中のアプリが
+    /// `mode con` や `ESC[8;行;桁t` で ConPTY の大きさを変えても ConPTY は
+    /// ccnest へ何も知らせてこないので、ずれたままにしないために前面のタブが
+    /// 替わったときと 2 秒 tick で呼ぶ (event.rs)。parser は触らない。眠っている
+    /// ペイン・まだ大きさを決めていないペインでは何もしない。送ったら
+    /// Some((送った (rows, cols), 送れたか))、送らなかったら None。
+    pub fn resend_size(&self) -> Option<((u16, u16), bool)> {
+        let pty = self.pty.as_ref()?;
+        let size = self.last_size?;
+        Some((size, pty.resize(size.0, size.1)))
     }
 
     /// 子プロセスへ書く。眠っているペインでは何もしない。
@@ -297,7 +331,45 @@ impl Pane {
 
 #[cfg(test)]
 mod tests {
-    use super::next_size;
+    use super::{next_size, Pane};
+
+    fn dormant_pane() -> Pane {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        Pane::dormant(1, std::path::Path::new("."), uuid::Uuid::nil(), tx)
+    }
+
+    #[test]
+    fn failed_send_keeps_last_size_so_the_next_draw_sends_again() {
+        let mut pane = dormant_pane();
+        // 送れなかった: 覚えた大きさは変えない (parser は新しい大きさ)。
+        assert!(pane.apply_size(30, 100, |_, _, _| false));
+        assert_eq!(pane.last_size, None);
+        assert_eq!(pane.parser.lock().unwrap().screen().size(), (30, 100));
+        // 次の描画でもう一度送る。parser は同じ大きさなので描き直しは求めない。
+        let mut tried = None;
+        assert!(!pane.apply_size(30, 100, |_, r, c| {
+            tried = Some((r, c));
+            true
+        }));
+        assert_eq!(tried, Some((30, 100)));
+        assert_eq!(pane.last_size, Some((30, 100)));
+        // 送れたあとは同じ大きさでは送らない。
+        let mut called = false;
+        assert!(!pane.apply_size(30, 100, |_, _, _| {
+            called = true;
+            true
+        }));
+        assert!(!called);
+    }
+
+    #[test]
+    fn resend_size_does_nothing_for_a_sleeping_pane() {
+        let mut pane = dormant_pane();
+        assert_eq!(pane.resend_size(), None, "no size decided yet");
+        assert!(pane.resize_if_changed(30, 100));
+        assert_eq!(pane.last_size, Some((30, 100)), "asleep: nothing to fail");
+        assert_eq!(pane.resend_size(), None, "asleep: no PTY to send to");
+    }
 
     #[test]
     fn next_size_is_none_when_unchanged() {
@@ -319,6 +391,12 @@ mod tests {
 }
 
 // Version History
+// ver0.7 - 2026-12-02 - resize_if_changed keeps last_size when the PTY resize
+//                       failed (sent again on the next draw) and returns
+//                       whether the parser size changed. resend_size() sends
+//                       last_size to the PTY only (the app inside can change
+//                       the ConPTY size with `mode con` / ESC[8;r;ct and
+//                       ConPTY never tells ccnest) (v0.1.56).
 // ver0.6 - 2026-11-23 - Pane::spawn_with / respawn_as_shell pass the pane id to spawn_claude /
 //                       spawn_shell so the child gets `CCNEST_PANE=<id>` (`ccnest --close`).
 // ver0.5 - 2026-11-21 - DORMANT_HINT names the key that wakes the pane (Alt+C;
