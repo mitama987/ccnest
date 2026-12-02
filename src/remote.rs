@@ -15,8 +15,11 @@
 //!   「この窓」に届く。
 //!
 //! `ccnest --close [--after <秒>]` も同じ依頼ファイルで届く ([`CloseRequest`])。
-//! 宛先は `CCNEST_PID` と、ペインの子へ渡す `CCNEST_PANE=<ペイン id>`
-//! ([`PANE_ENV`]) の組。窓は「そのペインのあるタブ」を `after` 秒後に閉じる。
+//! 宛先の窓は `CCNEST_PID`。タブはセッション id で決める (`--session <uuid>` か、
+//! 親プロセスをたどって拾ったもの・[`crate::ancestry`])。候補が無いときだけ、ペインの
+//! 子へ渡す `CCNEST_PANE=<ペイン id>` ([`PANE_ENV`]) で決める (裏のジョブに移った
+//! セッションでは `CCNEST_PANE` が古く、別のタブを指すことがあるため)。窓はそのタブを
+//! `after` 秒後に閉じる。
 
 use std::collections::HashSet;
 use std::fs;
@@ -41,10 +44,17 @@ pub const PANE_ENV: &str = "CCNEST_PANE";
 /// 送る側が受け取らなかった `.done` を窓側が片付けるまでの時間。
 const STALE_REPLY: Duration = Duration::from_secs(60);
 
-/// 「このペインのあるタブを `after_secs` 秒後に閉じて」(`ccnest --close`)。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// 「このタブを `after_secs` 秒後に閉じて」(`ccnest --close`)。タブの決め方は 2 通り:
+/// - `sessions` が空でない: そのセッションを持つタブ (ちょうど 1 つのときだけ)。
+///   このとき `pane` は送らない。v0.1.54 以前の窓は `pane` の無い依頼を読めずに
+///   断る (古い `CCNEST_PANE` で別のタブを閉じさせない)。
+/// - `sessions` が空: `pane` のあるタブ (v0.1.51〜 の形と同じ JSON)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloseRequest {
-    pub pane: PaneId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<Uuid>,
     pub after_secs: u64,
 }
 
@@ -65,6 +75,12 @@ pub struct CloseReply {
     pub after_secs: u64,
     /// 閉じるタブの表示名。
     pub tab_title: String,
+    /// セッションで決めたときの、一致したセッション (v0.1.55 から)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Uuid>,
+    /// 閉じるタブのペイン (v0.1.55 から)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<PaneId>,
 }
 
 /// 開かなかった理由。
@@ -167,6 +183,105 @@ pub fn resolve_close_target(
         .parse::<PaneId>()
         .map_err(|e| anyhow!("{PANE_ENV} がペイン id ではありません ({pane:?}): {e}"))?;
     Ok((pid, pane))
+}
+
+/// 純粋 (送る側): `--close` の依頼を組む。セッションの候補 (`--session` か、親を
+/// たどって拾ったもの) があればセッションで決める依頼 (`pane` は送らない)、無ければ
+/// 今までどおり [`PANE_ENV`] で決める依頼。宛先の窓はどちらも [`PID_ENV`]。
+pub fn close_request(
+    pid_env: Option<&str>,
+    pane_env: Option<&str>,
+    sessions: Vec<Uuid>,
+    after_secs: u64,
+) -> Result<(u32, CloseRequest)> {
+    if sessions.is_empty() {
+        let (pid, pane) = resolve_close_target(pid_env, pane_env)?;
+        return Ok((
+            pid,
+            CloseRequest {
+                pane: Some(pane),
+                sessions,
+                after_secs,
+            },
+        ));
+    }
+    let pid = pid_env
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| {
+            anyhow!(
+                "宛先の窓の目印 ({PID_ENV}) がありません。ccnest の窓のタブの中 (またはそこから移った裏のジョブ) から打ってください"
+            )
+        })?;
+    let pid = pid
+        .parse::<u32>()
+        .map_err(|e| anyhow!("{PID_ENV} が pid ではありません ({pid:?}): {e}"))?;
+    Ok((
+        pid,
+        CloseRequest {
+            pane: None,
+            sessions,
+            after_secs,
+        },
+    ))
+}
+
+/// 窓側が決めた「閉じるタブ」。`pane` はそのタブのペイン (予約はペインで持つ)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClosePick {
+    pub pane: PaneId,
+    /// セッションで決めたときの、一致したセッション。ペインで決めたら None。
+    pub session: Option<Uuid>,
+}
+
+/// 純粋 (窓側): 閉じるタブを決める。`panes` は窓の全ペインの (タブ番号, ペイン id,
+/// セッション id)。
+/// - セッションの候補があるとき: 候補のどれかを持つタブが**ちょうど 1 つ**ならそのタブ
+///   (`pane` が別のペインを指していても見ない)。0 個・2 個以上は断る (何も閉じない)。
+/// - 候補が無いとき: `pane` (ペインがあるかは後の [`check_close`] が見る)。
+pub fn pick_close_pane(
+    close: &CloseRequest,
+    panes: &[(usize, PaneId, Uuid)],
+) -> Result<ClosePick, String> {
+    if close.sessions.is_empty() {
+        return close
+            .pane
+            .map(|pane| ClosePick {
+                pane,
+                session: None,
+            })
+            .ok_or_else(|| "閉じるタブの目印 (セッションもペインも) がありません".to_string());
+    }
+    let hits: Vec<&(usize, PaneId, Uuid)> = panes
+        .iter()
+        .filter(|(_, _, sid)| close.sessions.contains(sid))
+        .collect();
+    let mut tabs: Vec<usize> = hits.iter().map(|(tab, _, _)| *tab).collect();
+    tabs.sort_unstable();
+    tabs.dedup();
+    let short = |ids: &[Uuid]| {
+        ids.iter()
+            .map(|id| id.to_string()[..8].to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match tabs.len() {
+        0 => Err(format!(
+            "セッション {} のタブはこの窓にありません (何も閉じません)",
+            short(&close.sessions)
+        )),
+        1 => {
+            let (_, pane, session) = hits[0];
+            Ok(ClosePick {
+                pane: *pane,
+                session: Some(*session),
+            })
+        }
+        n => Err(format!(
+            "セッション {} のタブがこの窓に {n} 個あります (どれか決められないので何も閉じません)",
+            short(&close.sessions)
+        )),
+    }
 }
 
 /// 純粋 (窓側): 閉じる予約を受け付けてよいか。`pane_exists` はそのペインが窓に
@@ -375,9 +490,16 @@ pub fn format_reply(pid: u32, specs: &[ResumeSpec], reply: &Reply) -> String {
     out
 }
 
-/// `--close` の返事の表示。受け付けたら 1 行、断られたら理由 (Err 側で返す)。
-pub fn format_close_reply(pid: u32, reply: &Reply) -> Result<String> {
+/// `--close` の返事の表示。受け付けたら 1 行 (どのタブを・何で決めて・何秒後に)、
+/// 断られたら理由 (Err 側で返す)。`request` は送った依頼。
+pub fn format_close_reply(pid: u32, request: &CloseRequest, reply: &Reply) -> Result<String> {
     if let Some(e) = &reply.error {
+        // v0.1.54 以前の窓は、セッションで決める依頼 (pane なし) を読めずに断る。
+        if !request.sessions.is_empty() && e.contains("missing field `pane`") {
+            return Err(anyhow!(
+                "ccnest {pid}: この窓は v0.1.55 より前の古い版で、セッションでタブを決める --close を読めません (何も閉じていません)。窓を開き直してから打ってください"
+            ));
+        }
         return Err(anyhow!("ccnest {pid}: タブを閉じられません: {e}"));
     }
     let Some(close) = &reply.close else {
@@ -385,8 +507,13 @@ pub fn format_close_reply(pid: u32, reply: &Reply) -> Result<String> {
             "ccnest {pid}: 返事に閉じる予約がありません (--close に対応していない古い版かもしれません)"
         ));
     };
+    let by = match (close.session, request.pane) {
+        (Some(sid), _) => format!("セッション {} で決定", &sid.to_string()[..8]),
+        (None, Some(pane)) => format!("ペイン {} で決定", close.pane.unwrap_or(pane)),
+        (None, None) => "決め方不明".to_string(),
+    };
     Ok(format!(
-        "ccnest {pid}: このタブ「{}」を {} 秒後に閉じます (Ctrl+Shift+T で開き直せます)",
+        "ccnest {pid}: タブ「{}」を {} 秒後に閉じます ({by}・Ctrl+Shift+T で開き直せます)",
         close.tab_title, close.after_secs
     ))
 }
@@ -472,6 +599,7 @@ mod tests {
     const A: &str = "7f460491-997d-48bd-9118-497e59f4bc95";
     const B: &str = "d86c5a88-97f6-4d96-a6c1-5433ec41d932";
     const C: &str = "0b0c3f0e-6a55-4b61-9d0a-2f1f3b8f7a11";
+    const D: &str = "1e2d3c4b-5a69-4788-97a6-b5c4d3e2f1a0";
 
     fn id(s: &str) -> Uuid {
         Uuid::parse_str(s).unwrap()
@@ -831,18 +959,49 @@ mod tests {
         assert_eq!(pending, vec![(3, t0 + Duration::from_secs(9))]);
     }
 
+    fn by_pane(pane: PaneId, after_secs: u64) -> CloseRequest {
+        CloseRequest {
+            pane: Some(pane),
+            sessions: Vec::new(),
+            after_secs,
+        }
+    }
+
+    fn by_sessions(ids: &[&str], after_secs: u64) -> CloseRequest {
+        CloseRequest {
+            pane: None,
+            sessions: ids.iter().map(|s| id(s)).collect(),
+            after_secs,
+        }
+    }
+
+    fn reply_ok(title: &str, after_secs: u64) -> CloseReply {
+        CloseReply {
+            after_secs,
+            tab_title: title.to_string(),
+            session: None,
+            pane: None,
+        }
+    }
+
     /// 閉じる依頼・返事の JSON は往復でき、足す依頼 (旧形式) も欠けた項目を既定値で読める。
     #[test]
     fn close_request_and_reply_json_round_trip() {
-        let req = Request {
-            close: Some(CloseRequest {
-                pane: 12,
-                after_secs: 5,
-            }),
+        for close in [by_pane(12, 5), by_sessions(&[A, B], 5)] {
+            let req = Request {
+                close: Some(close),
+                ..Request::default()
+            };
+            let text = serde_json::to_string(&req).unwrap();
+            assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), req);
+        }
+        // ペインで決める依頼の JSON は v0.1.51〜v0.1.54 と同じ形 (古い窓もそのまま読める)。
+        let text = serde_json::to_string(&Request {
+            close: Some(by_pane(12, 5)),
             ..Request::default()
-        };
-        let text = serde_json::to_string(&req).unwrap();
-        assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), req);
+        })
+        .unwrap();
+        assert_eq!(text, r#"{"resumes":[],"close":{"pane":12,"after_secs":5}}"#);
         // 旧形式 (resumes だけ) は close 無しで読める。
         let old: Request =
             serde_json::from_str(&format!(r#"{{"resumes":[{{"session_id":"{A}"}}]}}"#)).unwrap();
@@ -858,13 +1017,149 @@ mod tests {
 
         let reply = Reply {
             close: Some(CloseReply {
-                after_secs: 5,
-                tab_title: "Affilia P1".to_string(),
+                session: Some(id(A)),
+                pane: Some(3),
+                ..reply_ok("Affilia P1", 5)
             }),
             ..Reply::default()
         };
         let back: Reply = serde_json::from_str(&serde_json::to_string(&reply).unwrap()).unwrap();
         assert_eq!(back, reply);
+        // 古い窓の返事 (session / pane なし) も読める。
+        let old: Reply = serde_json::from_str(
+            r#"{"accepted":[],"skipped":[],"close":{"after_secs":5,"tab_title":"t"}}"#,
+        )
+        .unwrap();
+        assert_eq!(old.close, Some(reply_ok("t", 5)));
+    }
+
+    /// 古い窓 (v0.1.51〜v0.1.54) の依頼の形。セッションで決める依頼はここで読めずに
+    /// 断られる＝古い窓が `CCNEST_PANE` で別のタブを閉じることは無い。
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct OldCloseRequest {
+        pane: PaneId,
+        after_secs: u64,
+    }
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct OldRequest {
+        #[serde(default)]
+        resumes: Vec<ResumeSpec>,
+        #[serde(default)]
+        close: Option<OldCloseRequest>,
+    }
+
+    #[test]
+    fn old_windows_refuse_a_close_by_session() {
+        let by_session = serde_json::to_string(&Request {
+            close: Some(by_sessions(&[A], 5)),
+            ..Request::default()
+        })
+        .unwrap();
+        assert!(!by_session.contains("pane"), "{by_session}");
+        let err = serde_json::from_str::<OldRequest>(&by_session).unwrap_err();
+        assert!(err.to_string().contains("missing field `pane`"), "{err}");
+        // ペインで決める依頼は古い窓でも今までどおり読める。
+        let by_pane_json = serde_json::to_string(&Request {
+            close: Some(by_pane(7, 5)),
+            ..Request::default()
+        })
+        .unwrap();
+        let old: OldRequest = serde_json::from_str(&by_pane_json).unwrap();
+        assert_eq!(old.close.unwrap().pane, 7);
+        // 古い窓が返す断りの文は「古い版・何も閉じていない」と言い換える。
+        let refused = Reply {
+            error: Some(format!("依頼の形式が違います: {err}")),
+            ..Reply::default()
+        };
+        let msg = format_close_reply(16096, &by_sessions(&[A], 5), &refused)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            msg.contains("古い版") && msg.contains("何も閉じていません"),
+            "{msg}"
+        );
+    }
+
+    /// 送る側: セッションの候補があればペインを送らない依頼、無ければペインの依頼。
+    #[test]
+    fn close_request_prefers_sessions_and_falls_back_to_the_pane() {
+        let (pid, req) = close_request(Some("16096"), Some("7"), vec![id(A)], 5).unwrap();
+        assert_eq!(pid, 16096);
+        assert_eq!(req, by_sessions(&[A], 5), "古い CCNEST_PANE は送らない");
+        let (pid, req) = close_request(Some("16096"), None, vec![id(A)], 5).unwrap();
+        assert_eq!(
+            (pid, req.pane),
+            (16096, None),
+            "セッションならペインは要らない"
+        );
+        let (_, req) = close_request(Some("16096"), Some("7"), Vec::new(), 3).unwrap();
+        assert_eq!(req, by_pane(7, 3), "候補なし → ペイン");
+        assert!(close_request(Some("16096"), None, Vec::new(), 3)
+            .unwrap_err()
+            .to_string()
+            .contains("CCNEST_PANE"));
+        assert!(close_request(None, Some("7"), vec![id(A)], 5)
+            .unwrap_err()
+            .to_string()
+            .contains("CCNEST_PID"));
+        assert!(close_request(Some("x"), None, vec![id(A)], 5).is_err());
+    }
+
+    /// 窓側の決め方: セッション一致 1 つ／0／2 つ以上・古いペイン番号・候補なし。
+    #[test]
+    fn pick_close_pane_by_session_or_pane() {
+        // タブ 0: ペイン 1 (C)。タブ 1: ペイン 7 (A)。タブ 2: ペイン 9 (B)・10 (C2)。
+        const C2: &str = "5d0c8f3e-2b1a-4c9d-8e7f-6a5b4c3d2e1f";
+        let panes = [(0, 1, id(C)), (1, 7, id(A)), (2, 9, id(B)), (2, 10, id(C2))];
+        // 一致 1 つ → そのタブ
+        let pick = pick_close_pane(&by_sessions(&[B], 5), &panes).unwrap();
+        assert_eq!(
+            pick,
+            ClosePick {
+                pane: 9,
+                session: Some(id(B))
+            }
+        );
+        // 候補のうち 1 つだけ窓にある (裏のジョブ: 新しい id は窓に無く、元の id がある)
+        let pick = pick_close_pane(&by_sessions(&[D, A], 5), &panes).unwrap();
+        assert_eq!(
+            pick,
+            ClosePick {
+                pane: 7,
+                session: Some(id(A))
+            }
+        );
+        // 古いペイン番号が別の生きているタブ (ペイン 7 = A) を指していても、セッションを信じる
+        let mut stale = by_sessions(&[B], 5);
+        stale.pane = Some(7);
+        assert_eq!(pick_close_pane(&stale, &panes).unwrap().pane, 9);
+        // 同じタブの 2 ペインが候補に合っても 1 タブ
+        let pick = pick_close_pane(&by_sessions(&[B, C2], 5), &panes).unwrap();
+        assert_eq!(pick.pane, 9);
+        // 0 個 → 断る
+        let e = pick_close_pane(&by_sessions(&[D], 5), &panes).unwrap_err();
+        assert!(e.contains("ありません") && e.contains(&D[..8]), "{e}");
+        // 2 タブ以上 → 断る
+        let e = pick_close_pane(&by_sessions(&[A, B], 5), &panes).unwrap_err();
+        assert!(e.contains("2 個"), "{e}");
+        // 候補なし → ペイン (あるかどうかは check_close が見る)
+        assert_eq!(
+            pick_close_pane(&by_pane(7, 5), &panes).unwrap(),
+            ClosePick {
+                pane: 7,
+                session: None
+            }
+        );
+        assert_eq!(pick_close_pane(&by_pane(99, 5), &panes).unwrap().pane, 99);
+        // どちらも無い依頼
+        let empty = CloseRequest {
+            pane: None,
+            sessions: Vec::new(),
+            after_secs: 5,
+        };
+        assert!(pick_close_pane(&empty, &panes).is_err());
     }
 
     /// 送る → 窓側が close 依頼を拾って返事 → 返事が届く (`send_request`)。
@@ -879,10 +1174,7 @@ mod tests {
                     let req = inc.request.unwrap();
                     let close = req.close.unwrap();
                     let reply = Reply {
-                        close: Some(CloseReply {
-                            after_secs: close.after_secs,
-                            tab_title: "t".to_string(),
-                        }),
+                        close: Some(reply_ok("t", close.after_secs)),
                         ..Reply::default()
                     };
                     write_reply(&inc.reply_path, &reply).unwrap();
@@ -895,49 +1187,50 @@ mod tests {
         let reply = send_request(
             &d,
             &Request {
-                close: Some(CloseRequest {
-                    pane: 9,
-                    after_secs: 4,
-                }),
+                close: Some(by_sessions(&[A], 4)),
                 ..Request::default()
             },
             Duration::from_secs(5),
         )
         .unwrap();
         let seen = server.join().unwrap();
-        assert_eq!(
-            seen,
-            CloseRequest {
-                pane: 9,
-                after_secs: 4
-            }
-        );
+        assert_eq!(seen, by_sessions(&[A], 4));
         assert_eq!(reply.close.unwrap().after_secs, 4);
         assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
     }
 
-    /// 返事の表示: 受け付けたら 1 行 (秒数とタブ名)、断られたら理由つきエラー。
+    /// 返事の表示: 受け付けたら 1 行 (タブ名・決め方・秒数)、断られたら理由つきエラー。
     #[test]
     fn format_close_reply_shows_the_plan_or_the_refusal() {
         let ok = Reply {
             close: Some(CloseReply {
-                after_secs: 10,
-                tab_title: "Affilia P1".to_string(),
+                session: Some(id(A)),
+                pane: Some(9),
+                ..reply_ok("Affilia P1", 10)
             }),
             ..Reply::default()
         };
-        let text = format_close_reply(15416, &ok).unwrap();
+        let text = format_close_reply(15416, &by_sessions(&[A], 10), &ok).unwrap();
+        assert_eq!(text.lines().count(), 1);
         assert!(text.contains("15416") && text.contains("10 秒後") && text.contains("Affilia P1"));
+        assert!(text.contains(&format!("セッション {}", &A[..8])), "{text}");
         assert!(text.contains("Ctrl+Shift+T"));
+        // ペインで決めた (古い窓の返事でも依頼のペインを出す)
+        let old = Reply {
+            close: Some(reply_ok("x", 5)),
+            ..Reply::default()
+        };
+        let text = format_close_reply(1, &by_pane(7, 5), &old).unwrap();
+        assert!(text.contains("ペイン 7 で決定"), "{text}");
         let refused = Reply {
             error: Some("この窓の最後のタブです".to_string()),
             ..Reply::default()
         };
-        assert!(format_close_reply(1, &refused)
+        assert!(format_close_reply(1, &by_pane(7, 5), &refused)
             .unwrap_err()
             .to_string()
             .contains("最後のタブ"));
-        assert!(format_close_reply(1, &Reply::default()).is_err());
+        assert!(format_close_reply(1, &by_pane(7, 5), &Reply::default()).is_err());
     }
 
     /// 返事の JSON は欠けた項目を既定値で読める (版が違っても落ちない)。
@@ -962,3 +1255,9 @@ mod tests {
 //                       Reply.close (CloseReply), PANE_ENV (`CCNEST_PANE`), resolve_close_target,
 //                       check_close / schedule_close / take_due_closes (window side, pure),
 //                       send_request (send() wraps it), format_close_reply.
+// ver0.3 - 2026-12-02 - `--close` decides the tab by session id: CloseRequest { pane: Option,
+//                       sessions, after_secs } (a by-session request carries no pane, so
+//                       windows before v0.1.55 refuse it), close_request (sender side),
+//                       ClosePick / pick_close_pane (window side: exactly one tab, else refuse;
+//                       pane only without sessions), CloseReply.session / .pane, and
+//                       format_close_reply names the tab and how it was decided.

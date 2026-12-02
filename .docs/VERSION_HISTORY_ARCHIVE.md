@@ -5,6 +5,33 @@
 
 ---
 
+## 2026-12-02 — `ccnest --close` をセッション id でタブを決める形に（v0.1.55）
+
+ブランチ: `fix/close-by-session`
+
+### 背景
+2026-12-02 の実例: Claude Code がセッションを「裏のジョブ」に移すと、そのジョブ（`claude.exe daemon run` の下の `--bg-pty-host` → `claude.exe --session-id <新> --fork-session --resume …\<元>.jsonl`）は ccnest の子ではなくなるのに、環境変数は `CCNEST_PID=16096`・`CCNEST_PANE=7` のまま残る。ペイン 7 はもう窓に無く `--close` は「そのペインはこの窓にありません」で終わった（タブは別のペイン id で残っていた）。古い番号がたまたま別の生きているタブを指していたら、別のタブを閉じていた。
+
+### 変更
+- `src/ancestry.rs`（新規）: 親をたどって一番近いコマンドラインからセッション id を拾う。形は `--session-id <uuid>`・`--resume <uuid>`・`--resume <…\<uuid>.jsonl>`（`-r`・`=` の形も）。止める所は窓（`CCNEST_PID`）・名前が `ccnest.exe` の親・もういない親・子より後に生まれた親（pid の使い回し）・読めない親。純粋関数 `split_command_line`／`session_ids_in_command_line`／`nearest_session_ids`、Windows は Toolhelp＋`GetProcessTimes`＋`NtQueryInformationProcess(ProcessCommandLineInformation)`。新しい crate は足していない（`windows-sys` 0.52 の feature `Wdk_System_Threading` を足しただけ）
+- `src/cli.rs`: `--session <uuid>`（繰り返し可・`--close` 専用）
+- `src/remote.rs`: `CloseRequest { pane: Option, sessions: Vec, after_secs }`。セッションで決める依頼は `pane` を送らない。`close_request`（送る側）・`pick_close_pane`（窓側・ちょうど 1 タブだけ・0／2 以上は断る・候補なしだけペイン）。`CloseReply` に `session`・`pane`。返事の 1 行に「セッション xxxxxxxx で決定」／「ペイン N で決定」
+- `src/app.rs` `accept_close`: 窓の全ペインの (タブ, ペイン, セッション) から `pick_close_pane` で決める。最後のタブを閉じない決まりはそのまま
+- `src/main.rs` `send_close`: `--session` か親たどりの候補で依頼を組む
+
+### 古い窓への守り
+セッションで決める依頼の JSON は `{"close":{"sessions":[…],"after_secs":5}}`（`pane` なし）。v0.1.51〜v0.1.54 の窓は `pane` が必須なので `missing field pane` で依頼ごと断る＝古い `CCNEST_PANE` で別のタブを閉じることは無い。送る側はこの断りを「v0.1.55 より前の古い版・何も閉じていません・窓を開き直して」と言い換える。v0.1.51 より前の窓は `close` を知らず、閉じる予約の無い返事になる（今までどおりエラー）。ペインで決める依頼の JSON は v0.1.51 と同じ形のまま。
+
+### テスト
+- 単体: `ancestry` 8 件（3 つの実例の形・bg-pty-host の形・Windows の引用規則・裏のジョブの木・ふつうのタブ・止まる所・本物の自分のコマンドライン）、`remote` の `pick_close_pane`（一致 1／0／2 タブ・古いペイン番号が別のタブを指す・候補なしでペイン）・`close_request`・古い窓の形で読めないこと・返事の文、`cli` の `--session`。`cargo test` 計 546 件
+- E2E `scripts/e2e/close-tab.ps1`（窓なし・ASCII のみ）: `--close` を「親がもういない cmd.exe」の下で走らせ、その cmd のコマンドラインに claude と同じ旗を載せる（このスクリプトを打つシェルの Claude を拾わない）。足した場面: ④古い `CCNEST_PANE`＋合うセッション ⑤古い `CCNEST_PANE` が別の生きているタブを指す＋裏のジョブの形 → セッションのタブだけ閉じる ⑥どれにも合わない → 終了コード 1・何も閉じない ⑦明示の `--session`。⑫（`-OldExe` を付けたときだけ）v0.1.54 の窓はセッションの依頼を断り、2 つのタブとも残る。46 項目 PASS
+
+### 残る制限
+- 本物の裏のジョブからの `--close` は、今動いている窓（v0.1.54 以前）を開き直すまで試せない（未確認）
+- タブの中で手で `claude --resume <別の id>` を打った場合、その id は窓のペインに無いので断られる（ペインには戻らない）
+
+---
+
 ## 2026-11-24 — 裏のエージェントが動いているのに 🟨 のままになる（v0.1.54）
 
 ブランチ: `fix/agent-list-background`

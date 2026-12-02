@@ -42,6 +42,9 @@ pub struct Cli {
     /// `--after <秒>`: `--close` が実際に閉じるまでの秒数。None なら
     /// [`DEFAULT_CLOSE_AFTER_SECS`]。
     pub after: Option<u64>,
+    /// `--session <uuid>` (繰り返し可): `--close` で閉じるタブをこのセッションで決める。
+    /// 空なら、親プロセスをたどって拾う (`ancestry`)。
+    pub sessions: Vec<Uuid>,
 }
 
 /// `--close` の既定の待ち秒数 (最後の返事を画面に出す時間)。
@@ -119,6 +122,11 @@ where
             cli.after = Some(parse_after(&value)?);
         } else if let Some(value) = arg.strip_prefix("--after=") {
             cli.after = Some(parse_after(value)?);
+        } else if arg == "--session" {
+            let value = it.next().ok_or_else(|| anyhow!("--session needs <uuid>"))?;
+            cli.sessions.push(parse_session(&value)?);
+        } else if let Some(value) = arg.strip_prefix("--session=") {
+            cli.sessions.push(parse_session(value)?);
         } else if arg.starts_with("--") {
             return Err(anyhow!("unknown option: {arg}"));
         } else if cli.cwd.is_none() {
@@ -137,6 +145,9 @@ where
     }
     if cli.after.is_some() {
         return Err(anyhow!("--after is only valid with --close"));
+    }
+    if !cli.sessions.is_empty() {
+        return Err(anyhow!("--session is only valid with --close"));
     }
     if cli.add {
         if cli.resumes.is_empty() {
@@ -166,6 +177,11 @@ fn parse_after(value: &str) -> Result<u64> {
         ));
     }
     Ok(secs)
+}
+
+fn parse_session(value: &str) -> Result<Uuid> {
+    Uuid::parse_str(value.trim())
+        .map_err(|e| anyhow!("--session: invalid session id {value:?}: {e}"))
 }
 
 fn parse_pid(value: &str) -> Result<u32> {
@@ -477,6 +493,24 @@ mod tests {
         assert!(parse(&["--after", "5", "--resume", ID]).is_err());
     }
 
+    /// `--close --session <uuid>` (繰り返し可): 閉じるタブをセッションで決める。
+    #[test]
+    fn close_with_sessions() {
+        let cli = parse(&["--close"]).unwrap();
+        assert!(cli.sessions.is_empty(), "指定なし = 親をたどって拾う");
+        let arg = format!("--session={ID2}");
+        let cli = parse(&["--close", "--session", ID, &arg, "--after", "3"]).unwrap();
+        assert_eq!(
+            cli.sessions,
+            [Uuid::parse_str(ID).unwrap(), Uuid::parse_str(ID2).unwrap()]
+        );
+        assert_eq!(cli.after, Some(3));
+        assert!(parse(&["--close", "--session"]).is_err());
+        assert!(parse(&["--close", "--session", "not-a-uuid"]).is_err());
+        assert!(parse(&["--session", ID]).is_err(), "--close なし");
+        assert!(parse(&["--add", "--resume", ID, "--session", ID]).is_err());
+    }
+
     /// `--resume-model` は直前の `--resume` 1 つにだけ効く (`--add` でも使える)。
     #[test]
     fn resume_model_applies_to_the_preceding_resume_only() {
@@ -550,3 +584,5 @@ mod tests {
 //                       combined with --add / --resume / --to / a folder.
 // ver0.5 - 2026-11-23 - `--resume-model <model>` for the preceding `--resume`
 //                       (ResumeSpec.model, passed as `claude --model <model>`).
+// ver0.6 - 2026-12-02 - `--close --session <uuid>` (repeatable, Cli.sessions): decide the
+//                       tab to close by session id; only valid with --close.
