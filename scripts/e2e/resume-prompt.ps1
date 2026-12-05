@@ -1,5 +1,5 @@
 # `--resume-prompt-file` / `--resume-permission-mode` (v0.1.46): real-process check.
-# Starts a disposable ccnest in conhost with a fake claude (a cmd that just waits) and reads the
+# Starts a disposable ccnest (no visible window: a hidden cmd console) with a fake claude (a cmd that just waits) and reads the
 # command line each pane was started with:
 #  1. session A (prompt file + bypassPermissions) -> `--resume A --dangerously-skip-permissions "<prompt>"`,
 #     the prompt arriving as ONE argument (spaces, a semicolon and Japanese inside), folded to one line
@@ -58,11 +58,15 @@ function Check($ok, $msg) { if ($ok) { "  ok   $msg" } else { "  FAIL $msg"; $sc
 $a = [guid]::NewGuid().ToString(); $b = [guid]::NewGuid().ToString()
 $before = @(Get-Process ccnest -ErrorAction SilentlyContinue).Count
 $argLine = "`"$exe`" `"$work`" --resume $a=tab-a --resume-prompt-file `"$promptFile`" --resume-permission-mode bypassPermissions --resume $b=tab-b"
-$p = Start-Process -FilePath "conhost.exe" -ArgumentList $argLine -WorkingDirectory $work -PassThru
+# No visible window: a cmd host with its own hidden console (like add-tab.ps1 / window-state.ps1).
+# cmd /c "<line>" strips only the outer pair of quotes, so the quoted exe and paths stay as they are.
+$si = New-Object Diagnostics.ProcessStartInfo 'cmd.exe', "/c `"$argLine`""
+$si.UseShellExecute = $false; $si.CreateNoWindow = $true; $si.WorkingDirectory = $work
+$p = [Diagnostics.Process]::Start($si)
 try {
-  Start-Sleep -Seconds 5
-  $cc = (Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $p.Id -and $_.Name -eq 'ccnest.exe' } | Select-Object -First 1).ProcessId
-  if (-not $cc) { throw "no ccnest.exe under conhost $($p.Id)" }
+  [void](Wait-Until 15 { [bool](Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id) AND Name='ccnest.exe'") })
+  $cc = (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id) AND Name='ccnest.exe'" | Select-Object -First 1).ProcessId
+  if (-not $cc) { throw "no ccnest.exe under cmd $($p.Id)" }
   "disposable ccnest pid: $cc"
 
   "1. session A: prompt file + bypassPermissions"
@@ -99,3 +103,7 @@ try {
   Start-Sleep -Milliseconds 500
   "ccnest processes before=$before after=$(@(Get-Process ccnest -ErrorAction SilentlyContinue).Count)"
 }
+
+# Version History
+# ver0.2 - 2026-12-05 - Start the disposable ccnest under a cmd host with CreateNoWindow (as in
+#                       add-tab.ps1 / window-state.ps1) instead of a visible conhost window.

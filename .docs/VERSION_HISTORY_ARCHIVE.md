@@ -5,6 +5,28 @@
 
 ---
 
+## 2026-12-05 — Ctrl+Q はタブ 2 本以上なら 2 回押しで終了（P4・v0.1.60）
+
+ブランチ: `feature/quit-confirm`
+
+### 背景
+Ctrl+Q を誤って押して、Claude のタブが 10 本以上ある窓を丸ごと終わらせてしまうことがあった。今までは `Action::Quit` が即 `app.exit(ExitReason::Quit)`。
+
+### 変更
+- `src/app.rs`: 純粋関数 `quit_step(last_press, now, tab_count, enabled) -> QuitStep::{Ask, Quit}`（タブ 1 本以下・無効なら Quit／2 本以上は 1 回目から 3 秒未満の 2 回目で Quit・それ以外は Ask＝やり直し・判定は時刻だけ）・`QUIT_CONFIRM_WINDOW`（3 秒）・`quit_confirm_enabled()`（`CCNEST_QUIT_CONFIRM=off`／`0`・`OnceLock`）・`quit_confirm_notice()`・`App.last_quit_press`・`App::press_quit()`（タブ数＝`tabs.len()`＋`pending_resumes.len()`）
+- お知らせは期限を持つ形に: `App.notice` の 2 つ目を「出した時刻」→「消す時刻」に。`set_notice` は今までどおり 8 秒（`NOTICE_TTL`）、`set_notice_until(text, deadline)` を足した。`notice_expired()` は純粋関数
+- `src/event.rs`: `Action::Quit` → `app.press_quit(Instant::now())`。期限の切れたお知らせの片付けを 2 秒 tick から毎周（アイドルでも `idle_wait`＝30ms ごと）に移した。確認の文面は 3 秒ちょうどで消える（受け付けていないのに文面が残る時間を作らない）
+- 名前の入力中・メニューが開いている間・選択中の Ctrl+Q の扱いは変えていない（`handle_key` の前段で横取りされるまま）
+- `scripts/e2e/window-state.ps1`: 場面 5 を 2 回押しに（1 回目 → 動いたまま・`ended` なし／4 秒あけて → まだ動く／続けて 3 秒以内 → `ended: "quit"`）、5b タブ 1 本は 1 回で終了、5c `CCNEST_QUIT_CONFIRM=off` はタブ 2 本でも 1 回で終了。キー送りに `sleep:<ms>` と `alive`（その時点で ccnest が動いているか）を足した
+- ほかの E2E で Ctrl+Q を送って終わらせている所は無かった（`mmb-close-tab.ps1` は `$VK_Q` を定義しているだけで使っていない）
+- ついでの片付け: `scripts/e2e/resume-prompt.ps1` を、見える conhost の窓ではなく `cmd.exe` ＋ `CreateNoWindow`（`add-tab.ps1`／`window-state.ps1` と同じ）で起こす形に
+
+### テスト
+- 単体 +6（`cargo test` 計 609 件 = lib 600 ＋ 結合 9）: タブ 1 本は 1 回で終了／2 本以上は 1 回目が Ask・3 秒未満の 2 回目で Quit／3 秒ちょうど・4 秒後は Ask（やり直し）／無効なら何本でも Quit／3 秒 < 8 秒と文面／お知らせの期限
+- E2E: `window-state.ps1`・`restore-window.ps1`・`add-tab.ps1`・`close-tab.ps1`・`reopen-tab.ps1`・`resume-prompt.ps1` PASS。`hold-tab.ps1` は前から落ちる「the held tab has its own colour」の 1 項目だけ FAIL（ほかは ok）
+
+---
+
 ## 2026-12-05 — 閉じた窓のタブを戻す口（P2・v0.1.59）
 
 ブランチ: `feature/window-restore`

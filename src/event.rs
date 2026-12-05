@@ -258,6 +258,14 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
         }
         sidebar_was_visible = app.sidebar.visible;
 
+        // 期限の来たお知らせを片付ける。2 秒 tick を待たず毎周 (アイドルでも
+        // idle_wait ごとに回る) 見るので、Ctrl+Q の確認 (3 秒) は受け付けている
+        // あいだだけ出る。
+        if app.expire_notice(Instant::now()) {
+            dirty = true;
+            input_dirty = true;
+        }
+
         if last_refresh.elapsed() >= refresh_every {
             // 非表示のサイドバーのために毎 tick フル git status walk
             // (untracked 再帰込み) + file tree 再走査を回さない。描画も操作も
@@ -269,8 +277,6 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
             // 緑が続いているタブを右へ小さく寄せ、🟨 に変わったタブを左へ戻す
             // (タブの位置が動くのはこの tick だけ)。
             app.refresh_tab_parking(Instant::now());
-            // 出しっぱなしのお知らせを片付ける。
-            app.expire_notice(Instant::now());
             // `ccnest --add` で外から届いた依頼を開き待ちに積む (下で 1 つ開く)。
             app.accept_remote_requests();
             // `ccnest --close` で予約されたタブのうち、期限が来たものを閉じる。
@@ -1001,7 +1007,8 @@ fn handle_key(app: &mut App, key: KeyEvent, pane_rects: &HashMap<PaneId, Rect>) 
 
     let action = resolve(&key, app.sidebar_focused);
     match action {
-        Action::Quit => app.exit(ExitReason::Quit),
+        // タブが 2 本以上なら 3 秒以内の 2 回押しで終える (`App::press_quit`)。
+        Action::Quit => app.press_quit(Instant::now()),
         Action::SplitHorizontal => {
             app.split(Direction::Down)?;
         }
@@ -6067,3 +6074,7 @@ mod tests {
 //                        when the lineup changed, and finishes on exit (Ctrl+Q ->
 //                        ended quit, last tab closed -> file removed, input closed ->
 //                        plain write). Ctrl+Q / InputClosed go through App::exit().
+// ver0.30 - 2026-12-05 - Ctrl+Q confirm (v0.1.60): Action::Quit goes through
+//                        App::press_quit() (2+ tabs: second press within 3 s). Expired
+//                        notices are cleared on every loop turn (was the 2 s tick) so the
+//                        3 s question disappears when the second press stops counting.
