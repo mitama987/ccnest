@@ -18,6 +18,29 @@ use crate::pane::{Pane, PaneId};
 use crate::remote::{self, CloseReply, CloseRequest, Inbox, Reply, Request};
 use crate::sidebar::SidebarState;
 use crate::wake::{WakeRx, WakeTx};
+use crate::window_state;
+
+/// ccnest が終わる理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitReason {
+    /// Ctrl+Q (`Action::Quit`) でわざと終えた。
+    Quit,
+    /// 最後のタブを閉じた。
+    NoTabsLeft,
+    /// キー入力が切れた (窓が閉じた)。
+    InputClosed,
+}
+
+impl ExitReason {
+    /// 窓ごとの顔ぶれのファイルの扱い。理由が無い終わり方は事故の扱い。
+    pub fn finish(reason: Option<Self>) -> window_state::Finish {
+        match reason {
+            Some(Self::Quit) => window_state::Finish::Quit,
+            Some(Self::NoTabsLeft) => window_state::Finish::NoTabsLeft,
+            Some(Self::InputClosed) | None => window_state::Finish::Closed,
+        }
+    }
+}
 
 pub struct Tab {
     pub title: String,
@@ -302,6 +325,9 @@ pub struct App {
     pub sidebar: SidebarState,
     pub sidebar_focused: bool,
     pub quit: bool,
+    /// なぜ終わるか ([`App::exit`] が `quit` と一緒に立てる)。窓ごとの顔ぶれの
+    /// ファイル (`window_state`) の扱いを決める。最初に立った理由を残す。
+    pub exit_reason: Option<ExitReason>,
     pub status: Option<String>,
     /// 一時的なお知らせ (文面, 出した時刻)。ステータスバーの左に [`NOTICE_TTL`] の
     /// あいだ出す (`status` と違って時間で消える)。
@@ -571,6 +597,7 @@ impl App {
             sidebar: SidebarState::new(cwd),
             sidebar_focused: false,
             quit: false,
+            exit_reason: None,
             status: None,
             notice: None,
             renaming_tab: None,
@@ -1150,8 +1177,47 @@ impl App {
         self.last_tab_click = None;
         match active_after_close(self.active_tab, idx, self.tabs.len()) {
             Some(active) => self.active_tab = active,
-            None => self.quit = true,
+            None => self.exit(ExitReason::NoTabsLeft),
         }
+    }
+
+    /// ループを終わらせる。理由は最初に立ったものを残す。
+    pub fn exit(&mut self, reason: ExitReason) {
+        self.quit = true;
+        self.exit_reason.get_or_insert(reason);
+    }
+
+    /// 窓のタブの顔ぶれ (`window_state` に書く分)。タブバーの並び順のあとに
+    /// 開き待ち (`pending_resumes`) を続ける。開き待ちの名前は渡されたタブ名か
+    /// フォルダ名 (開くときと同じ・手で付けた名前は読まない)。
+    pub fn window_tabs(&self) -> Vec<window_state::TabEntry> {
+        let open = (0..self.tabs.len()).map(|idx| {
+            let tab = &self.tabs[idx];
+            window_state::TabEntry {
+                title: self.tab_display_name(idx),
+                held: tab.held,
+                pending: false,
+                panes: tab
+                    .layout
+                    .leaves()
+                    .into_iter()
+                    .filter_map(|pid| self.panes.get(&pid))
+                    .map(|p| window_state::PaneEntry {
+                        session_id: p.session_id,
+                        status: Some(window_state::status_name(p.detected).to_string()),
+                        asleep: p.asleep(),
+                        claude: p.claude_running,
+                    })
+                    .collect(),
+            }
+        });
+        let pending = self.pending_resumes.iter().map(|r| {
+            window_state::pending_tab(
+                r.title.clone().unwrap_or_else(|| folder_title(&self.cwd)),
+                r.session_id,
+            )
+        });
+        open.chain(pending).collect()
     }
 
     /// タブ `from` を `to` の位置へ動かす (タブバーのドラッグ並べ替え用)。
@@ -1733,6 +1799,22 @@ fn active_after_close(active: usize, closed: usize, remaining: usize) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 終わり方 → 顔ぶれのファイルの扱い。理由が無い終わり方は事故の扱い。
+    #[test]
+    fn exit_reason_maps_to_window_state_finish() {
+        use window_state::Finish;
+        assert_eq!(ExitReason::finish(Some(ExitReason::Quit)), Finish::Quit);
+        assert_eq!(
+            ExitReason::finish(Some(ExitReason::NoTabsLeft)),
+            Finish::NoTabsLeft
+        );
+        assert_eq!(
+            ExitReason::finish(Some(ExitReason::InputClosed)),
+            Finish::Closed
+        );
+        assert_eq!(ExitReason::finish(None), Finish::Closed);
+    }
 
     fn closed(title: &str) -> ClosedTab {
         ClosedTab {
@@ -2342,3 +2424,7 @@ mod tests {
 //                        (remote::pick_close_pane over every pane's session_id: exactly one
 //                        tab or refuse) and by pane only when the request has no session;
 //                        the reply names the matched session / pane.
+// ver0.26 - 2026-12-05 - Window lineup (v0.1.58): ExitReason (Quit / NoTabsLeft /
+//                        InputClosed) and App::exit() set quit and the first reason;
+//                        remove_tab() uses it. window_tabs() builds the lineup for
+//                        window_state (tab-bar order, then pending_resumes).

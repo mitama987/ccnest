@@ -79,6 +79,8 @@ Get-ChildItem env: | Where-Object { ($_.Name -like 'CLAUDE*' -or $_.Name -like '
 Remove-Item env:CCNEST_PID -ErrorAction SilentlyContinue
 Remove-Item env:CCNEST_PANE -ErrorAction SilentlyContinue
 $env:CCNEST_JP_TITLE = 'off'
+# v0.1.58: the throw-away window must not write the real %APPDATA%\ccnest\windows.
+$env:CCNEST_WINDOW_STATE = 'off'
 $env:CCNEST_USAGE = 'off'
 $exe = (Resolve-Path $Exe).Path
 $work = Join-Path $env:TEMP "ccnest-e2e-close-tab"
@@ -349,3 +351,5 @@ try {
 #                       whose command line plays the claude.exe flags; cases 4-7 (stale pane,
 #                       background job, no match, explicit --session) and optional -OldExe (12).
 #                       Descendants() takes one process snapshot per call.
+# ver0.3 - 2026-12-05 - v0.1.58: CCNEST_WINDOW_STATE=off so the throw-away window does not write
+#                       the real %APPDATA%\ccnest\windows.

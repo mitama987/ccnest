@@ -84,6 +84,8 @@ public static class K {
 }
 
 Get-ChildItem env: | Where-Object { ($_.Name -like 'CLAUDE*' -or $_.Name -like 'AI_AGENT*') -and $_.Name -ne 'CLAUDE_CONFIG_DIR' } | ForEach-Object { Remove-Item "env:$($_.Name)" }
+# v0.1.58: the throw-away window must not write the real %APPDATA%\ccnest\windows.
+$env:CCNEST_WINDOW_STATE = 'off'
 $exe = (Resolve-Path $Exe).Path
 $work = Join-Path $env:TEMP "ccnest-e2e-reopen-tab"
 New-Item -ItemType Directory -Force $work | Out-Null

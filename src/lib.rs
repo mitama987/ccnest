@@ -12,3 +12,4 @@ pub mod tab_holds;
 pub mod tab_names;
 pub mod ui;
 pub mod wake;
+pub mod window_state;
