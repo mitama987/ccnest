@@ -175,6 +175,8 @@ public static class K {
 # Do not leak this Claude session's env into the throwaway ccnest.
 Get-ChildItem env: | Where-Object { ($_.Name -like 'CLAUDE*' -or $_.Name -like 'AI_AGENT*') -and $_.Name -ne 'CLAUDE_CONFIG_DIR' } | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $exe = (Resolve-Path $Exe).Path
+# v0.1.59: the throw-away window must not leave a "closed window" in the real %APPDATA%\ccnest\windows.
+$env:CCNEST_WINDOW_STATE = 'off'
 $work = Join-Path $env:TEMP "ccnest-e2e-click-extend"
 New-Item -ItemType Directory -Force $work | Out-Null
 $report = Join-Path $work 'inner.txt'

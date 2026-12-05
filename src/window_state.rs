@@ -290,6 +290,34 @@ pub fn prune(dir: &Path, own_pid: u32, now: i64, alive: impl Fn(u32, i64) -> boo
     remove
 }
 
+/// 戻し終えた一覧の置き場 (`<dir>/restored/`)。`ccnest --restore` が移す
+/// (二重に開かない)。[`MAX_AGE_SECS`] で消す。
+pub const RESTORED_DIR: &str = "restored";
+
+/// `restored/` の `*.json` のうち、`saved_at` が [`MAX_AGE_SECS`] より古いものを
+/// 消す (読めないファイルはファイルの更新時刻で決める)。消したパスを返す。
+pub fn prune_restored(dir: &Path, now: i64) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut removed = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let saved_at = load(&path).map(|s| s.saved_at).or_else(|| {
+            let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+            let secs = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(secs.as_secs() as i64)
+        });
+        if saved_at.is_some_and(|t| now - t > MAX_AGE_SECS) && std::fs::remove_file(&path).is_ok() {
+            removed.push(path);
+        }
+    }
+    removed
+}
+
 /// 一時ファイルに書いてから rename (読む側に書きかけを見せない)。
 fn write_atomic(path: &Path, text: &str) -> bool {
     if let Some(dir) = path.parent() {
@@ -367,6 +395,7 @@ impl Writer {
             let _ = std::fs::rename(&path, dir.join(name));
         }
         prune(dir, pid, now, alive);
+        prune_restored(&dir.join(RESTORED_DIR), now);
         Self {
             path,
             pid,
@@ -835,6 +864,20 @@ mod tests {
         assert!(kept.exists(), "最近のものなので片付けでも消えない");
     }
 
+    /// 戻し終えた一覧 (`restored/`) は 14 日で消える。起動時の片付けで一緒に。
+    #[test]
+    fn restored_lists_are_removed_after_14_days_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = 100 * 86_400;
+        let restored = dir.path().join(RESTORED_DIR);
+        std::fs::create_dir_all(&restored).unwrap();
+        let old = write_state(&restored, "5.json", 5, 1, now - 15 * 86_400);
+        let new = write_state(&restored, "6.json", 6, 1, now - 86_400);
+        let _w = Writer::open(dir.path(), 42, 900, Path::new("C:\\w"), now, never_alive);
+        assert!(!old.exists(), "15 日前の戻し済みは消える");
+        assert!(new.exists(), "1 日前の戻し済みは残る");
+    }
+
     #[test]
     fn stale_own_rename_only_when_started_at_differs() {
         let s = WindowState {
@@ -885,3 +928,7 @@ mod tests {
 //                       every STATUS_ONLY_INTERVAL_SECS (30 s); a lineup change
 //                       is still written on the next tick, and finish() writes
 //                       at once (lineup_key / status_write_due).
+// ver0.3 - 2026-12-05 - RESTORED_DIR ("restored/"): lists that `ccnest --restore`
+//                       has opened again are moved there; prune_restored()
+//                       removes them after 14 days, from Writer::open next to
+//                       prune().

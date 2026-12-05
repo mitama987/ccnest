@@ -574,7 +574,17 @@ impl App {
         let mut panes = HashMap::new();
         let first_id = 1 as PaneId;
         let (wake_tx, wake_rx) = std::sync::mpsc::channel();
-        let first = Pane::spawn_with(first_id, &cwd, session_id, start, &extras, wake_tx.clone())?;
+        let held = saved_tab_hold(&session_id);
+        // 最初のタブも 2 本目以降 (spawn_next_resume) と同じく、保留で最初の一言の
+        // 無い再開セッションは眠ったまま開く (閉じた窓を戻すとき、保留のタブの
+        // claude を起こさない)。
+        let first = if start == SessionStart::Resume
+            && opens_dormant(held, extras.prompt.is_some(), hold_sleep_enabled())
+        {
+            Pane::dormant(first_id, &cwd, session_id, wake_tx.clone())
+        } else {
+            Pane::spawn_with(first_id, &cwd, session_id, start, &extras, wake_tx.clone())?
+        };
         panes.insert(first_id, first);
 
         let tab = Tab {
@@ -582,7 +592,7 @@ impl App {
             user_title: saved_tab_name(&session_id),
             parked: false,
             working_since: None,
-            held: saved_tab_hold(&session_id),
+            held,
             layout: Layout::Leaf(first_id),
             focused: first_id,
             slide: None,
@@ -2428,3 +2438,6 @@ mod tests {
 //                        InputClosed) and App::exit() set quit and the first reason;
 //                        remove_tab() uses it. window_tabs() builds the lineup for
 //                        window_state (tab-bar order, then pending_resumes).
+// ver0.27 - 2026-12-05 - with_resumes() opens the first resumed session dormant too when it
+//                        is held and has no first prompt (opens_dormant), like
+//                        spawn_next_resume(): restoring a closed window does not wake a held tab.

@@ -84,6 +84,8 @@ public static class K {
 # 入れ子の Claude Code 判定 (CLAUDECODE 等) と本人のシム設定を外し、PATH の claude を使う。
 Get-ChildItem env: | Where-Object { ($_.Name -like 'CLAUDE*' -or $_.Name -like 'AI_AGENT*' -or $_.Name -like 'CCNEST*') -and $_.Name -ne 'CLAUDE_CONFIG_DIR' } | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:CCNEST_JP_TITLE = 'off'
+# v0.1.59: the throw-away window must not leave a "closed window" in the real %APPDATA%\ccnest\windows.
+$env:CCNEST_WINDOW_STATE = 'off'
 $exe = (Resolve-Path $Exe).Path
 $work = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $tmp = Join-Path $env:TEMP "ccnest-e2e-ctrl-v"

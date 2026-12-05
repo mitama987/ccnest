@@ -30,6 +30,8 @@ $inner = Join-Path $PSScriptRoot 'dblclick-rename-tab.ps1'
 $statusTrace = Join-Path $work 'status-trace.txt'
 $screenFile = Join-Path $work 'screen.txt'
 $env:CCNEST_JP_TITLE = 'off'
+# v0.1.59: the throw-away window must not leave a "closed window" in the real %APPDATA%\ccnest\windows.
+$env:CCNEST_WINDOW_STATE = 'off'
 $env:CCNEST_USAGE = 'off'
 $env:CCNEST_INPUT_TRACE = '1'
 $env:CCNEST_STATUS_TRACE = $statusTrace

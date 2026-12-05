@@ -71,6 +71,7 @@ for /f "delims==" %%v in ('set CLAUDE 2^>nul') do if /i not "%%v"=="CLAUDE_CONFI
 for /f "delims==" %%v in ('set AI_AGENT 2^>nul') do set "%%v="
 for /f "delims==" %%v in ('set CCNEST 2^>nul') do set "%%v="
 set "CCNEST_JP_TITLE=off"
+set "CCNEST_WINDOW_STATE=off"
 set "CCNEST_CLAUDE_PERMISSION_MODE=off"
 set "ANTHROPIC_MODEL=$Model"
 set "CCNEST_STATUS_TRACE=$traceFile"
