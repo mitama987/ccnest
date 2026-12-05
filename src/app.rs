@@ -183,8 +183,62 @@ pub fn park_step(prev: Option<Instant>, working: bool, now: Instant) -> (Option<
 /// 送った直後は、まだスピナー行が画面に出ていないことがある。
 pub const SLEEP_QUIET_AFTER_INPUT: Duration = Duration::from_secs(5);
 
-/// お知らせ (ステータスバーの左) を出しておく時間。
+/// お知らせ (ステータスバーの左) を出しておく時間 ([`App::set_notice`] の既定)。
 pub const NOTICE_TTL: Duration = Duration::from_secs(8);
+
+/// 純粋関数: 期限 `deadline` のお知らせが `now` で切れているか。
+pub fn notice_expired(deadline: Instant, now: Instant) -> bool {
+    now >= deadline
+}
+
+/// タブが 2 本以上のとき、Ctrl+Q の 2 回目を受け付ける時間 (1 回目から)。
+/// 確認のお知らせもこの時間だけ出す。
+pub const QUIT_CONFIRM_WINDOW: Duration = Duration::from_secs(3);
+
+/// `CCNEST_QUIT_CONFIRM=off` (または `0`) で「タブが 2 本以上なら Ctrl+Q は
+/// 2 回押しで終える」を止める (v0.1.59 までと同じ、常に 1 回で終える)。初回だけ評価。
+pub fn quit_confirm_enabled() -> bool {
+    use std::sync::OnceLock;
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        !std::env::var("CCNEST_QUIT_CONFIRM")
+            .is_ok_and(|v| v.eq_ignore_ascii_case("off") || v == "0")
+    })
+}
+
+/// Ctrl+Q を押したときにすること。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitStep {
+    /// まだ終えない。お知らせで 2 回目を求める。
+    Ask,
+    /// 終える。
+    Quit,
+}
+
+/// 純粋関数: Ctrl+Q を `now` に押したときにすること。`last_press` = 前に「聞いた」
+/// 1 回目の時刻、`tab_count` = 開いているタブ + 開き待ちの数。タブが 1 本以下か
+/// `enabled` でなければ 1 回で終える。2 本以上なら [`QUIT_CONFIRM_WINDOW`] 以内の
+/// 2 回目で終え、それ以外は聞く (時間を過ぎたら 1 回目からやり直し)。あいだに
+/// ほかのキーが入っても見ない (判定は時刻だけ)。
+pub fn quit_step(
+    last_press: Option<Instant>,
+    now: Instant,
+    tab_count: usize,
+    enabled: bool,
+) -> QuitStep {
+    if !enabled || tab_count < 2 {
+        return QuitStep::Quit;
+    }
+    match last_press {
+        Some(at) if now.saturating_duration_since(at) < QUIT_CONFIRM_WINDOW => QuitStep::Quit,
+        _ => QuitStep::Ask,
+    }
+}
+
+/// Ctrl+Q の 1 回目に出すお知らせ。
+pub fn quit_confirm_notice(tab_count: usize) -> String {
+    format!("もう一度 Ctrl+Q で終了します (タブ {tab_count} 本)")
+}
 
 /// `CCNEST_HOLD_SLEEP=off` (または `0`) で「保留にしたタブの Claude を落として
 /// メモリを空ける」を止める (v0.1.48 と同じ、保留は見た目だけ)。初回だけ評価。
@@ -329,8 +383,8 @@ pub struct App {
     /// ファイル (`window_state`) の扱いを決める。最初に立った理由を残す。
     pub exit_reason: Option<ExitReason>,
     pub status: Option<String>,
-    /// 一時的なお知らせ (文面, 出した時刻)。ステータスバーの左に [`NOTICE_TTL`] の
-    /// あいだ出す (`status` と違って時間で消える)。
+    /// 一時的なお知らせ (文面, 消す時刻)。ステータスバーの左に消す時刻まで出す
+    /// (`status` と違って時間で消える。既定は出してから [`NOTICE_TTL`])。
     pub notice: Option<(String, Instant)>,
     pub renaming_tab: Option<String>,
     /// 名前の入力を始めてから、まだ何も打っていない (今の名前が丸ごと選ばれて
@@ -344,6 +398,9 @@ pub struct App {
     /// 直近の Ctrl+C の (ペイン, 押下時刻)。同ペインで閾値内に再度 Ctrl+C が
     /// 来たら claude→shell の再起動をトリガする。
     pub last_ctrl_c: Option<(PaneId, Instant)>,
+    /// 直近に「もう一度 Ctrl+Q で終了」と聞いた時刻 (タブが 2 本以上の 1 回目)。
+    /// [`QUIT_CONFIRM_WINDOW`] 以内にもう一度 Ctrl+Q が来たら終える ([`quit_step`])。
+    pub last_quit_press: Option<Instant>,
     /// マウスドラッグで作られた画面テキスト選択範囲。選択がある状態で Ctrl+C を
     /// 押すとクリップボードへコピーされる。
     pub selection: Option<Selection>,
@@ -614,6 +671,7 @@ impl App {
             rename_fresh: false,
             last_tab_click: None,
             last_ctrl_c: None,
+            last_quit_press: None,
             selection: None,
             last_left_click: None,
             click_anchor: None,
@@ -1496,19 +1554,42 @@ impl App {
 
     /// お知らせを出す (ステータスバーの左に [`NOTICE_TTL`] のあいだ)。
     pub fn set_notice(&mut self, text: String) {
-        self.notice = Some((text, Instant::now()));
+        self.set_notice_until(text, Instant::now() + NOTICE_TTL);
+    }
+
+    /// お知らせを `deadline` まで出す (期限を自分で決めるお知らせ用)。
+    pub fn set_notice_until(&mut self, text: String, deadline: Instant) {
+        self.notice = Some((text, deadline));
     }
 
     /// 期限の切れたお知らせを片付ける。片付けたら true (描き直しが要る)。
+    /// イベントループが毎周呼ぶ (比べるだけなので軽い)。
     pub fn expire_notice(&mut self, now: Instant) -> bool {
         let expired = self
             .notice
             .as_ref()
-            .is_some_and(|(_, at)| now.saturating_duration_since(*at) >= NOTICE_TTL);
+            .is_some_and(|(_, deadline)| notice_expired(*deadline, now));
         if expired {
             self.notice = None;
         }
         expired
+    }
+
+    /// Ctrl+Q (`Action::Quit`)。タブ (開いている + 開き待ち) が 2 本以上なら、
+    /// 1 回目はお知らせで聞くだけにして、[`QUIT_CONFIRM_WINDOW`] 以内の 2 回目で
+    /// 終える。1 本以下・`CCNEST_QUIT_CONFIRM=off` なら 1 回で終える。
+    pub fn press_quit(&mut self, now: Instant) {
+        let tab_count = self.tabs.len() + self.pending_resumes.len();
+        match quit_step(self.last_quit_press, now, tab_count, quit_confirm_enabled()) {
+            QuitStep::Quit => {
+                self.last_quit_press = None;
+                self.exit(ExitReason::Quit);
+            }
+            QuitStep::Ask => {
+                self.last_quit_press = Some(now);
+                self.set_notice_until(quit_confirm_notice(tab_count), now + QUIT_CONFIRM_WINDOW);
+            }
+        }
     }
 
     /// 緑 (実行中／裏で実行中) が続いているタブを右へ小さく寄せ、🟨 に変わった
@@ -1824,6 +1905,77 @@ mod tests {
             Finish::Closed
         );
         assert_eq!(ExitReason::finish(None), Finish::Closed);
+    }
+
+    /// Ctrl+Q: タブ 1 本なら 1 回で終える。
+    #[test]
+    fn quit_step_single_tab_quits_at_once() {
+        let now = Instant::now();
+        assert_eq!(quit_step(None, now, 1, true), QuitStep::Quit);
+        assert_eq!(quit_step(None, now, 0, true), QuitStep::Quit);
+    }
+
+    /// Ctrl+Q: タブ 2 本以上の 1 回目は聞くだけ。3 秒以内の 2 回目で終える。
+    #[test]
+    fn quit_step_many_tabs_needs_second_press_within_window() {
+        let first = Instant::now();
+        assert_eq!(quit_step(None, first, 2, true), QuitStep::Ask);
+        assert_eq!(quit_step(None, first, 13, true), QuitStep::Ask);
+        let soon = first + Duration::from_millis(500);
+        assert_eq!(quit_step(Some(first), soon, 2, true), QuitStep::Quit);
+        let just_in = first + QUIT_CONFIRM_WINDOW - Duration::from_millis(1);
+        assert_eq!(quit_step(Some(first), just_in, 2, true), QuitStep::Quit);
+    }
+
+    /// Ctrl+Q: 3 秒を過ぎたら 1 回目からやり直し (= また聞く)。
+    #[test]
+    fn quit_step_after_window_asks_again() {
+        let first = Instant::now();
+        assert_eq!(
+            quit_step(Some(first), first + QUIT_CONFIRM_WINDOW, 2, true),
+            QuitStep::Ask
+        );
+        assert_eq!(
+            quit_step(Some(first), first + Duration::from_secs(4), 5, true),
+            QuitStep::Ask
+        );
+    }
+
+    /// `CCNEST_QUIT_CONFIRM=off` なら何本でも 1 回で終える。
+    #[test]
+    fn quit_step_disabled_quits_at_once() {
+        let now = Instant::now();
+        assert_eq!(quit_step(None, now, 13, false), QuitStep::Quit);
+        assert_eq!(
+            quit_step(Some(now), now + Duration::from_secs(10), 2, false),
+            QuitStep::Quit
+        );
+    }
+
+    /// 受け付ける時間はお知らせの既定の時間より短い (文面が残っているのに 2 回目が
+    /// 効かない時間を作らないため、確認のお知らせは自分の期限で消す)。
+    #[test]
+    fn quit_confirm_window_is_three_seconds() {
+        assert_eq!(QUIT_CONFIRM_WINDOW, Duration::from_secs(3));
+        assert!(QUIT_CONFIRM_WINDOW < NOTICE_TTL);
+        assert_eq!(
+            quit_confirm_notice(13),
+            "もう一度 Ctrl+Q で終了します (タブ 13 本)"
+        );
+    }
+
+    /// お知らせはそれぞれの期限で消える。
+    #[test]
+    fn notice_expires_at_its_own_deadline() {
+        let now = Instant::now();
+        let deadline = now + QUIT_CONFIRM_WINDOW;
+        assert!(!notice_expired(deadline, now));
+        assert!(!notice_expired(
+            deadline,
+            deadline - Duration::from_millis(1)
+        ));
+        assert!(notice_expired(deadline, deadline));
+        assert!(notice_expired(deadline, deadline + Duration::from_secs(1)));
     }
 
     fn closed(title: &str) -> ClosedTab {
@@ -2441,3 +2593,8 @@ mod tests {
 // ver0.27 - 2026-12-05 - with_resumes() opens the first resumed session dormant too when it
 //                        is held and has no first prompt (opens_dormant), like
 //                        spawn_next_resume(): restoring a closed window does not wake a held tab.
+// ver0.28 - 2026-12-05 - Ctrl+Q confirm (v0.1.60): quit_step() (pure: Ask / Quit from the
+//                        last asked press, now, tab count, enabled), QUIT_CONFIRM_WINDOW 3 s,
+//                        quit_confirm_enabled() (CCNEST_QUIT_CONFIRM=off), App::press_quit()
+//                        and last_quit_press. A notice now stores its deadline
+//                        (set_notice = now + NOTICE_TTL, set_notice_until, notice_expired).

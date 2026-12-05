@@ -10,7 +10,11 @@
 #  3. Ctrl+W (closes the new tab) -> it is gone from the file
 #  4. Ctrl+T again, then Stop-Process on that ccnest -> the file stays, without "ended",
 #     with the last lineup (2 tabs)
-#  5. a second window: Ctrl+T, Ctrl+Q -> the process ends and the file says ended "quit"
+#  5. a second window: Ctrl+T, Ctrl+Q -> still running, no "ended" (v0.1.60: with 2+ tabs the
+#     first Ctrl+Q only asks); Ctrl+Q 4 s later -> still running (starts over); Ctrl+Q again
+#     within 3 s -> the process ends and the file says ended "quit"
+#  5b. one tab: one Ctrl+Q ends it (ended "quit")
+#  5c. CCNEST_QUIT_CONFIRM=off: two tabs, one Ctrl+Q ends it (ended "quit")
 #  6. a third window: Ctrl+W on its only tab -> the process ends and its file is removed
 #  7. CCNEST_WINDOW_STATE=off -> no file is written
 # This script is ASCII only on purpose (no BOM needed). It never touches the user's ccnest:
@@ -58,15 +62,19 @@ public static class K {
 "@
   if (-not [K]::Attach([uint32]$ProcId)) { "attach failed" | Set-Content $Out -Encoding UTF8; exit 1 }
   # Ops = "ctrl:t|ctrl:w|...". Ctrl+<letter>: uChar is the control char, 0x8 = LEFT_CTRL.
+  # sleep:<ms> waits; alive notes whether ccnest $ProcId is still running ("alive=True").
+  $notes = @()
   foreach ($op in @($Ops -split '\|' | Where-Object { $_ })) {
     $name, $arg = $op -split ':', 2
     switch ($name) {
       'ctrl' { $u = [char]::ToUpper($arg[0]); [K]::Key([int16]$u, [char]([int]$u - 64), 0x8) }
+      'sleep' { Start-Sleep -Milliseconds ([int]$arg) }
+      'alive' { $notes += ('alive=' + [bool](Get-Process -Id $ProcId -ErrorAction SilentlyContinue)) }
     }
     Start-Sleep -Milliseconds 150
   }
   [void][K]::FreeConsole()
-  "ok" | Set-Content $Out -Encoding UTF8
+  ((@('ok') + $notes) -join ' ') | Set-Content $Out -Encoding UTF8
   exit 0
 }
 
@@ -117,12 +125,21 @@ function Start-Window {
   [void]$started.Add([int]$cc)
   return [int]$cc
 }
-function Keys($ccId, $ops) {
+function Keys-Report($ccId, $ops) {
   Remove-Item $opsOut -ErrorAction SilentlyContinue
   Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Inner', 'keys', '-ProcId', $ccId, '-Out', "`"$opsOut`"", '-Ops', $ops) -WindowStyle Hidden -Wait
-  $r = (Get-Content $opsOut -Raw -ErrorAction SilentlyContinue)
-  if ("$r".Trim() -ne 'ok') { "  (keys $ops -> $r)" }
+  return "$(Get-Content $opsOut -Raw -ErrorAction SilentlyContinue)".Trim()
 }
+function Keys($ccId, $ops) {
+  $r = Keys-Report $ccId $ops
+  if ($r -notlike 'ok*') { "  (keys $ops -> $r)" }
+}
+# Start a window with an extra environment variable set only for that start.
+function Start-WindowWith($name, $value) {
+  Set-Item "env:$name" $value
+  try { return (Start-Window) } finally { Remove-Item "env:$name" -ErrorAction SilentlyContinue }
+}
+function Running($ccId) { [bool](Get-Process -Id $ccId -ErrorAction SilentlyContinue) }
 function StateFile($ccId) { Join-Path $stateDir "$ccId.json" }
 function Read-State($ccId) {
   $f = StateFile $ccId
@@ -190,7 +207,7 @@ try {
   Check ((TabCount $s) -eq 2) "the file is still there with 2 tabs"
   Check (-not (Has-Ended $s)) "no ended (an accident)"
 
-  "5. Ctrl+Q -> ended quit"
+  "5. two tabs: Ctrl+Q asks first, quits on a second Ctrl+Q within 3 s -> ended quit"
   $cc2 = Start-Window
   "  disposable ccnest pid: $cc2"
   [void](Wait-Until 10 { (TabCount (Read-State $cc2)) -eq 1 })
@@ -199,12 +216,46 @@ try {
   Check $ok "two tabs before Ctrl+Q"
   Remember $cc2
   Keys $cc2 'ctrl:q'
-  $exited = Wait-Until 10 { -not (Get-Process -Id $cc2 -ErrorAction SilentlyContinue) }
+  Start-Sleep -Milliseconds 1500
   $s = Read-State $cc2
-  Check $exited "ccnest $cc2 ended"
+  Check (Running $cc2) "after one Ctrl+Q ccnest $cc2 is still running"
+  Check (-not (Has-Ended $s)) "after one Ctrl+Q the file has no ended"
+  # The first Ctrl+Q above was at least 1.5 s ago; wait 4 s more inside the key sender, press
+  # again (too late -> asks again), check it still runs, then press within 3 s -> quits.
+  $r = Keys-Report $cc2 'sleep:4000|ctrl:q|sleep:1000|alive|ctrl:q'
+  Check ($r -match 'alive=True') "a Ctrl+Q 4 s later starts over: still running ($r)"
+  $exited = Wait-Until 10 { -not (Running $cc2) }
+  $s = Read-State $cc2
+  Check $exited "the next Ctrl+Q within 3 s ended ccnest $cc2"
   Check ((Has-Ended $s) -and $s.ended -eq 'quit') "ended is quit (ended=$($s.ended))"
   Check ((TabCount $s) -eq 2) "the lineup is kept (2 tabs)"
   Check (Test-Path (StateFile $cc)) "the file of the killed window ($cc) was not pruned (recent)"
+
+  "5b. one tab: one Ctrl+Q quits"
+  $cc5 = Start-Window
+  "  disposable ccnest pid: $cc5"
+  $ok = Wait-Until 10 { (TabCount (Read-State $cc5)) -eq 1 }
+  Check $ok "file $cc5.json exists with 1 tab"
+  Remember $cc5
+  Keys $cc5 'ctrl:q'
+  $exited = Wait-Until 10 { -not (Running $cc5) }
+  $s = Read-State $cc5
+  Check $exited "one Ctrl+Q ended ccnest $cc5"
+  Check ((Has-Ended $s) -and $s.ended -eq 'quit') "ended is quit (ended=$($s.ended))"
+
+  "5c. CCNEST_QUIT_CONFIRM=off: two tabs, one Ctrl+Q quits"
+  $cc6 = Start-WindowWith 'CCNEST_QUIT_CONFIRM' 'off'
+  "  disposable ccnest pid: $cc6"
+  [void](Wait-Until 10 { (TabCount (Read-State $cc6)) -eq 1 })
+  Keys $cc6 'ctrl:t'
+  $ok = Wait-Until 8 { (TabCount (Read-State $cc6)) -eq 2 }
+  Check $ok "two tabs before Ctrl+Q"
+  Remember $cc6
+  Keys $cc6 'ctrl:q'
+  $exited = Wait-Until 10 { -not (Running $cc6) }
+  $s = Read-State $cc6
+  Check $exited "one Ctrl+Q ended ccnest $cc6"
+  Check ((Has-Ended $s) -and $s.ended -eq 'quit') "ended is quit (ended=$($s.ended))"
 
   "6. close the only tab -> the file is removed"
   $cc3 = Start-Window
@@ -240,3 +291,6 @@ try {
 # Version History
 # ver0.1 - 2026-12-05 - New: v0.1.58 window tab lineup file (start / Ctrl+T / Ctrl+W / kill /
 #                       Ctrl+Q / last tab closed / CCNEST_WINDOW_STATE=off / start-up prune).
+# ver0.2 - 2026-12-05 - v0.1.60 Ctrl+Q confirm: scene 5 presses twice (one press keeps running,
+#                       4 s later starts over, within 3 s quits); 5b one tab quits at once;
+#                       5c CCNEST_QUIT_CONFIRM=off quits at once. Key ops sleep:<ms> / alive.
