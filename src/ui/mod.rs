@@ -193,27 +193,49 @@ fn draw_tabbar(
 ) {
     tab_rects.clear();
     let now = std::time::Instant::now();
-    let mut items: Vec<TabItem> = Vec::with_capacity(app.tabs.len());
-    // items の何枚目がどのタブか (浮かせるタブを items の位置に直すため)。
-    let mut item_tabs: Vec<usize> = Vec::with_capacity(app.tabs.len());
-    let mut x_offset: u16 = 0;
     let area_end = area.x.saturating_add(area.width);
     let grouping = tab_group_enabled();
     // 緑が続いているタブは右へ小さく寄せ、保留 (Alt+C) のタブはさらに右へ
     // 小さく置く (並べる順 = App::tab_order)。組の境ごとに仕切りを 1 本入れる。
-    let mut divider_xs: Vec<u16> = Vec::new();
-    let mut prev_group: Option<TabGroup> = None;
-    for i in app.tab_order() {
+    // 1 回目: タブごとの材料を集めて並べ方を決める (入らなければ名前を縮める)。
+    let order = app.tab_order();
+    let specs: Vec<TabSpec> = order
+        .iter()
+        .map(|&i| {
+            let tab = &app.tabs[i];
+            let active = i == app.active_tab;
+            // タブの状態色 = 配下全ペインの畳み込み。タスク名はフォーカスペインのもの。
+            // マーカー絵文字は claude ペインを含むタブだけに出す
+            // (shell のみのタブに 🟨 が付くと紛らわしい)。
+            // 保留のタブは状態を出さず、保留のマーカーに固定する。
+            let (has_claude, status) = app.tab_status(tab);
+            TabSpec {
+                number: i + 1,
+                // 並びを変えない設定 (CCNEST_TAB_GROUP=off) では緑のタブを寄せない。
+                // 保留はその場で小さく出す (仕切りは入れない)。
+                group: tab_group(tab.held, grouping && tab.parked),
+                active,
+                marker: tab_marker(tab.held, has_claude, status),
+                title: &tab.title,
+                // 手で付けた名前 (ダブルクリック / Alt+F) があれば、タスク名より優先。
+                task: shown_tab_name(
+                    tab.user_title.as_deref(),
+                    app.panes.get(&tab.focused).and_then(|p| p.task.as_deref()),
+                ),
+                renaming: if active {
+                    app.renaming_tab.as_deref()
+                } else {
+                    None
+                },
+            }
+        })
+        .collect();
+    let row = layout_tab_row(&specs, area.width as usize, grouping);
+    // 2 回目: 決めた位置に描く。
+    let mut items: Vec<TabItem> = Vec::with_capacity(app.tabs.len());
+    for (k, &i) in order.iter().enumerate() {
         let tab = &app.tabs[i];
         let active = i == app.active_tab;
-        // 並びを変えない設定 (CCNEST_TAB_GROUP=off) では緑のタブを寄せない。
-        // 保留はその場で小さく出す (仕切りは入れない)。
-        let group = tab_group(tab.held, grouping && tab.parked);
-        if grouping && prev_group.is_some_and(|g| g != group) {
-            divider_xs.push(area.x.saturating_add(x_offset));
-            x_offset = x_offset.saturating_add(TAB_GROUP_DIVIDER_W);
-        }
-        prev_group = Some(group);
         let base = if active {
             theme.tab_active
         } else if tab.held {
@@ -221,41 +243,20 @@ fn draw_tabbar(
         } else {
             theme.tab_inactive
         };
-        // タブの状態色 = 配下全ペインの畳み込み。タスク名はフォーカスペインのもの。
-        // マーカー絵文字は claude ペインを含むタブだけに出す
-        // (shell のみのタブに 🟨 が付くと紛らわしい)。
-        // 保留のタブは状態を出さず、保留のマーカーに固定する。
-        let (has_claude, status) = app.tab_status(tab);
-        let marker = tab_marker(tab.held, has_claude, status);
-        // 手で付けた名前 (ダブルクリック / Alt+F) があれば、タスク名より優先。
-        let task = shown_tab_name(
-            tab.user_title.as_deref(),
-            app.panes.get(&tab.focused).and_then(|p| p.task.as_deref()),
-        );
-        let renaming = active && app.renaming_tab.is_some();
         // 状態はマーカー絵文字だけで出す。タブ名の文字色は変えない
         // (ユーザー決定 2026-11-08: 色のパターンを減らす)。
         // 名前の入力を始めた直後 (まだ何も打っていない) は、今の名前が丸ごと
         // 選ばれている = 打てば置き換わることを、選択色の帯で見せる。
-        let style = if renaming && app.rename_fresh {
+        let style = if specs[k].renaming.is_some() && app.rename_fresh {
             theme.tab_rename_selected
         } else {
             base
         };
-        let label = if renaming {
-            format!(" {}\u{258e} ", app.renaming_tab.as_deref().unwrap_or(""))
-        } else if group != TabGroup::Left && !active {
-            // 右へ寄せたタブ・保留のタブは「マーカー + 番号」だけ。前面のタブは
-            // 寄せた位置のまま名前つきで出す (クリックした瞬間に位置を動かさない)。
-            format!(" {} ", tab_label_small(marker, i + 1))
-        } else {
-            format!(
-                " {} ",
-                tab_label_marked(marker, i + 1, &tab.title, task, TAB_LABEL_MAX)
-            )
-        };
+        // 右へ寄せたタブ・保留のタブは「マーカー + 番号」だけ。前面のタブは
+        // 寄せた位置のまま名前つきで出す (クリックした瞬間に位置を動かさない)。
+        let label = row.labels[k].clone();
         let width = width_of(&label) as u16;
-        let abs_x = area.x.saturating_add(x_offset);
+        let abs_x = area.x.saturating_add(row.xs[k]);
         if abs_x < area_end {
             let visible_w = area_end.saturating_sub(abs_x).min(width);
             tab_rects.push((
@@ -276,14 +277,12 @@ fn draw_tabbar(
             // ずらして描く (時間とともに 0 へ)。当たり判定の矩形は定位置のまま。
             offset: tab.slide.map_or(0, |s| s.offset_at(now)),
         });
-        item_tabs.push(i);
-        x_offset = x_offset.saturating_add(width).saturating_add(1);
     }
-    for x in divider_xs {
+    for x in row.dividers {
         put_tab_label(
             frame.buffer_mut(),
             area,
-            x as i32,
+            area.x.saturating_add(x) as i32,
             TAB_GROUP_DIVIDER,
             theme.hint,
         );
@@ -294,7 +293,7 @@ fn draw_tabbar(
         .tab_drag
         .filter(|d| d.floating)
         .and_then(|d| float_in_strip(tab_rects, &d).map(|(fx, _)| (d.idx, fx)))
-        .and_then(|(idx, fx)| item_tabs.iter().position(|t| *t == idx).map(|p| (p, fx)));
+        .and_then(|(idx, fx)| order.iter().position(|t| *t == idx).map(|p| (p, fx)));
     render_tab_items(
         frame.buffer_mut(),
         area,
@@ -607,6 +606,159 @@ const TAB_GROUP_DIVIDER_W: u16 = 2;
 /// マーカーの無いタブ (起こらないはず: 寄せるのは claude の緑と保留だけ) は番号だけ。
 fn tab_label_small(marker: Option<&str>, number: usize) -> String {
     format!("{}{number}", marker.unwrap_or(""))
+}
+
+/// タブが多くて 1 行に入らないとき、名前を縮めてよい下限 (セル)。
+/// 「12:」+ 全角 1 文字 + 「…」= 6。
+const TAB_LABEL_MIN: usize = 6;
+
+/// 名前の上限の決め方の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabFit {
+    /// 名前つきタブの名前をこの桁数までに縮める (入るなら [`TAB_LABEL_MAX`])。
+    Cap(usize),
+    /// [`TAB_LABEL_MIN`] でも入らない: 左の組も、前面でなければ「マーカー + 番号」。
+    Small,
+}
+
+/// 純粋関数: 名前つきタブの名前の上限を決める。`naturals` = 名前つきタブそれぞれの
+/// 上限 [`TAB_LABEL_MAX`] での名前の桁数、`fixed_total` = 縮めない物の合計 (小さい
+/// タブ・入力中のタブ・仕切り・タブの間・各タブの空白とマーカー)。上限を 16 から
+/// 1 ずつ下げ、合計が `width` に入る最初の値。短い名前はそれ以上縮まない。
+/// (描画は右の組の予備も足す [`fit_tab_cap_spare`] を使う。これは予備なしの形。)
+#[cfg(test)]
+fn fit_tab_cap(naturals: &[usize], fixed_total: usize, width: usize) -> TabFit {
+    fit_tab_cap_spare(naturals, fixed_total, &[], width)
+}
+
+/// [`fit_tab_cap`] に、前面になれば名前つきになる右の組のタブの分の予備を足したもの。
+/// `spare` = そのタブそれぞれの (名前つきのときの前後の空白とマーカー, 名前の桁数,
+/// 小さいときの桁数)。前面になるのは 1 枚だけなので、いちばん大きい 1 枚ぶんだけ空ける
+/// (= どれが前面でも上限が変わらず、押してもタブが動かない)。
+fn fit_tab_cap_spare(
+    naturals: &[usize],
+    fixed_total: usize,
+    spare: &[(usize, usize, usize)],
+    width: usize,
+) -> TabFit {
+    let total = |cap: usize| {
+        let names: usize = naturals.iter().map(|n| (*n).min(cap)).sum();
+        let extra = spare
+            .iter()
+            .map(|(around, n, small)| (around + (*n).min(cap)).saturating_sub(*small))
+            .max()
+            .unwrap_or(0);
+        fixed_total + names + extra
+    };
+    (TAB_LABEL_MIN..=TAB_LABEL_MAX)
+        .rev()
+        .find(|cap| total(*cap) <= width)
+        .map_or(TabFit::Small, TabFit::Cap)
+}
+
+/// タブバーに並べる 1 枚ぶんの材料 (`draw_tabbar` が App から集める)。
+#[derive(Debug, Clone)]
+struct TabSpec<'a> {
+    /// タブ番号 (1 始まり)。
+    number: usize,
+    group: TabGroup,
+    active: bool,
+    marker: Option<&'a str>,
+    title: &'a str,
+    task: Option<&'a str>,
+    /// 名前の入力中ならその文字列 (入力中のタブは縮めない)。
+    renaming: Option<&'a str>,
+}
+
+/// タブバーの並べ方。`labels[k]`・`xs[k]` = `specs[k]` のラベル (前後の空白込み) と
+/// 行頭からの桁。`dividers` = 仕切りを描く桁。
+#[derive(Debug)]
+struct TabRow {
+    labels: Vec<String>,
+    xs: Vec<u16>,
+    dividers: Vec<u16>,
+}
+
+/// 名前の入力中のタブのラベル (入力欄 + カーソル)。
+fn rename_tab_label(text: &str) -> String {
+    format!(" {text}\u{258e} ")
+}
+
+/// 純粋関数: タブ 1 枚のラベル (前後の空白込み)。右へ寄せた組・保留の組のタブは
+/// 前面でなければ「マーカー + 番号」。`TabFit::Small` では左の組も同じ。
+fn tab_row_label(s: &TabSpec, fit: TabFit) -> String {
+    if let Some(text) = s.renaming {
+        return rename_tab_label(text);
+    }
+    let cap = match fit {
+        TabFit::Cap(cap) => cap,
+        TabFit::Small => TAB_LABEL_MIN,
+    };
+    if !s.active && (s.group != TabGroup::Left || fit == TabFit::Small) {
+        format!(" {} ", tab_label_small(s.marker, s.number))
+    } else {
+        format!(
+            " {} ",
+            tab_label_marked(s.marker, s.number, s.title, s.task, cap)
+        )
+    }
+}
+
+/// 純粋関数: タブの顔ぶれと名前から、名前の上限を決める。どれが前面かでは
+/// 変わらない (左の組は前面でも同じ上限、右の組は前面になったときの 1 枚ぶんを予備に)。
+fn tab_row_fit(specs: &[TabSpec], width: usize, grouping: bool) -> TabFit {
+    let mut naturals = Vec::with_capacity(specs.len());
+    let mut spare = Vec::new();
+    let mut fixed = 0usize;
+    for (k, s) in specs.iter().enumerate() {
+        if k > 0 {
+            fixed += 1;
+            if grouping && specs[k - 1].group != s.group {
+                fixed += TAB_GROUP_DIVIDER_W as usize;
+            }
+        }
+        if let Some(text) = s.renaming {
+            fixed += width_of(&rename_tab_label(text));
+            continue;
+        }
+        let natural = width_of(&tab_label(s.number, s.title, s.task, TAB_LABEL_MAX));
+        // 前後の空白 2 + マーカーと空白。
+        let around = 2 + s.marker.map_or(0, |m| width_of(m) + 1);
+        if s.group == TabGroup::Left {
+            naturals.push(natural);
+            fixed += around;
+        } else {
+            let small = width_of(&tab_label_small(s.marker, s.number)) + 2;
+            fixed += small;
+            spare.push((around, natural, small));
+        }
+    }
+    fit_tab_cap_spare(&naturals, fixed, &spare, width)
+}
+
+/// 純粋関数: タブを左から並べる (組の境ごとに仕切り、タブの間は 1 桁)。
+/// 1 行に入らなければ名前を縮める ([`tab_row_fit`])。
+fn layout_tab_row(specs: &[TabSpec], width: usize, grouping: bool) -> TabRow {
+    let fit = tab_row_fit(specs, width, grouping);
+    let mut row = TabRow {
+        labels: Vec::with_capacity(specs.len()),
+        xs: Vec::with_capacity(specs.len()),
+        dividers: Vec::new(),
+    };
+    let mut x: u16 = 0;
+    let mut prev: Option<TabGroup> = None;
+    for s in specs {
+        if grouping && prev.is_some_and(|g| g != s.group) {
+            row.dividers.push(x);
+            x = x.saturating_add(TAB_GROUP_DIVIDER_W);
+        }
+        prev = Some(s.group);
+        let label = tab_row_label(s, fit);
+        row.xs.push(x);
+        x = x.saturating_add(width_of(&label) as u16).saturating_add(1);
+        row.labels.push(label);
+    }
+    row
 }
 
 /// マーカー絵文字付きのタブラベル。マーカーは claude ペインを含むタブのみ
@@ -1938,6 +2090,328 @@ mod tests {
         let row = render_tab_row(&[(&l1, theme.tab_active), (&l2, theme.tab_inactive)], 40);
         assert_eq!(row, " 1:fix tests   ccnest");
     }
+
+    // ---- タブが多いときは名前を縮めて 1 行に収める (v0.1.61) ----
+
+    /// 入るなら上限は今のまま (16)。
+    #[test]
+    fn fit_tab_cap_keeps_the_max_when_it_fits() {
+        assert_eq!(fit_tab_cap(&[16, 16, 16], 30, 78), TabFit::Cap(16));
+        assert_eq!(fit_tab_cap(&[16, 16, 16], 30, 200), TabFit::Cap(16));
+    }
+
+    /// あふれたら、入る最大の上限 (1 ずつ下げる)。
+    #[test]
+    fn fit_tab_cap_lowers_the_cap_until_it_fits() {
+        // 3 枚 × 16 + 30 = 78。幅 77 → 15 (3×15+30 = 75)。幅 63 → 11 (63)。
+        assert_eq!(fit_tab_cap(&[16, 16, 16], 30, 77), TabFit::Cap(15));
+        assert_eq!(fit_tab_cap(&[16, 16, 16], 30, 63), TabFit::Cap(11));
+        assert_eq!(fit_tab_cap(&[16, 16, 16], 30, 62), TabFit::Cap(10));
+    }
+
+    /// 短い名前のタブは縮めない (上限を超えている名前だけが縮む)。
+    #[test]
+    fn fit_tab_cap_does_not_shrink_short_names() {
+        // 4 桁の名前は上限 8 でも 4 のまま: 8 + 4 + 16(固定) = 28。
+        assert_eq!(fit_tab_cap(&[16, 4], 16, 28), TabFit::Cap(8));
+        // 短い名前だけなら、どれだけ上限を下げても合計は変わらない。
+        assert_eq!(fit_tab_cap(&[4, 5], 10, 18), TabFit::Small);
+        assert_eq!(fit_tab_cap(&[4, 5], 10, 19), TabFit::Cap(16));
+    }
+
+    /// 上限 6 (TAB_LABEL_MIN) でも入らなければ Small。
+    #[test]
+    fn fit_tab_cap_gives_up_below_the_min() {
+        assert_eq!(TAB_LABEL_MIN, 6);
+        assert_eq!(fit_tab_cap(&[16, 16], 10, 22), TabFit::Cap(6));
+        assert_eq!(fit_tab_cap(&[16, 16], 10, 21), TabFit::Small);
+    }
+
+    /// 幅 0・タブ 0 枚。
+    #[test]
+    fn fit_tab_cap_edge_cases() {
+        assert_eq!(fit_tab_cap(&[], 0, 0), TabFit::Cap(TAB_LABEL_MAX));
+        assert_eq!(fit_tab_cap(&[], 0, 100), TabFit::Cap(TAB_LABEL_MAX));
+        assert_eq!(fit_tab_cap(&[8], 4, 0), TabFit::Small);
+        assert_eq!(fit_tab_cap(&[], 5, 0), TabFit::Small);
+    }
+
+    /// 前面になれば名前つきになる右の組のタブの分は、いちばん大きい 1 枚ぶんを
+    /// 空けておく (どれが前面でも上限が変わらない)。
+    #[test]
+    fn fit_tab_cap_reserves_room_for_one_spare_tab() {
+        // 名前つき 2 枚 (16) + 固定 20。予備 (前置き 5、名前 16、小さいとき 6)。
+        // 上限 c の合計 = 20 + 2c + max(0, 5 + c - 6) = 19 + 3c。
+        assert_eq!(fit_tab_cap_spare(&[16, 16], 20, &[], 52), TabFit::Cap(16));
+        assert_eq!(
+            fit_tab_cap_spare(&[16, 16], 20, &[(5, 16, 6)], 52),
+            TabFit::Cap(11)
+        );
+        // 予備は大きいほう 1 枚ぶんだけ (足し合わせない)。
+        assert_eq!(
+            fit_tab_cap_spare(&[16, 16], 20, &[(5, 16, 6), (5, 3, 6)], 52),
+            TabFit::Cap(11)
+        );
+    }
+
+    fn spec(
+        number: usize,
+        group: TabGroup,
+        marker: Option<&'static str>,
+        task: Option<&'static str>,
+    ) -> TabSpec<'static> {
+        TabSpec {
+            number,
+            group,
+            active: false,
+            marker,
+            title: "ccnest",
+            task,
+            renaming: None,
+        }
+    }
+
+    fn with_active(mut specs: Vec<TabSpec<'static>>, number: usize) -> Vec<TabSpec<'static>> {
+        for s in &mut specs {
+            s.active = s.number == number;
+        }
+        specs
+    }
+
+    /// 2026-12-05 のスクショに近い 14 タブ: 名前つき 11 (長い日本語の名前)・
+    /// 右へ寄せた緑 2・保留 1。並べる順 (tab_order) のまま。
+    fn fourteen_tabs() -> Vec<TabSpec<'static>> {
+        const NAMES: [&str; 11] = [
+            "ホワイトニング相談の準備",
+            "決済GMO移行の確認",
+            "ネームギアDNSの設定",
+            "タブが多いと右が見切れる",
+            "ダンススクールの入金待ち",
+            "XTP6へ送る動画のサムネ",
+            "PC移行の本番で分かったこと",
+            "pooh さん Instagram",
+            "秘書室の同日ノート",
+            "ccnest のタブを縮める",
+            "ココナラの返信下書き",
+        ];
+        let mut v: Vec<TabSpec<'static>> = NAMES
+            .iter()
+            .enumerate()
+            .map(|(k, n)| spec(k + 1, TabGroup::Left, Some("🟨"), Some(n)))
+            .collect();
+        v.push(spec(
+            12,
+            TabGroup::Working,
+            Some("🟢"),
+            Some("緑が続いているタブ"),
+        ));
+        v.push(spec(
+            13,
+            TabGroup::Working,
+            Some("🟢"),
+            Some("もう一つの緑のタブ"),
+        ));
+        v.push(spec(
+            14,
+            TabGroup::Held,
+            Some(HELD_MARKER),
+            Some("保留のタブ"),
+        ));
+        v
+    }
+
+    /// 直す前 (v0.1.60) の並べ方: 名前は 16 桁まで、右の組は前面でなければ小さく。
+    fn legacy_row(specs: &[TabSpec], grouping: bool) -> (Vec<String>, Vec<u16>, Vec<u16>) {
+        let (mut labels, mut xs, mut dividers) = (Vec::new(), Vec::new(), Vec::new());
+        let mut x: u16 = 0;
+        let mut prev: Option<TabGroup> = None;
+        for s in specs {
+            if grouping && prev.is_some_and(|g| g != s.group) {
+                dividers.push(x);
+                x += TAB_GROUP_DIVIDER_W;
+            }
+            prev = Some(s.group);
+            let label = if let Some(r) = s.renaming {
+                format!(" {r}\u{258e} ")
+            } else if s.group != TabGroup::Left && !s.active {
+                format!(" {} ", tab_label_small(s.marker, s.number))
+            } else {
+                format!(
+                    " {} ",
+                    tab_label_marked(s.marker, s.number, s.title, s.task, TAB_LABEL_MAX)
+                )
+            };
+            xs.push(x);
+            x += width_of(&label) as u16 + 1;
+            labels.push(label);
+        }
+        (labels, xs, dividers)
+    }
+
+    /// 並べた結果の右端 (最後のタブの終わり)。
+    fn row_end(row: &TabRow) -> usize {
+        row.labels
+            .last()
+            .zip(row.xs.last())
+            .map_or(0, |(l, x)| *x as usize + width_of(l))
+    }
+
+    /// 並べた結果を幅 `width` の 1 行に描く。
+    fn tab_row_buf(row: &TabRow, width: u16) -> Buffer {
+        let items: Vec<TabItem> = row
+            .labels
+            .iter()
+            .zip(&row.xs)
+            .map(|(l, x)| item(l, *x as i32, 0))
+            .collect();
+        tab_items_buf(&items, None, width)
+    }
+
+    /// 幅 200 に 14 タブ: 名前を縮めて全部の番号が行に出る (どのタブも行の中)。
+    #[test]
+    fn tab_row_fits_fourteen_tabs_in_200_cells() {
+        let specs = with_active(fourteen_tabs(), 11);
+        // 直す前は右へはみ出していた (= 見えない・押せないタブがあった)。
+        let (ll, lx, _) = legacy_row(&specs, true);
+        assert!(*lx.last().unwrap() as usize + width_of(ll.last().unwrap()) > 200);
+
+        let row = layout_tab_row(&specs, 200, true);
+        assert_eq!(row.labels.len(), 14);
+        assert!(row_end(&row) <= 200, "end {} > 200", row_end(&row));
+        assert!(row.xs.iter().all(|x| *x < 200), "tab_rects に 14 件入る");
+        let text = row_of(&tab_row_buf(&row, 200));
+        for n in 1..=11 {
+            assert!(text.contains(&format!(" {n}:")), "{n}: {text}");
+        }
+        for n in 12..=14 {
+            assert!(text.contains(&format!("{n}")), "{n}: {text}");
+        }
+        // 名前は縮めたしるしの … で終わる。
+        assert!(
+            row.labels[0].trim_end().ends_with('…'),
+            "{:?}",
+            row.labels[0]
+        );
+        // 縮めても上限 6 は下回らない (= Small ではない)。
+        assert!(row.labels[1].contains("2:"), "{:?}", row.labels[1]);
+    }
+
+    /// 同じ顔ぶれなら、どれが前面でも各タブの位置は変わらない
+    /// (押した瞬間に動くとダブルクリックの 2 回目が隣に当たる)。
+    #[test]
+    fn tab_row_positions_do_not_depend_on_the_active_tab() {
+        let base = layout_tab_row(&with_active(fourteen_tabs(), 1), 200, true);
+        for active in 2..=11 {
+            let row = layout_tab_row(&with_active(fourteen_tabs(), active), 200, true);
+            assert_eq!(row.xs, base.xs, "active = {active}");
+            assert_eq!(row.labels, base.labels, "active = {active}");
+        }
+        // 右の組のタブが前面になっても (名前つきになる)、左の組の位置は動かず、
+        // 名前つきになったタブも行の中に入る。
+        for active in 12..=14 {
+            let row = layout_tab_row(&with_active(fourteen_tabs(), active), 200, true);
+            assert_eq!(row.xs[..12], base.xs[..12], "active = {active}");
+            assert!(
+                row_end(&row) <= 200,
+                "active = {active}: end {}",
+                row_end(&row)
+            );
+            let k = active - 1;
+            assert!(
+                row.labels[k].contains(&format!("{active}:")),
+                "前面のタブは名前つき: {:?}",
+                row.labels[k]
+            );
+        }
+    }
+
+    /// 前面のタブも同じ上限で縮める (特別扱いしない)。
+    #[test]
+    fn tab_row_shrinks_the_active_tab_too() {
+        let row = layout_tab_row(&with_active(fourteen_tabs(), 3), 200, true);
+        assert_eq!(width_of(&row.labels[2]), width_of(&row.labels[3]));
+    }
+
+    /// 入るときは直す前と 1 桁も変わらない (幅 200・5 タブ ほか)。
+    #[test]
+    fn tab_row_is_unchanged_when_everything_fits() {
+        let five: Vec<TabSpec<'static>> = fourteen_tabs()
+            .into_iter()
+            .filter(|s| [1, 2, 3, 12, 14].contains(&s.number))
+            .collect();
+        for active in [1, 3, 12] {
+            let specs = with_active(five.clone(), active);
+            let row = layout_tab_row(&specs, 200, true);
+            let (l, x, d) = legacy_row(&specs, true);
+            assert_eq!((row.labels, row.xs, row.dividers), (l, x, d));
+        }
+        // 幅を狭めていっても、直す前の並びが入る幅ではずっと同じ。
+        let specs = with_active(five, 2);
+        let (l, x, d) = legacy_row(&specs, true);
+        let need = *x.last().unwrap() as usize + width_of(l.last().unwrap());
+        // 右の組の分の予備 (前面になったときの名前) も入る幅から上では同じ。
+        let spare = 100;
+        assert!(need < spare, "need {need}");
+        for w in spare..=220 {
+            let row = layout_tab_row(&specs, w, true);
+            assert_eq!(
+                (row.labels.clone(), row.xs.clone(), row.dividers.clone()),
+                (l.clone(), x.clone(), d.clone()),
+                "w = {w}"
+            );
+        }
+    }
+
+    /// 名前の入力中のタブは縮めない (打っている文字をそのまま見せる)。
+    #[test]
+    fn tab_row_keeps_the_rename_input_whole() {
+        let mut specs = with_active(fourteen_tabs(), 4);
+        specs[3].renaming = Some("新しい名前をここに打っている途中");
+        let row = layout_tab_row(&specs, 200, true);
+        assert_eq!(row.labels[3], " 新しい名前をここに打っている途中\u{258e} ");
+        assert!(row_end(&row) <= 200);
+    }
+
+    /// 上限 6 でも入らないときは、左の組も前面でなければ「マーカー + 番号」。
+    /// 前面のタブは上限 6 で名前つき。
+    #[test]
+    fn tab_row_goes_small_when_even_the_min_does_not_fit() {
+        let specs = with_active(fourteen_tabs(), 10);
+        let row = layout_tab_row(&specs, 100, true);
+        assert!(row_end(&row) <= 100, "end {}", row_end(&row));
+        assert_eq!(row.labels[0], " 🟨1 ");
+        assert_eq!(row.labels[10], " 🟨11 ");
+        assert_eq!(
+            row.labels[9],
+            format!(
+                " 🟨 {} ",
+                tab_label(10, "", Some("ccnest のタブを縮める"), TAB_LABEL_MIN)
+            )
+        );
+        assert_eq!(row.labels[9], " 🟨 10:cc… ");
+        let text = row_of(&tab_row_buf(&row, 100));
+        for n in 1..=14 {
+            assert!(text.contains(&format!("{n}")), "{n}: {text}");
+        }
+    }
+
+    /// 並びを変えない設定 (CCNEST_TAB_GROUP=off) でも同じ決まりで縮める。
+    #[test]
+    fn tab_row_fits_without_grouping() {
+        let specs = with_active(fourteen_tabs(), 1);
+        let row = layout_tab_row(&specs, 200, false);
+        assert!(row.dividers.is_empty());
+        assert!(row_end(&row) <= 200);
+    }
+
+    /// タブ 0 枚・幅 0 でも落ちない。
+    #[test]
+    fn tab_row_edge_cases() {
+        let row = layout_tab_row(&[], 80, true);
+        assert!(row.labels.is_empty() && row.xs.is_empty() && row.dividers.is_empty());
+        let row = layout_tab_row(&with_active(fourteen_tabs(), 1), 0, true);
+        assert_eq!(row.labels.len(), 14);
+    }
 }
 
 // Version History
@@ -2046,3 +2520,14 @@ mod tests {
 // ver0.24 - 2026-11-21 - The frame title of a sleeping pane names the key that
 //                        wakes it: "Alt+C で再開" (was "キーを押すと続きから再開",
 //                        which did not say which key).
+// ver0.25 - 2026-12-05 - When the tabs do not fit on one line, the names are
+//                        shortened (v0.1.61): fit_tab_cap / fit_tab_cap_spare
+//                        lower the name cap from TAB_LABEL_MAX (16) one cell at
+//                        a time down to TAB_LABEL_MIN (6); below that every tab
+//                        but the active one is marker + number (TabFit::Small).
+//                        The cap depends only on the tabs and their names (the
+//                        active tab is cut like the others, and room is kept
+//                        for one parked / held tab to show its name), so a
+//                        click never moves the tabs. draw_tabbar gathers
+//                        TabSpec, lays them out with the pure layout_tab_row,
+//                        then draws; unchanged while everything fits.

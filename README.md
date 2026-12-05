@@ -282,6 +282,18 @@ click) a tab to close it together with every pane it holds — browser
 style, with no confirmation, the same way `Ctrl+W` closes a single pane.
 Closing the last tab quits ccnest.
 
+When the tabs do not fit on one line, their names are shortened (since
+v0.1.61), like the tabs of a browser: the longest names are cut first,
+one cell at a time, from 16 cells down to 6 (`12:` plus one wide
+character and `…`), until every tab fits. Short names are not cut. The
+active tab is cut to the same length as the others, and room is kept
+for one parked or held tab to show its name when you open it, so
+clicking a tab never moves the tabs (a double-click lands on the tab
+you clicked). Only the tab whose name is being edited keeps its full
+width. If even 6 cells do not fit, every tab except the active one
+shrinks to its marker and number (`🟨3`), as parked tabs do. While
+everything fits, the tab bar is exactly as before.
+
 Each window keeps a list of its tabs in
 `%APPDATA%\ccnest\windows\<pid>.json`, so the tabs of a window that was
 closed by accident (window `×`, `Alt+F4`, `Ctrl+Q`) can be found again.
