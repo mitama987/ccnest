@@ -5,6 +5,33 @@
 
 ---
 
+## 2026-12-05 — 「判断待ち」の節は最後のターンの中にあるときだけ効く（v0.1.57）
+
+ブランチ: `fix/decision-last-turn`
+
+### 背景
+2026-12-05 のゆうさんのスクショ: 裏の担当が 1 つ動いていて、入力欄のすぐ上は `✻ Waiting for 1 background agent to finish`、フッターに `3 background tasks`、一覧に `○ general-purpose … 3m 50s · ↓ 181.8k tokens`。「裏で実行中」の目印は 3 つとも出ているのに、タブは 🟨 だった。
+
+原因は `asks_for_decision`（v0.1.42）。画面にある最後の「判断待ち」の見出しを取り、古い節と読むのは「見出しより後ろにユーザーの発話（`❯ …`）がある」ときだけだった。スクショの画面には 1 つ前のターンの報告の `▼ ゆうさんの判断待ち`（中身あり）が残っていて、次のターンは裏の担当の完了の知らせ（`● Agent "P4 サムネ 2 枚" finished · 55s`）で始まったので `❯` が無い。今の返答（判断待ちの節なし）ではなく、前の返答の節で色が決まっていた。古い節が上へ流れて画面から消えると 🟢 に変わるので、同じ状態でもスクロール量で色が変わっていた。
+
+### 変更（`src/pane/status.rs`）
+- `is_turn_end_line`: ターン終了の行か。待ちの行（`is_waiting_line`）か、完了行 `<記号> <動詞 1 語> for <経過時間>`（`✻ Churned for 5s · done 17:06 · 1 shell still running`／`✻ Worked for 2m 24s`）。返答の印 `●` とユーザーの発話の印 `❯` で始まる行、記号の無い行は当たらない
+- `superseded_by_later_turn`: 見出しより後ろの 0 桁目の行を順に見て、ターン終了の行のあとにさらに 0 桁目の行があれば真（次のターンが始まっている）。放置中のまとめのお知らせは読み飛ばす
+- `asks_for_decision`: 字下げを残した行で見る（それまでは全部 `trim` していて 0 桁目かどうかが分からなかった）。`superseded_by_later_turn` が真なら偽
+
+変えていないもの: `is_safe_to_stop`（判断待ちを見ていない）・`unseen_turn_end`・見出しと「なし」の語の表。裏の仕事が全部終われば今までどおり 🟨。
+
+### テスト
+- 単体（+6・`cargo test` 計 559 件）: スクショの書き起こし → Background／前のターンの終わりが完了行の 4 通り → Background／新しいターンにも節（中身あり）→ NeedsAttention／新しいターンの節が「今はなし」→ Background／節のあとに同じターンの道具の行が続いてからターン終了 → NeedsAttention／`is_turn_end_line` の当たる形 7・当たらない形 13。直す前は 3 件が赤
+- E2E `scripts/e2e/decision-last-turn.ps1`（窓なし・ASCII のみ・偽 claude `idle-compaction-shim.ps1`・画面は `fixtures/decision-last-turn-step1.txt`／`step2.txt`）: 1) 最後の返答が判断待ちの節で終わり担当が 2 つ動いている → `detected=NeedsAttention` 2) 担当の完了の知らせで次のターンが始まり、節の無い返答と待ちの行で終わった → `detected=Background`。`-Expect red -Exe <v0.1.56 の exe>` では 2) が `NeedsAttention`（直す前の動きを再現）
+
+### 残る制限
+- 前のターンがターン終了の行を出さずに終わった場合（本体 v2.1.331 にその経路がある）は、古い節を古いと読めず 🟨 のまま
+- 判断待ちが残っていても、新しい短い返答が節なしで終わり、裏がまだ動いていれば 🟢（裏が全部終われば 🟨）
+- テストと E2E の画面はスクショからの書き起こし
+
+---
+
 ## 2026-12-02 — ペインの ConPTY の大きさのずれを、タブが前面に来たときに戻す（v0.1.56）
 
 ブランチ: `fix/pane-size-resync`

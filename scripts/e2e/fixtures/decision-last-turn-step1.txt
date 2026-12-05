@@ -1,0 +1,15 @@
+● ■ 残りの作業
+
+  ▼ ゆうさんの判断待ち
+  ・引っ越し: 3_company を運ぶかどうか
+
+✻ Waiting for 2 background agents to finish
+
+{RULE}
+❯
+{RULE}
+  ⏵⏵ bypass permissions on · 3 background tasks · ← 11 agents · ↓ to manage
+
+  ● main
+  ◯ general-purpose  P4 サムネ 2 枚                           40s · ↓ 31.2k tokens
+  ◯ general-purpose  VOICEVOXエンジンを起動中                 2m 55s · ↓ 150.3k tokens
