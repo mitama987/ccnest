@@ -26,6 +26,12 @@
 - E2E `scripts/e2e/window-state.ps1`（窓なし・偽 claude・キーは WriteConsoleInputW）: 起動でファイル（タブ 1・pid・started_at・cwd）／Ctrl+T で 2 本／Ctrl+W で 1 本／Stop-Process で `ended` なし・最後の顔ぶれのまま／Ctrl+Q で `ended: "quit"`／最後のタブを閉じるとファイルが消える／`CCNEST_WINDOW_STATE=off` で書かない／起動時に 20 日前の死んだ窓のファイルが消え 1 日前のものは残る
 - 既存 E2E `add-tab`・`close-tab`・`reopen-tab`・`hold-tab` に `CCNEST_WINDOW_STATE=off` を足した（本物の `%APPDATA%\ccnest\windows` に書かせない）
 
+### 配る前の直し（同じ v0.1.58・ブランチ `fix/window-state-status-throttle`）
+- 状態（`status`＝実行中／待ち）だけが変わったときは、前に書いてから 30 秒（`STATUS_ONLY_INTERVAL_SECS`）たつまで書かない。タブが十数本動いていると状態は 1 分に何度も変わり、そのたびに書いていたため。顔ぶれ（タブ・名前・保留・セッション）の変化は今までどおり次の tick で書き、終わるとき（`finish`）は待たずに書く
+- `lineup_key`（`saved_at` と `status` を除いた鍵）・`status_write_due`（時計が戻ったときも書く）。`status` は「最後に書いた時点」の参考値
+- 単体 +5（計 581 件 = lib 572 ＋ 結合 9・ほかに測るだけの `tick_cost_with_13_tabs` が ignore）
+- 実測（デバッグビルド・13 タブ）: 何も変わっていない tick 1 回 206 µs（2 秒に 1 回 = CPU 1 コアの約 0.01%）・ファイル 3,297 バイト。`cargo test tick_cost -- --ignored --nocapture`
+
 ### 残る制限
 - Windows 以外は `remote::pid_alive` が常に真なので、片付けは何も消さない
 - ほかの E2E（上の 4 本以外）は機能を切っていないので、回すと本物の置き場に使い捨ての窓のファイルが残る（14 日・30 個で片付く）

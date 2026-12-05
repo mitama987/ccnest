@@ -7,6 +7,8 @@
 //! - 窓 1 つに 1 ファイル。自分の窓の分しか書かない
 //! - イベントループの 2 秒 tick で顔ぶれを組み立て、前回書いた中身と違うときだけ
 //!   書く (`saved_at` は比べない)。書き込みは一時ファイル → rename
+//! - 状態 (`status`) だけの変化は [`STATUS_ONLY_INTERVAL_SECS`] に 1 回まで
+//!   (顔ぶれの変化は次の tick で書く)。`status` は「最後に書いた時点」の参考値
 //! - 終わり方: 最後のタブを閉じた → ファイルを消す / Ctrl+Q → `ended: "quit"` を
 //!   付けて書く / 入力が切れた (窓が閉じた) → `ended` なしで書く (事故の扱い)
 //! - 起動時に、持ち主がもう動いていないファイルを片付ける ([`prune`]):
@@ -40,6 +42,11 @@ pub const STARTED_AT_TOLERANCE_SECS: i64 = 2;
 
 /// `ended` に入れる値 (Ctrl+Q でわざと終えた)。
 pub const ENDED_QUIT: &str = "quit";
+
+/// 状態 (`PaneEntry::status`) だけが変わったときに書く間隔 (秒)。顔ぶれ (タブ・
+/// 名前・保留・セッション) が変わったときは待たずに書く。状態は実行中／待ちで
+/// 1 分に何度も変わるので、変わるたびには書かない。
+pub const STATUS_ONLY_INTERVAL_SECS: i64 = 30;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -301,6 +308,27 @@ pub struct Writer {
     cwd: PathBuf,
     /// 前回書いた中身 (`saved_at` を 0 にして JSON にしたもの)。
     last_key: Option<String>,
+    /// 前回書いた中身から状態を除いたもの ([`lineup_key`])。
+    last_lineup: Option<String>,
+    /// 前回書いた時刻 (UNIX 秒)。
+    last_written_at: i64,
+}
+
+/// 純粋: 顔ぶれだけの鍵 (`saved_at` と各ペインの `status` を除いた JSON)。
+/// これが同じで全体が違う = 状態だけが変わった。
+pub fn lineup_key(state: &WindowState) -> Option<String> {
+    let mut s = state.clone();
+    s.saved_at = 0;
+    for pane in s.tabs.iter_mut().flat_map(|t| t.panes.iter_mut()) {
+        pane.status = None;
+    }
+    serde_json::to_string(&s).ok()
+}
+
+/// 純粋: 状態だけの変化を今書くか。前に書いてから [`STATUS_ONLY_INTERVAL_SECS`]
+/// たっていれば書く。時計が戻ったときも書く (待ち続けない)。
+pub fn status_write_due(last_written_at: i64, now: i64) -> bool {
+    (now - last_written_at).abs() >= STATUS_ONLY_INTERVAL_SECS
 }
 
 impl Writer {
@@ -345,6 +373,8 @@ impl Writer {
             started_at,
             cwd: cwd.to_path_buf(),
             last_key: None,
+            last_lineup: None,
+            last_written_at: 0,
         }
     }
 
@@ -366,17 +396,25 @@ impl Writer {
     }
 
     /// 前回書いた中身と違うときだけ書く (`saved_at` だけの違いでは書かない)。
+    /// 顔ぶれが変わっていれば今書く。状態だけの変化は、前に書いてから
+    /// [`STATUS_ONLY_INTERVAL_SECS`] たつまで待つ。
     /// 書いたら true。書けなかったら次の呼び出しでまた書きに行く。
     pub fn write_if_changed(&mut self, tabs: Vec<TabEntry>, now: i64) -> bool {
-        self.write(tabs, None, now)
+        self.write(tabs, None, now, false)
     }
 
-    fn write(&mut self, tabs: Vec<TabEntry>, ended: Option<&str>, now: i64) -> bool {
+    /// `force`: 状態だけの変化でも間隔を待たずに書く (終わるとき)。
+    fn write(&mut self, tabs: Vec<TabEntry>, ended: Option<&str>, now: i64, force: bool) -> bool {
         let mut state = self.state(tabs, ended);
         let Ok(key) = serde_json::to_string(&state) else {
             return false;
         };
         if self.last_key.as_deref() == Some(key.as_str()) {
+            return false;
+        }
+        let lineup = lineup_key(&state);
+        let status_only = lineup.is_some() && lineup == self.last_lineup;
+        if status_only && !force && !status_write_due(self.last_written_at, now) {
             return false;
         }
         state.saved_at = now;
@@ -385,6 +423,8 @@ impl Writer {
         };
         if write_atomic(&self.path, &text) {
             self.last_key = Some(key);
+            self.last_lineup = lineup;
+            self.last_written_at = now;
             true
         } else {
             false
@@ -398,10 +438,10 @@ impl Writer {
                 let _ = std::fs::remove_file(&self.path);
             }
             Finish::Quit => {
-                self.write(tabs, Some(ENDED_QUIT), now);
+                self.write(tabs, Some(ENDED_QUIT), now, true);
             }
             Finish::Closed => {
-                self.write(tabs, None, now);
+                self.write(tabs, None, now, true);
             }
         }
     }
@@ -567,6 +607,121 @@ mod tests {
         );
     }
 
+    fn tab_with_status(title: &str, sid: &str, status: ClaudeStatus) -> TabEntry {
+        let mut t = tab(title, false, sid);
+        t.panes[0].status = Some(status_name(status).to_string());
+        t
+    }
+
+    /// 状態 (実行中／待ち) だけが変わったときは、前に書いてから
+    /// [`STATUS_ONLY_INTERVAL_SECS`] たつまで書かない (13 本が動いていると状態は
+    /// 1 分に何度も変わる)。たてば、そのときの状態で書く。
+    #[test]
+    fn a_status_only_change_waits_for_the_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Writer::open(dir.path(), 42, 1000, Path::new("C:\\w"), 2000, never_alive);
+        let busy = || vec![tab_with_status("a", A, ClaudeStatus::Busy)];
+        let idle = || vec![tab_with_status("a", A, ClaudeStatus::Idle)];
+        assert!(w.write_if_changed(busy(), 2000));
+        assert!(
+            !w.write_if_changed(idle(), 2002),
+            "状態だけの変化はすぐには書かない"
+        );
+        assert!(!w.write_if_changed(idle(), 2000 + STATUS_ONLY_INTERVAL_SECS - 1));
+        let kept = load(w.path()).unwrap();
+        assert_eq!(kept.saved_at, 2000);
+        assert_eq!(kept.tabs[0].panes[0].status.as_deref(), Some("busy"));
+        assert!(w.write_if_changed(idle(), 2000 + STATUS_ONLY_INTERVAL_SECS));
+        let later = load(w.path()).unwrap();
+        assert_eq!(later.tabs[0].panes[0].status.as_deref(), Some("idle"));
+        // 書いたあとは、同じ中身なら何度呼んでも書かない。
+        assert!(!w.write_if_changed(idle(), 2000 + STATUS_ONLY_INTERVAL_SECS * 3));
+    }
+
+    /// 顔ぶれ (タブ・名前・保留・セッション) が変わったら、間隔を待たずに書く。
+    /// そのとき状態も今の値で入る。
+    #[test]
+    fn a_lineup_change_is_written_at_once_with_the_current_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Writer::open(dir.path(), 42, 1000, Path::new("C:\\w"), 2000, never_alive);
+        assert!(w.write_if_changed(vec![tab_with_status("a", A, ClaudeStatus::Busy)], 2000));
+        assert!(w.write_if_changed(
+            vec![
+                tab_with_status("a", A, ClaudeStatus::Idle),
+                tab_with_status("b", B, ClaudeStatus::Busy),
+            ],
+            2002
+        ));
+        let s = load(w.path()).unwrap();
+        assert_eq!(s.tabs.len(), 2);
+        assert_eq!(s.tabs[0].panes[0].status.as_deref(), Some("idle"));
+    }
+
+    /// 時計が戻っても、状態だけの変化を書かないままにはしない。
+    #[test]
+    fn a_clock_step_backwards_does_not_block_status_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Writer::open(dir.path(), 42, 1000, Path::new("C:\\w"), 9000, never_alive);
+        assert!(w.write_if_changed(vec![tab_with_status("a", A, ClaudeStatus::Busy)], 9000));
+        assert!(w.write_if_changed(vec![tab_with_status("a", A, ClaudeStatus::Idle)], 5000));
+    }
+
+    /// 終わるときは、状態だけの違いでも間隔を待たずに書く (最後の状態を残す)。
+    #[test]
+    fn finish_writes_a_status_only_change_without_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Writer::open(dir.path(), 7, 1, Path::new("C:\\w"), 10, never_alive);
+        w.write_if_changed(vec![tab_with_status("a", A, ClaudeStatus::Busy)], 10);
+        w.finish(
+            Finish::Closed,
+            vec![tab_with_status("a", A, ClaudeStatus::Idle)],
+            11,
+        );
+        let s = load(w.path()).unwrap();
+        assert_eq!(s.tabs[0].panes[0].status.as_deref(), Some("idle"));
+        assert_eq!(s.saved_at, 11);
+    }
+
+    /// 測るだけ (`cargo test tick_cost -- --ignored --nocapture`): 13 タブの窓で、
+    /// 何も変わっていない tick 1 回 (組み立て済みの顔ぶれ → 鍵を作って比べる) に
+    /// かかる時間。
+    #[test]
+    #[ignore]
+    fn tick_cost_with_13_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = Writer::open(dir.path(), 42, 1000, Path::new("C:\\w"), 2000, never_alive);
+        let tabs = || -> Vec<TabEntry> {
+            (0..13)
+                .map(|i| tab(&format!("タブの名前 {i} を長めに付けておく"), i % 4 == 0, A))
+                .collect()
+        };
+        assert!(w.write_if_changed(tabs(), 2000));
+        let n = 10_000;
+        let t = std::time::Instant::now();
+        for i in 0..n {
+            assert!(!w.write_if_changed(tabs(), 2000 + i));
+        }
+        let per = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+        let size = std::fs::metadata(w.path()).unwrap().len();
+        println!("tick_cost: {per:.1} us per unchanged tick, file {size} bytes");
+    }
+
+    #[test]
+    fn lineup_key_ignores_status_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = Writer::open(dir.path(), 7, 1, Path::new("C:\\w"), 10, never_alive);
+        let busy = w.state(vec![tab_with_status("a", A, ClaudeStatus::Busy)], None);
+        let idle = w.state(vec![tab_with_status("a", A, ClaudeStatus::Idle)], None);
+        let renamed = w.state(vec![tab_with_status("b", A, ClaudeStatus::Busy)], None);
+        assert_eq!(lineup_key(&busy), lineup_key(&idle));
+        assert_ne!(lineup_key(&busy), lineup_key(&renamed));
+        let quit = w.state(
+            vec![tab_with_status("a", A, ClaudeStatus::Busy)],
+            Some(ENDED_QUIT),
+        );
+        assert_ne!(lineup_key(&busy), lineup_key(&quit), "ended は顔ぶれの側");
+    }
+
     #[test]
     fn finish_quit_marks_ended_and_closed_does_not() {
         let dir = tempfile::tempdir().unwrap();
@@ -725,3 +880,8 @@ mod tests {
 //                       windows (14 days / 30 files) and keeps a stale file of
 //                       the same pid as <pid>-<started_at>.json.
 //                       CCNEST_WINDOW_STATE_DIR / CCNEST_WINDOW_STATE=off.
+// ver0.2 - 2026-12-05 - A change of pane status alone (busy / idle flips many
+//                       times a minute with a dozen tabs) is written at most
+//                       every STATUS_ONLY_INTERVAL_SECS (30 s); a lineup change
+//                       is still written on the next tick, and finish() writes
+//                       at once (lineup_key / status_write_due).
