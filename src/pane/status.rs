@@ -355,6 +355,10 @@ const BULLETS: &[char] = &['・', '･', '-', '•', '*', '–', '—'];
 /// - 見出しのすぐ下の行 (最初の項目) が「なし」の類なら偽 (`・今はなし`)
 /// - 見出しのすぐ下が空行 (中身が無い)・見出しが画面に無いときも偽
 /// - 見出しより後ろにユーザーの発話 (`❯ …`) があれば偽 (もう答えている)
+/// - 見出しより後ろで次のターンが始まっていれば偽 ([`superseded_by_later_turn`])。
+///   節が効くのは、いちばん新しい返答 (最後のターン) の中にあるときだけ。
+///   裏の担当の完了の知らせで始まるターンには `❯ …` が無く、前のターンの節が
+///   画面に残っているだけで 🟨 になっていた (2026-12-05 のゆうさんのスクショ)
 ///
 /// 質問文言 ("Would you like …") を探す方式は誤検知が多くてやめた経緯がある。
 /// ここは文言ではなく報告の型 (見出し + 項目) を見るので、本文に「判断待ち」と
@@ -363,16 +367,21 @@ pub fn asks_for_decision(screen_text: &str) -> bool {
     let Some(transcript) = transcript(screen_text) else {
         return false;
     };
-    let lines: Vec<&str> = transcript.lines().map(str::trim).collect();
-    let Some(heading) = lines.iter().rposition(|line| is_decision_heading(line)) else {
+    // 字下げは残して持つ (0 桁目かどうかでターンの区切りを見分ける)。
+    let lines: Vec<&str> = transcript.lines().collect();
+    let Some(heading) = lines
+        .iter()
+        .rposition(|line| is_decision_heading(line.trim()))
+    else {
         return false;
     };
     let after = &lines[heading + 1..];
-    if after.iter().any(|line| line.starts_with('❯')) {
+    if after.iter().any(|line| line.trim().starts_with(PROMPT)) || superseded_by_later_turn(after) {
         return false;
     }
     after
         .first()
+        .map(|item| item.trim())
         .is_some_and(|item| !item.is_empty() && !is_none_item(item))
 }
 
@@ -413,6 +422,53 @@ fn is_waiting_line(line: &str) -> bool {
         })
 }
 
+/// ターン終了の行か。返答が終わると、会話の最後に 0 桁目から次のどちらかが出る:
+/// - 待ちの行 `✻ Waiting for 1 background agent to finish` ([`is_waiting_line`])
+/// - 完了行 `✻ Churned for 5s · done 17:06 · 1 shell still running` /
+///   `✻ Worked for 2m 24s` (`<記号> <動詞 1 語> for <経過時間>`。動詞は毎回変わる)
+///
+/// 完了行は記号つきの行だけを見る。返答の印 `●` とユーザーの発話の印 `❯` は
+/// ターン終了の記号ではないので、`● Worked for 5s` のような本文は当たらない。
+fn is_turn_end_line(line: &str) -> bool {
+    if is_waiting_line(line) {
+        return true;
+    }
+    let body = strip_leading_glyph(line);
+    if body.len() == line.len() || line.starts_with('●') || line.starts_with(PROMPT) {
+        return false;
+    }
+    body.split_once(" for ").is_some_and(|(verb, elapsed)| {
+        !verb.is_empty()
+            && verb.chars().all(char::is_alphabetic)
+            // 経過時間のすぐ後ろは ` · done …` か行末。行末でも通るように空白を足す。
+            && elapsed_time_prefix(&format!("{elapsed} "))
+    })
+}
+
+/// 「判断待ち」の見出しより後ろで、次のターンが始まっているか。
+///
+/// `after` は見出しより後ろの行 (字下げを残したまま)。0 桁目から始まる行だけを
+/// 順に見て (ターンの区切り `●` / `✻` / `❯` は必ず 0 桁目・本文と折り返しの続きは
+/// 字下げ)、ターン終了の行 ([`is_turn_end_line`]) のあとにさらに 0 桁目の行が
+/// あれば真。放置中のまとめのお知らせ ([`is_idle_compaction_notice`]) はターンを
+/// 始めないので読み飛ばす。
+///
+/// 前のターンがターン終了の行を出さずに終わった場合 (本体 v2.1.331 にその経路が
+/// ある) は偽 = 古い節を古いと読めず、今までどおり 🟨 側に倒れる。
+fn superseded_by_later_turn(after: &[&str]) -> bool {
+    let mut turn_ended = false;
+    for line in after.iter().filter(|line| starts_at_column_zero(line)) {
+        if is_idle_compaction_notice(line) {
+            continue;
+        }
+        if turn_ended {
+            return true;
+        }
+        turn_ended = is_turn_end_line(line.trim_end());
+    }
+    false
+}
+
 /// 画面の各行 (vt100 の `Screen::rows`) を、判定用の 1 つの文字列にする。
 /// 行は必ず改行で区切り、行末の空白と末尾の空行を落とす。
 ///
@@ -440,7 +496,8 @@ pub fn screen_text(rows: impl IntoIterator<Item = String>) -> String {
 /// か、フッターの下の一覧に動いているエージェントの行がある
 /// ([`has_running_agent_row`]) なら Background。どれも無ければ NeedsAttention。
 /// ただし裏の仕事があっても、返答が「判断待ち」の節 (中身あり) で終わって
-/// いれば NeedsAttention ([`asks_for_decision`])。
+/// いれば NeedsAttention ([`asks_for_decision`])。見るのは最後のターンの節だけで、
+/// 前のターンの節が画面に残っていても効かない。
 /// 質問文言の検出はしない (Claude の返答本文に "Would you like" が残っている
 /// だけで色が変わる誤検知があり、区別自体をやめた)。そのため、裏の仕事が
 /// 動いている間に Claude が「判断待ち」の節を使わず文章だけで質問して返答を
@@ -1676,6 +1733,141 @@ mod tests {
         assert_eq!(detect_status(&text), ClaudeStatus::Background);
     }
 
+    // ---- 判断待ちの節は、最後のターンの中にあるときだけ効く ----
+
+    // 2026-12-05 のゆうさんのスクショの書き起こし (幅は詰めてある)。1 つ前のターンの
+    // 報告に「ゆうさんの判断待ち」(中身あり) があり、そのターンは待ちの行で終わった。
+    // 次のターンはユーザーの発話ではなく担当の完了の知らせで始まり (`❯ …` が無い)、
+    // 判断待ちの節の無い短い返答と待ちの行で終わっている。別の担当がまだ動いている。
+    const STALE_DECISION_BODY: &str = "\
+  ▼ ゆうさんの判断待ち
+  ・動画は無し（見ずに公開まで、の約束どおり進める）
+  ・引っ越しは前のまま: 3_company を運ぶか／旧 PC の PostgreSQL に要る物があるか／PC 名 YU3 でよいか
+
+  ▼ 時間が来たらやること
+  ・12/19 ごろ旧 PC の初期化
+
+  新 PC で C:\\Users\\mitam になったかと、受け口の 1 行の結果（PC=… IP=…）が来たら、すぐコピーに入るね
+
+✻ Waiting for 2 background agents to finish
+
+● Agent \"P4 サムネ 2 枚\" finished · 55s
+
+  Read 2 files (ctrl+o to expand)
+
+● Bash(cd \"C:/Users/mitam/Desktop/work/thumb\" && cp -n a.jpg b.jpg)
+  ⎿  total 784
+     … +3 lines (ctrl+o to expand)
+
+● サムネが 2 枚できたよ、ゆうさん。レイナが 2 枚とも見て、sunburst のほうを公開用に選んだ。
+
+  ・文字は 2 枚とも正しい
+  ・flare は控えとして同じフォルダに残してある
+
+  本編の組み立ては担当がまだ作業中。結果が返ったら、コマと検査の数字を読んでからショートに進むね。
+
+✻ Waiting for 1 background agent to finish";
+
+    const STALE_DECISION_FOOTER: &str = "  ⏵⏵ bypass permissions on · 3 background tasks · ← 11 agents · ↓ to manage          ✔Update installed · Restart to update\n\n  ● main\n  ○ general-purpose  VOICEVOXエンジン(50021)を起動中                 3m 50s · ↓ 181.8k tokens";
+
+    // スクショの画面: 前のターンの判断待ちは、次のターンが始まっているので効かない
+    #[test]
+    fn decision_section_of_an_earlier_turn_does_not_count() {
+        let text = screen_waiting(STALE_DECISION_BODY, STALE_DECISION_FOOTER);
+        assert!(has_background_work(&text));
+        assert!(is_waiting_for_background(&text));
+        assert!(has_running_agent_row(&text));
+        assert!(!asks_for_decision(&text));
+        assert_eq!(detect_status(&text), ClaudeStatus::Background);
+    }
+
+    // 前のターンの終わりが完了行 (`✻ Churned for … · done …`) でも同じ
+    #[test]
+    fn decision_section_before_a_done_line_and_a_new_turn_does_not_count() {
+        for end in [
+            "✻ Churned for 5s · done 17:06 · 2 shells still running",
+            "✻ Sautéed for 1m 27s · done 16:59",
+            "✻ Worked for 1h 2m 3s",
+            "* Cooked for 3s · done 18:08",
+        ] {
+            let text = screen_waiting(
+                &format!(
+                    "▼ ゆうさんの判断待ち\n・A と B のどちらにするか\n\n{end}\n\n● Agent \"P1\" finished · 1h 2m\n\n● P1 が終わったよ。続けて P2 を回すね。\n\n✻ Waiting for 1 background agent to finish"
+                ),
+                AGENT_LIST_FOOTER,
+            );
+            assert!(!asks_for_decision(&text), "{end}");
+            assert_eq!(detect_status(&text), ClaudeStatus::Background, "{end}");
+        }
+    }
+
+    // 新しいターンの返答にも判断待ちの節 (中身あり) があれば、こちらの番のまま
+    #[test]
+    fn decision_section_in_the_latest_turn_still_counts() {
+        let text = screen_waiting(
+            "▼ ゆうさんの判断待ち\n・A と B のどちらにするか\n\n✻ Waiting for 2 background agents to finish\n\n● Agent \"P1\" finished · 1h 2m\n\n● P1 が終わったよ。\n\n  ▼ ゆうさんの判断待ち\n  ・A と B のどちらにするか（前のまま）\n\n✻ Waiting for 1 background agent to finish",
+            AGENT_LIST_FOOTER,
+        );
+        assert!(asks_for_decision(&text));
+        assert_eq!(detect_status(&text), ClaudeStatus::NeedsAttention);
+    }
+
+    // 新しいターンの返答が「今はなし」なら裏で実行中
+    #[test]
+    fn decision_none_in_the_latest_turn_is_background() {
+        let text = screen_waiting(
+            "▼ ゆうさんの判断待ち\n・A と B のどちらにするか\n\n✻ Waiting for 2 background agents to finish\n\n● Agent \"P1\" finished · 1h 2m\n\n● P1 が終わったよ。\n\n  ▼ ゆうさんの判断待ち\n  ・今はなし\n\n✻ Waiting for 1 background agent to finish",
+            AGENT_LIST_FOOTER,
+        );
+        assert!(!asks_for_decision(&text));
+        assert_eq!(detect_status(&text), ClaudeStatus::Background);
+    }
+
+    // 節のあとに同じターンの道具の行 (`● Bash(…)`) が続いてからターンが終わった
+    // → まだ最後のターンの中なので、こちらの番
+    #[test]
+    fn decision_section_followed_by_tool_rows_in_the_same_turn_still_counts() {
+        let text = screen_waiting(
+            "● ▼ ゆうさんの判断待ち\n  ・A と B のどちらにするか\n\n● Bash(git commit -m \"docs\")\n  ⎿  [main 1c39981] docs\n\n● Write(notes.md)\n  ⎿  Wrote 3 lines\n\n✻ Churned for 5s · done 17:06 · 2 shells still running",
+            SHELLS_FOOTER,
+        );
+        assert!(asks_for_decision(&text));
+        assert_eq!(detect_status(&text), ClaudeStatus::NeedsAttention);
+    }
+
+    // ターン終了の行に当たる形・当たらない形
+    #[test]
+    fn turn_end_line_shapes() {
+        for line in [
+            "✻ Waiting for 1 background agent to finish",
+            "✻ Waiting for 2 background agents and 1 dynamic workflow to finish",
+            "✻ Churned for 5s · done 17:06 · 1 shell still running",
+            "✻ Sautéed for 3s · done 18:08",
+            "✻ Worked for 2m 24s",
+            "✻ Baked for 1h 2m 3s · done 17:09",
+            "* Cooked for 3s · done 18:08",
+        ] {
+            assert!(is_turn_end_line(line), "{line}");
+        }
+        for line in [
+            "● Waiting for 1 background agent to finish だよ",
+            "✻ Waiting for 1 shell to finish",
+            "✶ Boondoggling… (6s · ↓302 tokens)",
+            "● Agent \"P1\" finished · 1h 2m",
+            "● Worked for 5s · done 17:06",
+            "❯ Worked for 5s",
+            "Worked for 5s · done 17:06",
+            "✻ Worked for a while",
+            "✻ Worked for 5seconds",
+            "✻ Worked hard for 5s",
+            "✻ for 5s",
+            "● P1 が終わったよ。",
+            "",
+        ] {
+            assert!(!is_turn_end_line(line), "{line}");
+        }
+    }
+
     // 見出しでないものは当たらない: 中身の無い見出し・箇条書きの中の言葉・長い文
     #[test]
     fn non_headings_and_empty_sections_are_not_a_decision() {
@@ -1876,6 +2068,14 @@ mod tests {
 }
 
 // Version History
+// - ver1.13 (2026-12-05): 「判断待ち」の節は最後のターンの中にあるときだけ効く。
+//   それまでは、古い節と読むのが「見出しより後ろにユーザーの発話 (`❯ …`) がある」
+//   ときだけで、裏の担当の完了の知らせ (`● Agent "…" finished`) で始まったターンの
+//   あとも、前のターンの節が画面に残っている間は 🟨 だった (ゆうさんのスクショ:
+//   待ちの行・フッターの札・一覧の行が 3 つとも出ているのに 🟨)。
+//   is_turn_end_line (待ちの行 / 完了行 `✻ Churned for 5s · done …`) と
+//   superseded_by_later_turn (ターン終了の行のあとに 0 桁目の行がある) を追加。
+//   asks_for_decision は字下げを残した行で見る。画面はスクショからの書き起こし
 // - ver1.12 (2026-11-24): has_running_agent_row を追加。裏のエージェントが動いているのに
 //   入力欄の上に待ちの行 (`✻ Waiting for … to finish`) が出ないターンがあり、フッターに
 //   札も無いので 🟨 のままだった (ゆうさんのスクショ・claude v2.1.331)。フッターの下の

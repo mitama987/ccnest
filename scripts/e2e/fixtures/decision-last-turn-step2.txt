@@ -1,0 +1,22 @@
+● ■ 残りの作業
+
+  ▼ ゆうさんの判断待ち
+  ・引っ越し: 3_company を運ぶかどうか
+
+✻ Waiting for 2 background agents to finish
+
+● Agent "P4 サムネ 2 枚" finished · 55s
+
+● サムネが 2 枚できたよ、ゆうさん。
+
+  本編の組み立ては担当がまだ作業中。
+
+✻ Waiting for 1 background agent to finish
+
+{RULE}
+❯
+{RULE}
+  ⏵⏵ bypass permissions on · 3 background tasks · ← 11 agents · ↓ to manage
+
+  ● main
+  ◯ general-purpose  VOICEVOXエンジンを起動中                 3m 50s · ↓ 181.8k tokens
