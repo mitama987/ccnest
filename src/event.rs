@@ -7,7 +7,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 use ratatui::backend::Backend;
 use ratatui::Terminal;
 
-use crate::app::{App, Rect};
+use crate::app::{App, ExitReason, Rect};
 use crate::keymap::{resolve, Action};
 use crate::pane::grid::Direction;
 use crate::pane::PaneId;
@@ -54,6 +54,12 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
     // 利用制限 % の問い合わせ (別スレッド)。結果は 2 秒 tick で拾って描くので
     // ループを起こす必要はない。CCNEST_USAGE=off なら起動しない。
     crate::claude::usage::spawn_usage_poller(app.usage_cell.clone());
+    // 窓のタブの顔ぶれを書き続ける係 (`window_state`)。起動直後に 1 回書き、
+    // 以降は 2 秒 tick で変わったときだけ書く。CCNEST_WINDOW_STATE=off なら None。
+    let mut window_state = crate::window_state::Writer::open_own(&app.cwd);
+    if let Some(w) = window_state.as_mut() {
+        w.write_if_changed(app.window_tabs(), crate::window_state::now_secs());
+    }
 
     // dirty: 次の周で描画が必要。input_dirty: その原因に入力/操作が含まれる
     // (frame cap を待たずに描く)。初回は必ず描く。
@@ -274,9 +280,24 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
             if let Err(e) = app.spawn_next_resume() {
                 app.status = Some(format!("resume failed: {e}"));
             }
+            // 窓のタブの顔ぶれを、前回と違えば書く。開く・閉じる・並べ替え・
+            // 名前・保留・開き待ちの変化は、ここ 1 か所でまとめて拾う。
+            if let Some(w) = window_state.as_mut() {
+                w.write_if_changed(app.window_tabs(), crate::window_state::now_secs());
+            }
             last_refresh = Instant::now();
             dirty = true;
         }
+    }
+    // 終わり方で顔ぶれのファイルを仕上げる (最後のタブを閉じた → 消す /
+    // Ctrl+Q → ended:"quit" / それ以外 → そのまま書く)。エラーで抜けたとき・
+    // パニックのときはここに来ない (直前の保存が残る = 事故の扱い)。
+    if let Some(w) = window_state.as_mut() {
+        w.finish(
+            ExitReason::finish(app.exit_reason),
+            app.window_tabs(),
+            crate::window_state::now_secs(),
+        );
     }
     Ok(())
 }
@@ -340,7 +361,7 @@ fn absorb(app: &mut App, msg: LoopMsg, batch: &mut Vec<Event>, output_seen: &mut
         }
         LoopMsg::InputClosed => {
             // 以後キー入力が届かないので、固まった TUI を残さず終了する。
-            app.quit = true;
+            app.exit(ExitReason::InputClosed);
             false
         }
     }
@@ -980,7 +1001,7 @@ fn handle_key(app: &mut App, key: KeyEvent, pane_rects: &HashMap<PaneId, Rect>) 
 
     let action = resolve(&key, app.sidebar_focused);
     match action {
-        Action::Quit => app.quit = true,
+        Action::Quit => app.exit(ExitReason::Quit),
         Action::SplitHorizontal => {
             app.split(Direction::Down)?;
         }
@@ -6041,3 +6062,8 @@ mod tests {
 //                        on the 2 s tick: ConPTY repaints the whole screen even
 //                        for the same size (826 bytes for 25x118 measured).
 //                        Trace: `pane_resync why=tab pane=N RxC ok=..`.
+// ver0.29 - 2026-12-05 - Window lineup (v0.1.58): a window_state::Writer is opened at
+//                        loop start (one write at once), writes on the 2 s tick only
+//                        when the lineup changed, and finishes on exit (Ctrl+Q ->
+//                        ended quit, last tab closed -> file removed, input closed ->
+//                        plain write). Ctrl+Q / InputClosed go through App::exit().

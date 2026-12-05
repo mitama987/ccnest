@@ -5,6 +5,33 @@
 
 ---
 
+## 2026-12-05 — 窓のタブの顔ぶれを自分で保存し続ける（P1・保存のみ・v0.1.58）
+
+ブランチ: `feature/window-state`
+
+### 背景
+窓を事故で閉じる（×・Ctrl+Q・Alt+F4）と、開いていたタブの一覧がどこにも残らず、ログから割り出すしかなかった。× で閉じると終了処理は走らないので、「動いている間ずっと書き続ける」形にした。戻す口（P2）・スクリプト（P3）・Ctrl+Q の確認（P4）は別パッケージ。
+
+### 変更
+- 新規 `src/window_state.rs`: 型（`WindowState`／`TabEntry`／`PaneEntry`・version 1・既定値のフィールドは出さない）、`Writer`（`open_own`／`open`／`write_if_changed`／`finish`）、片付け（`prune`・`select_to_remove`）、生死の判定（`owner_alive` = `remote::pid_alive` ＋ `process_started_at` が `started_at` と ±2 秒）、`process_started_at(pid)`（Windows は GetProcessTimes・それ以外は None）、`stale_own_rename`
+- 置き場 `<data_dir>/ccnest/windows/<pid>.json`。`CCNEST_WINDOW_STATE_DIR` で変更、`CCNEST_WINDOW_STATE=off` で無効
+- 書くタイミング: ループ開始直後に 1 回／2 秒 tick の `spawn_next_resume` のあと、前回と中身が違うときだけ（`saved_at` は比べない）。一時ファイル → rename
+- 終わり方: `App.exit_reason`（`ExitReason::Quit`／`NoTabsLeft`／`InputClosed`）を `App::exit()` が `quit` と一緒に立てる（最初の理由を残す）。最後のタブを閉じた → ファイルを消す／Ctrl+Q → `ended: "quit"`／入力が切れた → `ended` なしで書く。エラー・パニックで抜けたときは何もしない
+- 起動時の片付け: 持ち主が動いていないファイルのうち `saved_at` が 14 日より古いものと、30 個を超えた分（古い順）を消す。壊れたファイル・版が違うファイルは触らない。自分の pid のファイルに別の `started_at` が入っていたら `<pid>-<その started_at>.json` に改名して残す
+- `src/app.rs`: `ExitReason`・`App::exit`・`App::window_tabs`（タブバーの並び → 開き待ち。開き待ちの名前は渡されたタブ名かフォルダ名・最初の一言は入れない）
+- `src/event.rs`: 係の生成・初回の書き込み・tick・終了時。Ctrl+Q と InputClosed は `app.exit(..)` 経由
+
+### テスト
+- 単体 +16（`cargo test` 計 576 件 = lib 567 ＋ 結合 9）: JSON の形と読み戻し・状態名・off の判定・FILETIME の換算・±2 秒・自分のプロセスの生死・作成時刻・差分でしか書かない・quit／closed／タブ 0 の仕上げ・片付けの選び方（14 日と上限）・壊れたファイルは無視・同じ pid の古いファイルの改名・終了理由 → 仕上げの対応
+- E2E `scripts/e2e/window-state.ps1`（窓なし・偽 claude・キーは WriteConsoleInputW）: 起動でファイル（タブ 1・pid・started_at・cwd）／Ctrl+T で 2 本／Ctrl+W で 1 本／Stop-Process で `ended` なし・最後の顔ぶれのまま／Ctrl+Q で `ended: "quit"`／最後のタブを閉じるとファイルが消える／`CCNEST_WINDOW_STATE=off` で書かない／起動時に 20 日前の死んだ窓のファイルが消え 1 日前のものは残る
+- 既存 E2E `add-tab`・`close-tab`・`reopen-tab`・`hold-tab` に `CCNEST_WINDOW_STATE=off` を足した（本物の `%APPDATA%\ccnest\windows` に書かせない）
+
+### 残る制限
+- Windows 以外は `remote::pid_alive` が常に真なので、片付けは何も消さない
+- ほかの E2E（上の 4 本以外）は機能を切っていないので、回すと本物の置き場に使い捨ての窓のファイルが残る（14 日・30 個で片付く）
+
+---
+
 ## 2026-12-05 — 「判断待ち」の節は最後のターンの中にあるときだけ効く（v0.1.57）
 
 ブランチ: `fix/decision-last-turn`

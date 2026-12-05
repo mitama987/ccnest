@@ -30,6 +30,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 Get-ChildItem env: | Where-Object { ($_.Name -like 'CLAUDE*' -or $_.Name -like 'AI_AGENT*' -or $_.Name -like 'CCNEST*') -and $_.Name -ne 'CLAUDE_CONFIG_DIR' } | ForEach-Object { Remove-Item "env:$($_.Name)" }
+# v0.1.58: the throw-away window must not write the real %APPDATA%\ccnest\windows.
+$env:CCNEST_WINDOW_STATE = 'off'
 $exe = (Resolve-Path $Exe).Path
 $inner = Join-Path $PSScriptRoot 'dblclick-rename-tab.ps1'
 $tag = 'ccnest-e2e-hold-tab-' + (Get-Date -Format 'HHmmss')
