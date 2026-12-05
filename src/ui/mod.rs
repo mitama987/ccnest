@@ -2520,3 +2520,14 @@ mod tests {
 // ver0.24 - 2026-11-21 - The frame title of a sleeping pane names the key that
 //                        wakes it: "Alt+C で再開" (was "キーを押すと続きから再開",
 //                        which did not say which key).
+// ver0.25 - 2026-12-05 - When the tabs do not fit on one line, the names are
+//                        shortened (v0.1.61): fit_tab_cap / fit_tab_cap_spare
+//                        lower the name cap from TAB_LABEL_MAX (16) one cell at
+//                        a time down to TAB_LABEL_MIN (6); below that every tab
+//                        but the active one is marker + number (TabFit::Small).
+//                        The cap depends only on the tabs and their names (the
+//                        active tab is cut like the others, and room is kept
+//                        for one parked / held tab to show its name), so a
+//                        click never moves the tabs. draw_tabbar gathers
+//                        TabSpec, lays them out with the pure layout_tab_row,
+//                        then draws; unchanged while everything fits.
