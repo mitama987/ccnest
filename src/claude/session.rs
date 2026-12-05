@@ -469,6 +469,101 @@ impl SessionTailer {
     }
 }
 
+/// 閉じた窓のタブを戻すとき (`ccnest --restore`) に会話ファイルの末尾から読む量。
+/// ここで決まらなければ全文を読む (戻すときの 1 回だけなので追跡には足さない)。
+const RESTORE_TAIL: u64 = 512 * 1024;
+
+/// `continued-in` を探すための 1 行 (最上位の `type` と行き先だけ読む)。
+#[derive(Debug, Deserialize)]
+struct KindLine {
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default, rename = "continuedInSessionId")]
+    continued_in: Option<String>,
+}
+
+/// 純粋: 会話ファイルの行から、有効な最後の `continued-in` 行の行き先を返す。
+/// `{"type":"continued-in",...,"continuedInSessionId":"<新>"}` は「続きは別の
+/// セッションで」の印。その行より後ろに `user` / `assistant` の行があれば、
+/// 元のセッションへ戻って続けているので、その印は古い (たどらない)。
+///
+/// 返り値の 2 つ目は「このテキストだけで決まったか」(`continued-in` か発話の行が
+/// 1 つでもあった)。末尾だけを読んだときに、足りなければ全文を読み直す目印。
+pub fn scan_continued_in(text: &str) -> (Option<uuid::Uuid>, bool) {
+    let mut target = None;
+    let mut decided = false;
+    for line in text.lines() {
+        // 大きな行を全部 JSON として読まないよう、文字列で先にふるう。
+        if !(line.contains("\"continued-in\"")
+            || line.contains("\"user\"")
+            || line.contains("\"assistant\""))
+        {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<KindLine>(line) else {
+            continue;
+        };
+        match entry.kind.as_deref() {
+            Some("continued-in") => {
+                target = entry
+                    .continued_in
+                    .and_then(|s| uuid::Uuid::parse_str(s.trim()).ok());
+                decided = true;
+            }
+            Some("user") | Some("assistant") => {
+                target = None;
+                decided = true;
+            }
+            _ => {}
+        }
+    }
+    (target, decided)
+}
+
+/// 会話ファイル `path` の有効な `continued-in` の行き先 ([`scan_continued_in`])。
+/// 末尾 512 KB で決まらなければ全文。読めなければ None。
+pub fn continued_in(path: &Path) -> Option<uuid::Uuid> {
+    let (text, offset) = read_tail(path, RESTORE_TAIL).ok()?;
+    let (target, decided) = scan_continued_in(&text);
+    if decided || offset == 0 {
+        return target;
+    }
+    let full = std::fs::read(path).ok()?;
+    scan_continued_in(&String::from_utf8_lossy(&full)).0
+}
+
+/// 純粋: テキストの最後の `"permissionMode":"<英字>"` の値。`permission-mode` 行と
+/// user 行の両方に出る (最後が勝つ)。英字以外の値は数えない
+/// (`claude-sessions-snapshot.ps1` の `Get-LastPermissionMode` と同じ)。
+pub fn last_permission_mode_in(text: &str) -> Option<String> {
+    const KEY: &str = "\"permissionMode\":\"";
+    let mut found = None;
+    for (i, _) in text.match_indices(KEY) {
+        let rest = &text[i + KEY.len()..];
+        let end = rest
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(rest.len());
+        if end > 0 && rest[end..].starts_with('"') {
+            found = Some(&rest[..end]);
+        }
+    }
+    found.map(str::to_string)
+}
+
+/// 会話ファイル `path` の最後の開始モード ([`last_permission_mode_in`])。
+/// 末尾 512 KB に無ければ全文。読めない・無ければ None。
+pub fn last_permission_mode(path: &Path) -> Option<String> {
+    let (text, offset) = read_tail(path, RESTORE_TAIL).ok()?;
+    if let Some(mode) = last_permission_mode_in(&text) {
+        return Some(mode);
+    }
+    if offset == 0 {
+        return None;
+    }
+    let full = std::fs::read(path).ok()?;
+    last_permission_mode_in(&String::from_utf8_lossy(&full))
+}
+
 /// モデル ID を人間が読める短縮表記にする。
 ///
 /// ```text
@@ -1037,6 +1132,140 @@ mod tests {
         assert_eq!(pretty_model("claude-opus"), "claude-opus");
         assert_eq!(pretty_model("<synthetic>"), "<synthetic>");
     }
+
+    // ---- continued-in / permissionMode (ccnest --restore) -------------------
+
+    const OLD: &str = "0d0be5c2-3071-4259-9b93-a49d8a60a7cf";
+    const NEW1: &str = "7d1547ae-b413-4824-8667-cfb723dd1600";
+    const NEW2: &str = "110172ed-ad21-422c-9276-15af36f96a66";
+
+    fn ci(new: &str) -> String {
+        format!(
+            r#"{{"type":"continued-in","timestamp":"2026-11-30T08:07:42.793Z","sessionId":"{OLD}","continuedInSessionId":"{new}"}}"#
+        )
+    }
+
+    fn uid(s: &str) -> uuid::Uuid {
+        uuid::Uuid::parse_str(s).unwrap()
+    }
+
+    const USER: &str = r#"{"parentUuid":"x","isSidechain":false,"type":"user","message":{"role":"user","content":"hi"}}"#;
+    const ASSISTANT: &str = r#"{"parentUuid":"x","type":"assistant","message":{"model":"claude-opus-5-5","content":[]}}"#;
+
+    /// 最後の行が continued-in → その行き先。
+    #[test]
+    fn continued_in_at_the_end_is_followed() {
+        let text = [USER, ASSISTANT, &ci(NEW1)].join("\n");
+        assert_eq!(scan_continued_in(&text), (Some(uid(NEW1)), true));
+    }
+
+    /// 後ろに発話がある continued-in は古い (戻って続けた)。
+    #[test]
+    fn continued_in_followed_by_a_turn_is_stale() {
+        let text = [USER, &ci(NEW1), USER, ASSISTANT].join("\n");
+        assert_eq!(scan_continued_in(&text), (None, true));
+        let text = [&ci(NEW1), ASSISTANT].join("\n");
+        assert_eq!(scan_continued_in(&text).0, None);
+    }
+
+    /// 複数回 (送る → 戻る → また送る) は最後の有効な 1 行。
+    #[test]
+    fn the_last_valid_continued_in_wins() {
+        let text = [
+            USER,
+            &ci(NEW1),
+            USER,
+            ASSISTANT,
+            &ci(NEW2),
+            r#"{"type":"cost-state","sessionId":"x"}"#,
+        ]
+        .join("\n");
+        assert_eq!(scan_continued_in(&text), (Some(uid(NEW2)), true));
+    }
+
+    /// 入れ子の "type":"assistant" (progress 行の中身など) は発話に数えない。
+    /// 発話も印も無いテキストは「決まらない」(全文を読み直す目印)。
+    #[test]
+    fn nested_types_do_not_count_and_nothing_means_undecided() {
+        let nested = r#"{"type":"progress","data":{"message":{"type":"assistant"}}}"#;
+        let text = [&ci(NEW1), nested].join("\n");
+        assert_eq!(scan_continued_in(&text), (Some(uid(NEW1)), true));
+        assert_eq!(scan_continued_in(r#"{"type":"cost-state"}"#), (None, false));
+        assert_eq!(scan_continued_in("{ broken\n"), (None, false));
+    }
+
+    /// 末尾で決まらない (末尾に発話も印も無い) ときは全文を読む。
+    #[test]
+    fn continued_in_reads_the_whole_file_when_the_tail_is_silent() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.jsonl");
+        let filler = format!(
+            "{{\"type\":\"cost-state\",\"pad\":\"{}\"}}",
+            "x".repeat(1000)
+        );
+        let mut text = ci(NEW1);
+        for _ in 0..(RESTORE_TAIL as usize / 1000 + 10) {
+            text.push('\n');
+            text.push_str(&filler);
+        }
+        std::fs::write(&p, &text).unwrap();
+        assert_eq!(continued_in(&p), Some(uid(NEW1)));
+        assert_eq!(continued_in(&dir.path().join("none.jsonl")), None);
+    }
+
+    #[test]
+    fn last_permission_mode_takes_the_last_word() {
+        let text = [
+            r#"{"type":"permission-mode","permissionMode":"plan","sessionId":"x"}"#,
+            r#"{"type":"user","permissionMode":"bypassPermissions","message":{"content":"a"}}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            last_permission_mode_in(&text).as_deref(),
+            Some("bypassPermissions")
+        );
+        let text = format!(
+            "{text}\n{}",
+            r#"{"type":"permission-mode","permissionMode":"acceptEdits"}"#
+        );
+        assert_eq!(
+            last_permission_mode_in(&text).as_deref(),
+            Some("acceptEdits")
+        );
+        // 英字以外の値・文字列の中の (エスケープされた) 例は数えない。
+        let text = format!(
+            "{text}\n{}\n{}",
+            r#"{"type":"permission-mode","permissionMode":"bad-mode"}"#,
+            r#"{"type":"user","message":{"content":"say \"permissionMode\":\"plan\""}}"#
+        );
+        assert_eq!(
+            last_permission_mode_in(&text).as_deref(),
+            Some("acceptEdits")
+        );
+        assert_eq!(last_permission_mode_in(r#"{"type":"user"}"#), None);
+    }
+
+    #[test]
+    fn last_permission_mode_reads_the_whole_file_when_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.jsonl");
+        let mut text = r#"{"type":"permission-mode","permissionMode":"plan"}"#.to_string();
+        let filler = format!(
+            "{{\"type\":\"cost-state\",\"pad\":\"{}\"}}",
+            "x".repeat(1000)
+        );
+        for _ in 0..(RESTORE_TAIL as usize / 1000 + 10) {
+            text.push('\n');
+            text.push_str(&filler);
+        }
+        std::fs::write(&p, &text).unwrap();
+        assert_eq!(last_permission_mode(&p).as_deref(), Some("plan"));
+        let mut f = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all(b"\n{\"type\":\"user\",\"permissionMode\":\"acceptEdits\"}")
+            .unwrap();
+        assert_eq!(last_permission_mode(&p).as_deref(), Some("acceptEdits"));
+        assert_eq!(last_permission_mode(&dir.path().join("none.jsonl")), None);
+    }
 }
 
 // Version History
@@ -1060,3 +1289,9 @@ mod tests {
 //                       取れないペインのフォールバック表示に使う。
 // ver0.8 - 2026-10-24 - SessionInfo.ai_title / custom_title: ai-title 行と
 //                       custom-title 行 (/rename) を拾う。日本語タブ名の元。
+// ver0.9 - 2026-12-05 - For `ccnest --restore` (one read, not in SessionTailer):
+//                       scan_continued_in / continued_in (the last continued-in
+//                       line with no user / assistant line after it) and
+//                       last_permission_mode_in / last_permission_mode (the
+//                       last "permissionMode":"<letters>"). Tail 512 KB, then
+//                       the whole file when the tail does not decide.

@@ -19,10 +19,15 @@ use ccnest::app::{folder_title, App};
 use ccnest::cli::{parse_args, Cli};
 use ccnest::event::run_event_loop;
 use ccnest::remote;
+use ccnest::restore;
 
 fn main() -> Result<()> {
     // raw mode に入る前に解析する (不正な引数はエラー表示で即終了)。
     let cli = parse_args(std::env::args().skip(1))?;
+    if cli.closed_windows {
+        // 閉じた窓の一覧を出すだけ (窓は開かない・何も書き換えない)。
+        std::process::exit(run_closed_windows());
+    }
     if cli.add {
         // 新しい窓は開かない。動いている窓へ依頼を送って結果を表示するだけ。
         std::process::exit(run_add(&cli));
@@ -31,9 +36,27 @@ fn main() -> Result<()> {
         // こちらも新しい窓は開かない。打ったペインのあるタブを閉じてもらう。
         std::process::exit(run_close(&cli));
     }
-    let cwd = cli
-        .cwd
-        .unwrap_or_else(|| std::env::current_dir().expect("current_dir"));
+    // `--restore` / `--restore-file`: 戻す段取りは raw mode に入る前に決める
+    // (名指しの一覧が読めなければ、窓を開く前にエラーで終わる)。
+    let restore = if cli.restoring() {
+        let prepared = restore::prepare_launch(
+            cli.cwd.clone(),
+            cli.restore_file.as_deref(),
+            cli.restore_prompt.as_deref(),
+        )?;
+        restore::carry_marks(&prepared.plan, now_secs());
+        Some(prepared)
+    } else {
+        None
+    };
+    let (cwd, resumes) = match &restore {
+        Some(p) => (p.cwd.clone(), p.plan.specs.clone()),
+        None => (
+            cli.cwd
+                .unwrap_or_else(|| std::env::current_dir().expect("current_dir")),
+            cli.resumes,
+        ),
+    };
 
     install_panic_hook();
 
@@ -54,7 +77,15 @@ fn main() -> Result<()> {
     let backend = CrosstermBackend::new(BufWriter::with_capacity(1 << 20, stdout));
     let mut terminal = Terminal::new(backend)?;
 
-    let app = App::with_resumes(cwd, cli.resumes)?;
+    let mut app = App::with_resumes(cwd, resumes)?;
+    if let Some(p) = &restore {
+        // 開けたので、一覧を restored/ へ移す (二重に開かない)。開くセッションが
+        // 0 だった一覧も移す。
+        if let Some(src) = p.movable_source() {
+            let _ = restore::mark_restored(src, now_secs());
+        }
+        app.set_notice(p.notice());
+    }
     let result = run_event_loop(&mut terminal, app);
 
     restore_terminal();
@@ -86,11 +117,96 @@ fn send_add(cli: &Cli) -> Result<(String, bool)> {
     if !remote::pid_alive(pid) {
         anyhow::bail!("pid {pid} の ccnest は動いていません");
     }
+    if cli.restoring() {
+        return send_add_restore(cli, pid, &root);
+    }
     let reply = remote::send(&remote::inbox_dir(&root, pid), &cli.resumes, ADD_TIMEOUT)?;
     Ok((
         remote::format_reply(pid, &cli.resumes, &reply),
         reply.all_present(),
     ))
+}
+
+/// `--add [--to <pid>] --restore` / `--restore-file <path>`: 閉じた窓のタブを、動いている
+/// 窓へ足す。窓から返事を受け取ったら一覧を restored/ へ移す (開くセッションが 0 なら
+/// 送らずに移す)。成功 = 戻す一覧のセッションがすべてその窓 (か動いている別の窓) に
+/// ある。
+fn send_add_restore(cli: &Cli, pid: u32, root: &std::path::Path) -> Result<(String, bool)> {
+    let prepared = restore::prepare_add(
+        pid,
+        cli.restore_file.as_deref(),
+        cli.restore_prompt.as_deref(),
+    )?;
+    let plan = &prepared.plan;
+    let source = prepared
+        .source
+        .as_ref()
+        .map(|s| s.path.display().to_string())
+        .unwrap_or_default();
+    let mut text = format!(
+        "閉じた窓の一覧 {source} から {} 件を戻します (フォルダ {})",
+        plan.specs.len(),
+        prepared.cwd.display()
+    );
+    let mut ok = plan
+        .skipped
+        .iter()
+        .all(|s| s.reason == remote::SkipReason::AlreadyOpen);
+    if plan.specs.is_empty() {
+        text.push_str("\n戻すタブはありません (すでに開いているか、会話ログがありません)");
+    } else {
+        restore::carry_marks(plan, now_secs());
+        let reply = remote::send(&remote::inbox_dir(root, pid), &plan.specs, ADD_TIMEOUT)?;
+        text.push('\n');
+        text.push_str(&remote::format_reply(pid, &plan.specs, &reply));
+        ok &= reply.all_present();
+        if reply.error.is_some() {
+            // 受け付けられなかった。一覧は移さない (もう一度戻せる)。
+            append_skips(&mut text, &plan.skipped);
+            return Ok((text, false));
+        }
+    }
+    append_skips(&mut text, &plan.skipped);
+    if let Some(src) = prepared.movable_source() {
+        match restore::mark_restored(src, now_secs()) {
+            Ok(dest) => text.push_str(&format!("\n一覧を {} へ移しました", dest.display())),
+            Err(e) => text.push_str(&format!("\n一覧を移せませんでした: {e:#}")),
+        }
+    }
+    Ok((text, ok))
+}
+
+/// 戻す前に飛ばしたセッションの行。
+fn append_skips(text: &mut String, skipped: &[remote::Skipped]) {
+    for s in skipped {
+        let why = match s.reason {
+            remote::SkipReason::AlreadyOpen => "動いている窓ですでに開いています",
+            remote::SkipReason::NoSessionLog => "会話ログがありません",
+        };
+        text.push_str(&format!("\n  スキップ  {}  ({why})", s.session_id));
+    }
+}
+
+/// `ccnest --closed-windows`: 閉じた窓の一覧を JSON (配列・新しい順・ASCII だけ) で
+/// 標準出力に出す。
+fn run_closed_windows() -> i32 {
+    match restore::closed_windows_json() {
+        Ok(json) => {
+            let mut out = io::stdout().lock();
+            let _ = out.write_all(json.as_bytes());
+            let _ = out.write_all(b"\n");
+            let _ = out.flush();
+            0
+        }
+        Err(e) => {
+            eprintln!("ccnest --closed-windows: {e:#}");
+            1
+        }
+    }
+}
+
+fn now_secs() -> i64 {
+    ccnest::window_state::now_secs()
 }
 
 /// `ccnest --close [--after <秒>] [--session <uuid>]...`: このコマンドを打ったタブを、
@@ -220,3 +336,8 @@ fn write_crash_log(info: &std::panic::PanicHookInfo<'_>) -> Option<PathBuf> {
 // ver0.6 - 2026-12-02 - `--close` decides the tab by session id: `--session <uuid>`, else the
 //                       nearest parent command line (ancestry::session_ids_from_ancestors);
 //                       CCNEST_PANE only when no candidate is found (remote::close_request).
+// ver0.7 - 2026-12-05 - Restore a closed window's tabs (restore.rs): `--restore` /
+//                       `--restore-file` start the window with the planned sessions, move the
+//                       list to windows/restored/ once App::with_resumes succeeded and show a
+//                       notice; `--add --restore*` sends them to a running window and moves the
+//                       list after its reply; `--closed-windows` prints the list (ASCII JSON).

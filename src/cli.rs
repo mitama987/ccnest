@@ -45,6 +45,23 @@ pub struct Cli {
     /// `--session <uuid>` (繰り返し可): `--close` で閉じるタブをこのセッションで決める。
     /// 空なら、親プロセスをたどって拾う (`ancestry`)。
     pub sessions: Vec<Uuid>,
+    /// `--restore`: このフォルダでいちばん最近閉じた窓のタブを開き直す
+    /// (`crate::restore`)。
+    pub restore: bool,
+    /// `--restore-file <path>`: 戻す一覧 (`windows/*.json`) を名指しする。
+    pub restore_file: Option<PathBuf>,
+    /// `--restore-prompt-file <path>` の文面 ([`normalize_prompt`] 済み)。戻す全タブ
+    /// (保留のタブを除く) の最初の一言。
+    pub restore_prompt: Option<String>,
+    /// `--closed-windows`: 閉じた窓の一覧を JSON で出して終わる。
+    pub closed_windows: bool,
+}
+
+impl Cli {
+    /// `--restore` か `--restore-file` がある。
+    pub fn restoring(&self) -> bool {
+        self.restore || self.restore_file.is_some()
+    }
 }
 
 /// `--close` の既定の待ち秒数 (最後の返事を画面に出す時間)。
@@ -127,6 +144,24 @@ where
             cli.sessions.push(parse_session(&value)?);
         } else if let Some(value) = arg.strip_prefix("--session=") {
             cli.sessions.push(parse_session(value)?);
+        } else if arg == "--restore" {
+            cli.restore = true;
+        } else if arg == "--restore-file" {
+            let value = it
+                .next()
+                .ok_or_else(|| anyhow!("--restore-file needs <path>"))?;
+            cli.restore_file = Some(parse_restore_file(&value)?);
+        } else if let Some(value) = arg.strip_prefix("--restore-file=") {
+            cli.restore_file = Some(parse_restore_file(value)?);
+        } else if arg == "--restore-prompt-file" {
+            let value = it
+                .next()
+                .ok_or_else(|| anyhow!("--restore-prompt-file needs <path>"))?;
+            cli.restore_prompt = Some(read_restore_prompt(&value, &read_file)?);
+        } else if let Some(value) = arg.strip_prefix("--restore-prompt-file=") {
+            cli.restore_prompt = Some(read_restore_prompt(value, &read_file)?);
+        } else if arg == "--closed-windows" {
+            cli.closed_windows = true;
         } else if arg.starts_with("--") {
             return Err(anyhow!("unknown option: {arg}"));
         } else if cli.cwd.is_none() {
@@ -135,13 +170,46 @@ where
             return Err(anyhow!("unexpected argument: {arg}"));
         }
     }
-    if cli.close {
-        if cli.add || !cli.resumes.is_empty() || cli.to.is_some() || cli.cwd.is_some() {
+    if cli.closed_windows {
+        let alone = Cli {
+            closed_windows: true,
+            ..Cli::default()
+        };
+        if cli != alone {
             return Err(anyhow!(
-                "--close cannot be combined with --add / --resume / --to / a folder (it closes the tab of the pane it is typed in)"
+                "--closed-windows takes no other option or folder (it only prints the list)"
             ));
         }
         return Ok(cli);
+    }
+    if cli.close {
+        if cli.add
+            || !cli.resumes.is_empty()
+            || cli.to.is_some()
+            || cli.cwd.is_some()
+            || cli.restoring()
+            || cli.restore_prompt.is_some()
+        {
+            return Err(anyhow!(
+                "--close cannot be combined with --add / --resume / --restore / --to / a folder (it closes the tab of the pane it is typed in)"
+            ));
+        }
+        return Ok(cli);
+    }
+    if cli.restore && cli.restore_file.is_some() {
+        return Err(anyhow!(
+            "--restore and --restore-file cannot be used together"
+        ));
+    }
+    if cli.restoring() && !cli.resumes.is_empty() {
+        return Err(anyhow!(
+            "--restore / --restore-file cannot be combined with --resume"
+        ));
+    }
+    if cli.restore_prompt.is_some() && !cli.restoring() {
+        return Err(anyhow!(
+            "--restore-prompt-file is only valid with --restore or --restore-file"
+        ));
     }
     if cli.after.is_some() {
         return Err(anyhow!("--after is only valid with --close"));
@@ -150,9 +218,9 @@ where
         return Err(anyhow!("--session is only valid with --close"));
     }
     if cli.add {
-        if cli.resumes.is_empty() {
+        if cli.resumes.is_empty() && !cli.restoring() {
             return Err(anyhow!(
-                "--add needs at least one --resume <uuid>[=<title>]"
+                "--add needs at least one --resume <uuid>[=<title>] (or --restore / --restore-file)"
             ));
         }
         if cli.cwd.is_some() {
@@ -182,6 +250,19 @@ fn parse_after(value: &str) -> Result<u64> {
 fn parse_session(value: &str) -> Result<Uuid> {
     Uuid::parse_str(value.trim())
         .map_err(|e| anyhow!("--session: invalid session id {value:?}: {e}"))
+}
+
+fn parse_restore_file(value: &str) -> Result<PathBuf> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(anyhow!("--restore-file needs <path>"));
+    }
+    Ok(PathBuf::from(value))
+}
+
+fn read_restore_prompt(path: &str, read_file: &impl Fn(&Path) -> Result<String>) -> Result<String> {
+    let raw = read_file(Path::new(path))?;
+    normalize_prompt(&raw).ok_or_else(|| anyhow!("--restore-prompt-file: {path} has no text"))
 }
 
 fn parse_pid(value: &str) -> Result<u32> {
@@ -556,6 +637,69 @@ mod tests {
         assert!(parse(&["--resume", ID, "--resume-model", "a;b"]).is_err());
     }
 
+    /// `--restore` / `--restore-file` / `--restore-prompt-file` / `--closed-windows`。
+    #[test]
+    fn restore_options_parse() {
+        let cli = parse(&[r"C:\work\repo", "--restore"]).unwrap();
+        assert!(cli.restore && cli.restoring());
+        assert_eq!(cli.cwd, Some(PathBuf::from(r"C:\work\repo")));
+        let cli = parse(&["--restore-file", r"C:\x\windows\1.json"]).unwrap();
+        assert_eq!(
+            cli.restore_file,
+            Some(PathBuf::from(r"C:\x\windows\1.json"))
+        );
+        assert!(!cli.restore && cli.restoring());
+        let cli = parse(&["--restore-file=a.json"]).unwrap();
+        assert_eq!(cli.restore_file, Some(PathBuf::from("a.json")));
+        let cli = parse_with_file(
+            &["--restore-prompt-file", "p.txt", "--restore"],
+            "\u{feff}続き\r\nを",
+        )
+        .unwrap();
+        assert_eq!(
+            cli.restore_prompt.as_deref(),
+            Some("続き を"),
+            "順番は問わない・1 行に畳む"
+        );
+        let cli = parse(&["--add", "--to", "7", "--restore"]).unwrap();
+        assert!(cli.add && cli.restore && cli.resumes.is_empty());
+        let cli = parse(&["--add", "--restore-file", "a.json"]).unwrap();
+        assert!(cli.add && cli.restoring());
+        let cli = parse(&["--closed-windows"]).unwrap();
+        assert!(cli.closed_windows);
+        assert!(!cli.restoring() && !cli.add);
+    }
+
+    #[test]
+    fn restore_option_errors() {
+        assert!(
+            parse(&["--restore", "--restore-file", "a.json"]).is_err(),
+            "--restore と --restore-file は同時不可"
+        );
+        assert!(parse(&["--restore", "--resume", ID]).is_err());
+        assert!(parse(&["--restore-file", "a.json", "--resume", ID]).is_err());
+        assert!(
+            parse_with_file(&["--restore-prompt-file", "p.txt"], "x").is_err(),
+            "--restore 無しの --restore-prompt-file"
+        );
+        assert!(parse_with_file(&["--resume", ID, "--restore-prompt-file", "p.txt"], "x").is_err());
+        assert!(parse_with_file(&["--restore", "--restore-prompt-file", "p.txt"], " \n").is_err());
+        assert!(parse(&["--restore", "--restore-prompt-file"]).is_err());
+        assert!(parse(&["--restore-file"]).is_err());
+        assert!(parse(&["--restore-file", " "]).is_err());
+        assert!(parse(&["--close", "--restore"]).is_err());
+        assert!(parse(&["--close", "--restore-file", "a.json"]).is_err());
+        assert!(parse(&["--add", r"C:\work\repo", "--restore"]).is_err());
+        assert!(parse(&["--closed-windows", "--restore"]).is_err());
+        assert!(parse(&["--closed-windows", r"C:\work"]).is_err());
+        assert!(parse(&["--closed-windows", "--add", "--resume", ID]).is_err());
+        assert!(parse(&["--closed-windows", "--close"]).is_err());
+        assert!(
+            parse(&["--to", "5", "--restore"]).is_err(),
+            "--to は --add だけ"
+        );
+    }
+
     /// 既存の起動 (--add 無し) は add=false のまま。
     #[test]
     fn plain_launch_is_not_add() {
@@ -586,3 +730,9 @@ mod tests {
 //                       (ResumeSpec.model, passed as `claude --model <model>`).
 // ver0.6 - 2026-12-02 - `--close --session <uuid>` (repeatable, Cli.sessions): decide the
 //                       tab to close by session id; only valid with --close.
+// ver0.7 - 2026-12-05 - Reopen the tabs of a closed window (see restore.rs):
+//                       `--restore`, `--restore-file <path>`,
+//                       `--restore-prompt-file <path>` (Cli.restore_prompt) and
+//                       `--closed-windows` (alone). `--add` accepts --restore*
+//                       instead of --resume; --restore* cannot be combined with
+//                       --resume / --close, nor with each other.

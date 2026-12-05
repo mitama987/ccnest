@@ -7,6 +7,7 @@ pub mod keymap;
 pub mod mouse;
 pub mod pane;
 pub mod remote;
+pub mod restore;
 pub mod sidebar;
 pub mod tab_holds;
 pub mod tab_names;
