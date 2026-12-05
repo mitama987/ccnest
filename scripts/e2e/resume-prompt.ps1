@@ -17,6 +17,8 @@ Remove-Item env:CCNEST_PID -ErrorAction SilentlyContinue
 Remove-Item env:CCNEST_CLAUDE_PERMISSION_MODE -ErrorAction SilentlyContinue
 Remove-Item env:CCNEST_CLAUDE_NO_SKIP_PERMISSIONS -ErrorAction SilentlyContinue
 $env:CCNEST_JP_TITLE = 'off'
+# v0.1.59: the throw-away window must not leave a "closed window" in the real %APPDATA%\ccnest\windows.
+$env:CCNEST_WINDOW_STATE = 'off'
 $env:CCNEST_USAGE = 'off'
 $exe = (Resolve-Path $Exe).Path
 $work = Join-Path $env:TEMP "ccnest-e2e-resume-prompt"

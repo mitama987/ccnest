@@ -5,6 +5,32 @@
 
 ---
 
+## 2026-12-05 — 閉じた窓のタブを戻す口（P2・v0.1.59）
+
+ブランチ: `feature/window-restore`
+
+### 背景
+P1（v0.1.58）で各窓が `windows/<pid>.json` に顔ぶれを書き続けるようになった。P2 はそれを読んで、事故で閉じた窓（Ctrl+Q でわざと終えた窓も）のタブを開き直す口。デスクトップのショートカットのスクリプト（P3）と Ctrl+Q の 2 回押し（P4）は別パッケージ。
+
+### 変更
+- 新規 `src/restore.rs`: 純粋関数 `split_live`（動いている／閉じた・新しい順）・`same_dir`・`pick_latest`・`follow_chain`（`continued-in` を最大 10 段・輪で止まる・行き先の会話ファイルが無ければ手前で止まる）・`open_sessions`（動いている窓の全ペインの id とたどった id）・`plan`（一覧 → `ResumeSpec`。タブの順 → ペインの順・分割はペインごとに 1 タブ・会話ファイルなし／開いている／同じ id の 2 回目は飛ばす・文面は保留でないタブにだけ・文面を付けたセッションだけ最後の `permissionMode`）・`closed_entries`・`ascii_json`。包み `prepare_launch`／`prepare_add`／`carry_marks`（id が変わったら保留と手で付けた名前を写す・保留のタブのセッションを保留にする）／`mark_restored`（`windows/restored/` へ移す）／`closed_windows_json`
+- `src/claude/session.rs`: `scan_continued_in`／`continued_in`（その行より後ろに user／assistant の行があれば古い・最後の有効な 1 行だけ）・`last_permission_mode_in`／`last_permission_mode`（最後の `"permissionMode":"<英字>"`）。末尾 512 KB → 決まらなければ全文。`SessionTailer` には足していない
+- `src/cli.rs`: `--restore`・`--restore-file <path>`・`--restore-prompt-file <path>`・`--closed-windows`。組み合わせの検査（`--restore` と `--restore-file` は同時不可／`--restore*` と `--resume`・`--close` は同時不可／`--restore-prompt-file` は `--restore*` があるときだけ／`--closed-windows` は単独）
+- `src/main.rs`: 起動は `App::with_resumes` が成功したあとに一覧を移してお知らせ（`set_notice`）。`--add --restore*` は窓の返事（`error` なし）を受け取ったあとに移す。開くセッションが 0 の一覧は送らずに移す。`--closed-windows` は JSON（配列・新しい順・ASCII だけ＝日本語は `\uXXXX`・BOM なし）を出して終わる
+- `src/window_state.rs`: `RESTORED_DIR`・`prune_restored`（`restored/` の中は 14 日で消す・起動時の `prune` の隣）
+- `src/app.rs`: `with_resumes` の最初のタブも、保留で文面の無い再開セッションは眠ったまま開く（`spawn_next_resume` と同じ `opens_dormant`）
+- E2E のついでの片付け: 使い捨ての ccnest を起こす 24 本に `CCNEST_WINDOW_STATE=off`（PowerShell の環境変数か、起動用 .cmd の `set`）
+
+### テスト
+- 単体 +22（`cargo test` 計 603 件 = lib 594 ＋ 結合 9）: 引数の組み合わせ／候補選び（同じフォルダ・死んだ持ち主・最新・`ended` は問わない）／一覧 → ResumeSpec（順番・分割・保留は文面なし・開いている物と会話ログなしと重複は飛ばす・たどった先が開いていれば飛ばす）／`continued-in`（後ろに発話があれば無効・複数回・入れ子の type は数えない・末尾で決まらなければ全文）／`follow_chain`（輪・10 段・行き先なし）／`permissionMode`（最後が勝つ・英字以外とエスケープされた例は数えない・全文読み）／保留と名前の写し／restored への移動（同じ名前は時刻付き）／`--closed-windows` の JSON（ASCII・`\` のエスケープ・null・サロゲート）／`restored/` の 14 日
+- E2E `scripts/e2e/restore-window.ps1`（窓なし・偽 claude）: PASS（32 項目）
+
+### 残る制限
+- 分割の形は戻さない（ペインごとに 1 タブ・決定済み）。モデルは戻さない（claude の既定＝前に使っていたモデル）
+- `--closed-windows` の `tabs` は、閉じた窓ごとに会話ファイルの末尾を読んで数える（30 窓 × タブ数）
+
+---
+
 ## 2026-12-05 — 窓のタブの顔ぶれを自分で保存し続ける（P1・保存のみ・v0.1.58）
 
 ブランチ: `feature/window-state`

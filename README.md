@@ -139,6 +139,54 @@ Requests are small JSON files under `%APPDATA%\ccnest\requests\<pid>\`, picked
 up on the 2 second tick; the folder is removed when the window exits, and
 folders of dead pids are removed the next time a ccnest starts.
 
+### Reopen a closed window
+
+```sh
+ccnest [<folder>] --restore                        # the newest closed window of this folder
+ccnest [<folder>] --restore-file <windows\x.json>  # a named list (folder: the list's cwd)
+ccnest [<folder>] --restore --restore-prompt-file prompt.txt
+ccnest --add [--to <pid>] --restore                # into a running window instead
+ccnest --add [--to <pid>] --restore-file <windows\x.json>
+ccnest --closed-windows                            # print the closed windows as JSON
+```
+
+Each window keeps its tab list in `%APPDATA%\ccnest\windows\` (see Tabs).
+A list whose window is no longer running is a closed window, whether it was
+closed by accident or with `Ctrl+Q`. `--restore` opens the tabs of the
+newest one (by `saved_at`) whose folder is `<folder>` (the current folder
+without it); `--restore-file` names one list. When there is nothing to
+restore, the window starts as usual and says so in the status bar.
+
+- One tab per Claude session, in tab order then pane order (a split tab
+  comes back as one tab per pane), with the tab's name; a hand-made name and
+  the hold follow the session. Held tabs come back held and asleep.
+- The session id is the newest one along Claude Code's `continued-in` lines
+  (a session moved on to a new id), up to 10 steps; a `continued-in` line
+  followed by more turns in the same log is stale and not followed.
+- Skipped: sessions with no conversation log in the folder, sessions already
+  open in any running window, and the second copy of the same session.
+- `--restore-prompt-file <path>` sends that text (folded to one line) as the
+  first message to every restored tab that was not held, and starts those
+  sessions in the last `permissionMode` found in their log (the window
+  default when there is none). Held tabs get no text.
+- A list that has been restored moves to `windows\restored\` (removed after
+  14 days), so it is not opened twice — also when every session in it was
+  skipped. It moves only after the window opened (or, with `--add`, after
+  the running window answered).
+- With `--add --restore`, the folder is the target window's own (read from
+  its list); a window older than v0.1.58 or running with
+  `CCNEST_WINDOW_STATE=off` has none and the command fails with the reason
+  (exit code 1), as it does when the folder has no closed window. The exit
+  code is 0 when every session of the list is open somewhere afterwards.
+
+`--closed-windows` prints a JSON array, newest first, and changes nothing:
+`file`, `cwd`, `saved_at`, `ended` (`"quit"` or `null`), `tabs` (sessions
+that can be restored) and `live_pid` (a running window in the same folder,
+the most recently saved one, or `null`). Windows with nothing to restore are
+left out. The output is ASCII only (other characters as `\uXXXX`), so
+PowerShell 5.1 reads it with any console code page:
+`$list = ccnest --closed-windows | ConvertFrom-Json; @($list)`.
+
 ## Default keybindings
 
 | Key | Action |
@@ -238,8 +286,8 @@ leaves its last list without `ended`. At start, files of windows that
 are no longer running are removed when older than 14 days, and only the
 newest 30 are kept. A leftover file of an old window that had the same
 pid is kept as `<pid>-<started_at>.json`. `CCNEST_WINDOW_STATE_DIR=<dir>`
-moves the folder; `CCNEST_WINDOW_STATE=off` turns it off. Nothing reads
-the files yet.
+moves the folder; `CCNEST_WINDOW_STATE=off` turns it off. `ccnest
+--restore` reads them (see "Reopen a closed window").
 
 Tabs that are working are parked on the right. A tab whose Claude panes
 are all working (🟢, replying or running something in the background) for
@@ -530,3 +578,4 @@ ver0.1.55 - 2026-12-02 - `ccnest --close` decides the tab by Claude session id. 
 ver0.1.56 - 2026-12-02 - A pane whose app changed its console size from inside (`mode con cols=...`, or an `ESC[8;rows;colst` it wrote) kept that size, while ccnest went on drawing the pane at its own size: rows that fill the last column were wrapped one column early and every following row slid sideways (seen as a 120-column ConPTY in a 121-column pane). ConPTY does not tell ccnest when the size changes, so ccnest now sends the pane size again on the first draw after a tab comes to the front (Alt+Left/Right, a click on the tab, a new tab); the size is back in about 60-110 ms. Not on the 2 s tick: ConPTY repaints the whole screen even for the same size (826 bytes for a 25x118 pane). A failed resize is retried on the next draw instead of being remembered as sent. `CCNEST_INPUT_TRACE` logs `pane_resync why=tab pane=N RxC ok=..`. E2E `scripts/e2e/pane-size-resync.ps1` (fake claude, no window; scenarios `modecon` / `esc` / `still`).
 ver0.1.57 - 2026-12-05 - A tab stayed 🟨 although Claude was only waiting for a background agent: the "waiting for your decision" section of an EARLIER turn was still on the screen. ccnest took the last such heading on the screen and only treated it as stale when a user message followed it; a turn started by a background agent's `finished` notice has no user message, so the old section kept the tab 🟨 until it scrolled off (the same state changed colour with the scroll position). The section now only counts in the latest turn: after the heading, a turn-end line at column 0 (`✻ Waiting for … to finish`, or `✻ Churned for 5s · done …`) followed by another line at column 0 means a later turn has started. A section in the latest turn (also when tool rows follow it in the same turn), and a section before an idle-compaction notice, still show 🟨. If the earlier turn ended without a turn-end line the tab stays 🟨 as before. New windowless E2E `scripts/e2e/decision-last-turn.ps1` (`-Expect red` against an older exe).
 ver0.1.58 - 2026-12-05 - Each window keeps writing its tab lineup to `%APPDATA%\ccnest\windows\<pid>.json` so the tabs of a window closed by accident can be found again (restoring them comes later). Written once at start and then on the 2 s tick only when the lineup changed (`saved_at` is not compared), temp file then rename: tabs in tab-bar order (shown name, hold flag, each pane's session id, status, asleep, claude) followed by the sessions still waiting to open (`pending: true`, no first prompt). `started_at` is the process creation time from GetProcessTimes, so a reader can tell a reused pid from the same window. `Ctrl+Q` writes `"ended": "quit"`, closing the last tab removes the file, a closed or killed window leaves its last lineup without `ended`. At start, files of windows that are no longer running (pid alive and creation time within 2 s) are removed after 14 days and beyond the newest 30; a leftover file with the same pid is kept as `<pid>-<started_at>.json`. `CCNEST_WINDOW_STATE_DIR` moves the folder, `CCNEST_WINDOW_STATE=off` turns it off. E2E `scripts/e2e/window-state.ps1` (fake claude, no window); `add-tab` / `close-tab` / `reopen-tab` / `hold-tab` now run with the feature off. A change of pane `status` alone is written at most every 30 s (a lineup change still on the next tick, the final write at once); an unchanged tick with 13 tabs costs about 0.2 ms in a debug build.
+ver0.1.59 - 2026-12-05 - Reopen the tabs of a closed window from its lineup file: `ccnest [<folder>] --restore` (the newest closed window of the folder, `ended` or not), `--restore-file <path>` (a named list; the folder defaults to its `cwd`), `--add [--to <pid>] --restore` / `--restore-file` (into a running window; its folder comes from its own lineup file) and `--restore-prompt-file <path>` (first message for every restored tab that was not held, started in the session's last `permissionMode`). One tab per session in tab then pane order with the tab's name; the id follows Claude Code's `continued-in` lines (a line followed by more turns is stale; 10 steps, loop-safe); sessions without a log, open in any running window, or seen twice are skipped; hold and hand-made name follow a changed id and held tabs come back asleep (the first tab of `--resume` / `--restore` now also opens asleep when held without a prompt). A restored list moves to `windows\restored\` (removed after 14 days) once the window opened or the running window answered. `ccnest --closed-windows` prints the closed windows as ASCII-only JSON (`file`, `cwd`, `saved_at`, `ended`, `tabs`, `live_pid`). E2E `scripts/e2e/restore-window.ps1` (fake claude, no window); the other E2E scripts that start a throw-away ccnest now run with `CCNEST_WINDOW_STATE=off`.
