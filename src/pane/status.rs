@@ -347,6 +347,13 @@ const DECISION_NONE_LEADS: &[&str] = &[
 ];
 /// 箇条書きの行頭に来る記号。
 const BULLETS: &[char] = &['・', '･', '-', '•', '*', '–', '—'];
+/// 「レイナの作業が終わってから」の項目と読む、出だしの句の終わり
+/// (`見本ができたら、…`・`テストが通ってから、…`・`公開後、…`)。
+/// 2026-12-07 ゆうさん決定: 判断待ちの項目のうち、これで始まるものは今答えられない
+/// ので数えない (裏で動いている間は 🟢 のまま)。
+const DECISION_LATER_ENDINGS: &[&str] = &["たら", "だら", "てから", "でから", "次第", "後", "あと"];
+/// 出だしの句の切れ目 (読点)。
+const CLAUSE_BREAKS: &[char] = &['、', '，', ','];
 
 /// 返答が「ユーザーの判断待ち」で終わっているか。裏で何かが動いていても、
 /// これが真ならこちらの番 (🟨) にする (ユーザー決定 2026-11-15)。
@@ -359,6 +366,8 @@ const BULLETS: &[char] = &['・', '･', '-', '•', '*', '–', '—'];
 ///   節が効くのは、いちばん新しい返答 (最後のターン) の中にあるときだけ。
 ///   裏の担当の完了の知らせで始まるターンには `❯ …` が無く、前のターンの節が
 ///   画面に残っているだけで 🟨 になっていた (2026-12-05 のゆうさんのスクショ)
+/// - 節の項目が全部「〜たら、」で始まる後回しの項目なら偽 ([`is_later_item`])。
+///   今答えられる項目が 1 つでもあれば真 (2026-12-07 ゆうさん決定)
 ///
 /// 質問文言 ("Would you like …") を探す方式は誤検知が多くてやめた経緯がある。
 /// ここは文言ではなく報告の型 (見出し + 項目) を見るので、本文に「判断待ち」と
@@ -379,10 +388,49 @@ pub fn asks_for_decision(screen_text: &str) -> bool {
     if after.iter().any(|line| line.trim().starts_with(PROMPT)) || superseded_by_later_turn(after) {
         return false;
     }
+    let Some(first) = after.first().map(|line| line.trim()) else {
+        return false;
+    };
+    if first.is_empty() || is_none_item(first) {
+        return false;
+    }
+    decision_items(after)
+        .into_iter()
+        .any(|item| !is_none_item(item) && !is_later_item(item))
+}
+
+/// 判断待ちの見出しより後ろ (`after`) にある項目。最初の行は記号が無くても 1 項目。
+/// 2 行目からは箇条書きの記号で始まる行だけを項目とし、記号の無い行は前の項目の
+/// 折り返しとして読み飛ばす。空行・次の見出し (`▼` / `■` / 罫線)・0 桁目の
+/// 記号で始まらない行 (ターンの区切り `●` / `✻` / `❯`) で終わる。
+fn decision_items<'a>(after: &[&'a str]) -> Vec<&'a str> {
     after
-        .first()
-        .map(|item| item.trim())
-        .is_some_and(|item| !item.is_empty() && !is_none_item(item))
+        .iter()
+        .enumerate()
+        .take_while(|(i, line)| {
+            let body = line.trim();
+            let is_bullet = body.starts_with(BULLETS);
+            *i == 0
+                || !(body.is_empty()
+                    || body.starts_with(['▼', '■', '─'])
+                    || (starts_at_column_zero(line) && !is_bullet))
+        })
+        .filter(|(i, line)| *i == 0 || line.trim().starts_with(BULLETS))
+        .map(|(_, line)| line.trim())
+        .collect()
+}
+
+/// 「レイナの作業が終わってから」の項目か (`・見本ができたら、OK と色を選んでほしい`)。
+/// 記号を外した本文の出だしの句 (最初の読点まで。無ければ全文) を空白で語に分け、
+/// どれかの語が [`DECISION_LATER_ENDINGS`] で終わるときだけ真
+/// (`P1 が終わったら 結果を見て…` は `終わったら` が当たる)。
+/// `・今日中に決めたら助かる` のように「たら」の後ろに切れ目が無いものは当たらない。
+fn is_later_item(item: &str) -> bool {
+    let body = item.trim_start_matches(|c: char| BULLETS.contains(&c) || c.is_whitespace());
+    let clause = body.split(CLAUSE_BREAKS).next().unwrap_or("");
+    clause.split(|c: char| c.is_whitespace()).any(|word| {
+        !word.is_empty() && DECISION_LATER_ENDINGS.iter().any(|end| word.ends_with(end))
+    })
 }
 
 /// `▼ ゆうさんの判断待ち` / `■ 5. ゆうさんの判断待ち` / `判断待ち：` の形か。
@@ -1897,6 +1945,100 @@ mod tests {
         assert_eq!(detect_status(&text), ClaudeStatus::Busy);
     }
 
+    // ---- 「〜たら」で始まる判断待ちの項目は数えない (2026-12-07 ゆうさん決定) ----
+
+    // 2026-12-07 のゆうさんのスクショの書き起こし (縮めた)。裏の担当が 1 つ動いていて、
+    // 返答は待ちの行で終わっている。`{decision}` に判断待ちの項目を入れる。
+    fn screenshot_vote_app(decision: &str) -> String {
+        let body = format!(
+            "● ゆうさん、計画どおりに投票アプリを作り始めたよ。\n\n  ■ 3. 残りの作業\n\n  ▼ レイナの残り\n  1) （作業中）受け口とスプシ\n  2) 投票ページの見本を作って、色の案 3 つを切り替えで見せる\n\n  ▼ ゆうさんの判断待ち\n{decision}\n\n  ▼ ゆうさんの手\n  ・本番に出たら、オプチャに案内文を投稿する\n\n  締切つきでランキングも見えるから、ずっと盛り上がるはず。見本ができたら見せるね、ゆうさん ✨\n\n  model: Fable 5.2 · effort: xhigh（deep-plan）\n\n✻ Waiting for 1 background agent to finish"
+        );
+        screen_waiting(
+            &body,
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 15 agents · ↓ to manage        /rc\n\n  ● main\n  ◯ general-purpose  Writing logic.js pure voting functions      6m 18s · ↓ 123.1k tokens",
+        )
+    }
+
+    const LATER_ITEM: &str = "  ・見本ができたら、OK と色を選んでほしい（2 段目の終わり）";
+    const NOW_ITEM: &str = "  ・Slack（有料）にも出すか";
+
+    // スクショのまま (後回し + 今答えられる項目) → こちらの番
+    #[test]
+    fn later_and_now_items_are_a_decision() {
+        let text = screenshot_vote_app(&format!("{LATER_ITEM}\n{NOW_ITEM}"));
+        assert!(has_running_agent_row(&text));
+        assert!(asks_for_decision(&text));
+        assert_eq!(detect_status(&text), ClaudeStatus::NeedsAttention);
+        // 今答えられる項目が先でも同じ
+        let text = screenshot_vote_app(&format!("{NOW_ITEM}\n{LATER_ITEM}"));
+        assert_eq!(detect_status(&text), ClaudeStatus::NeedsAttention);
+    }
+
+    // 後回しの項目だけ → 裏で実行中のまま (🟢)
+    #[test]
+    fn only_later_items_are_not_a_decision() {
+        for items in [
+            LATER_ITEM.to_string(),
+            format!("{LATER_ITEM}\n  ・本番に出たら、案内文の OK をもらう"),
+            // 項目の折り返し (記号の無い続きの行) は前の項目の続き
+            format!("{LATER_ITEM}\n    の中から 1 つ\n  ・P1 が終わったら 結果を見て決める"),
+        ] {
+            let text = screenshot_vote_app(&items);
+            assert!(!asks_for_decision(&text), "{items}");
+            assert_eq!(detect_status(&text), ClaudeStatus::Background, "{items}");
+        }
+    }
+
+    // 後回しだけでも、裏の仕事が無ければ今までどおりこちらの番 (返答は終わっている)
+    #[test]
+    fn only_later_items_without_background_need_attention() {
+        let text = screen_waiting(
+            &format!("  ▼ ゆうさんの判断待ち\n{LATER_ITEM}\n\n✻ Cooked for 3s · done 18:08"),
+            REAL_AGENT_GONE_FOOTER,
+        );
+        assert_eq!(detect_status(&text), ClaudeStatus::NeedsAttention);
+    }
+
+    // 後回しと読む項目・読まない項目
+    #[test]
+    fn later_item_shapes() {
+        for item in [
+            "・見本ができたら、OK と色を選んでほしい",
+            "・本番に出たら、オプチャに案内文を投稿する",
+            "・P1 が終わったら 結果を見て決める",
+            "・読んだら、感想を聞かせて",
+            "・テストが通ってから、配るかどうか",
+            "・結果が出次第、どちらにするか",
+            "・公開後、数字を見て続けるか決める",
+            "・見本を見たあと、色を選ぶ",
+            "見本ができたら、選んでほしい",
+            "- 見本ができたら　選んでほしい",
+        ] {
+            assert!(is_later_item(item), "{item}");
+        }
+        for item in [
+            "・Slack（有料）にも出すか",
+            "・マーク: A〜F のどれにするか",
+            "・今日中に決めたら助かる",
+            "・A と B のどちらにするか（前のまま）",
+            "・あとで決める予定の色を今選ぶ",
+            "・今はなし",
+            "",
+        ] {
+            assert!(!is_later_item(item), "{item}");
+        }
+    }
+
+    // 後回しの項目のあとに空行と別の見出しが来ても、その見出しの項目は数えない
+    #[test]
+    fn items_stop_at_blank_line_and_next_heading() {
+        let text = screen_waiting(
+            &format!("  ▼ ゆうさんの判断待ち\n{LATER_ITEM}\n  ▼ ゆうさんの手\n  ・オプチャに投稿する\n\n✻ Waiting for 1 background agent to finish"),
+            REAL_AGENT_LIST_FOOTER,
+        );
+        assert_eq!(detect_status(&text), ClaudeStatus::Background);
+    }
+
     // 入力欄が無い画面は見ない (どのみち NeedsAttention)
     #[test]
     fn decision_without_input_box_is_not_checked() {
@@ -2068,6 +2210,11 @@ mod tests {
 }
 
 // Version History
+// - ver1.14 (2026-12-07): 「判断待ち」の節の項目を全部見て、「〜たら、」で始まる後回しの
+//   項目 (is_later_item・DECISION_LATER_ENDINGS) は数えない。今答えられる項目が 1 つでも
+//   あれば今までどおり真 (ゆうさん決定「レイナが終わったらゆうさんがやること、の場合は
+//   緑アイコンにしてほしい」)。それまでは最初の項目だけを見ていた。decision_items が
+//   項目を空行・次の見出し・ターンの区切りまで取り、記号の無い行は折り返しとして飛ばす
 // - ver1.13 (2026-12-05): 「判断待ち」の節は最後のターンの中にあるときだけ効く。
 //   それまでは、古い節と読むのが「見出しより後ろにユーザーの発話 (`❯ …`) がある」
 //   ときだけで、裏の担当の完了の知らせ (`● Agent "…" finished`) で始まったターンの
