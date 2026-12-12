@@ -177,6 +177,7 @@ Get-ChildItem env: | Where-Object { ($_.Name -like 'CLAUDE*' -or $_.Name -like '
 $exe = (Resolve-Path $Exe).Path
 # v0.1.59: the throw-away window must not leave a "closed window" in the real %APPDATA%\ccnest\windows.
 $env:CCNEST_WINDOW_STATE = 'off'
+$env:CCNEST_UI_PREFS = Join-Path $env:TEMP "ccnest-e2e-ui-$PID.json"
 $env:CCNEST_AUTO_GROUP = 'off'
 $env:CCNEST_SIDEBAR = 'off'
 $work = Join-Path $env:TEMP "ccnest-e2e-click-extend"
