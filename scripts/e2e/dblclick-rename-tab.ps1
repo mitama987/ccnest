@@ -137,6 +137,12 @@ public static class K {
         foreach ($c in ($n[0] + 1)..$n[2]) { [K]::Mouse($c, $n[3], 1, 1); Start-Sleep -Milliseconds 40 }
         [K]::Mouse($n[2], $n[3], 0, 0)
       }
+      # press:c,r / pull:c0,c1,r / release:c,r = the drag split in three, so the screen can be
+      # read while the button is still down (sidebar-resize.ps1, v0.1.68). pull moves one
+      # column at a time from c0 (exclusive) to c1, either way, with the left button held.
+      'press' { [K]::Mouse($n[0], $n[1], 1, 0) }
+      'pull' { foreach ($c in @($n[0]..$n[1] | Select-Object -Skip 1)) { [K]::Mouse($c, $n[2], 1, 1); Start-Sleep -Milliseconds 40 } }
+      'release' { [K]::Mouse($n[0], $n[1], 0, 0) }
       'type' { foreach ($ch in $arg.ToCharArray()) { [K]::Key([int16][char]::ToUpper($ch), $ch, 0); Start-Sleep -Milliseconds 80 } }
       'typeu' { foreach ($ch in (Uni $arg).ToCharArray()) { [K]::Key(0, $ch, 0); Start-Sleep -Milliseconds 80 } }
       'burstu' { [K]::Burst((Uni $arg), $false) }
