@@ -60,7 +60,7 @@ Set-Content $shim @(
 ) -Encoding ASCII
 function Write-Run($path, $tail) {
   $l = @(
-    '@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off', 'set CCNEST_USAGE=off', 'set CCNEST_INPUT_TRACE=1',
+    '@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off', 'set CCNEST_USAGE=off', 'set CCNEST_INPUT_TRACE=1',
     "set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$holds", "set CCNEST_CLAUDE_BIN=$shim"
   )
   if ($Off) { $l += 'set CCNEST_HOLD_SLEEP=off' }

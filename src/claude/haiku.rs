@@ -1,0 +1,230 @@
+//! `claude -p --model haiku` を 1 本の列で呼ぶ係。
+//!
+//! タブ名 ([`crate::claude::jp_title`]) とグループ ([`crate::claude::group`]) の
+//! 両方が、ここの専用スレッド 1 本に頼みを並べる。claude を同時に 2 つ起こさない
+//! (`~/.claude.json` を同時に書かない・描画と入力を止めない) ため。
+//!
+//! - 呼び方は v0.1.25 の日本語タブ名と同じ: 設定・CLAUDE.md・MCP・ツールなし、
+//!   セッションは残さない、コンソールなし、[`GENERATE_TIMEOUT`] で打ち切り
+//! - 結果 (標準出力そのまま。失敗・時間切れは None) は頼みに付けた `done` に渡す。
+//!   整える (`clean_title` など) のは頼んだ側
+//! - claude が PATH に無ければ無効 ([`Haiku::disabled`])
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, Sender};
+use std::time::{Duration, Instant};
+
+/// 1 回の呼び出しの待ち時間上限。超えたら打ち切って None。
+const GENERATE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 列に並べる頼み 1 件。
+pub struct Job {
+    /// `--system-prompt` に渡す文面。
+    pub system_prompt: &'static str,
+    /// 標準入力に渡す文。
+    pub input: String,
+    /// 終わったら (専用スレッドの上で) 呼ぶ。標準出力 (失敗・時間切れは None)。
+    pub done: Box<dyn FnOnce(Option<String>) + Send>,
+}
+
+/// 頼みを並べる口。複製しても列は 1 本のまま (送信側を配るだけ)。
+#[derive(Clone)]
+pub struct Haiku {
+    /// None = 無効 (claude が見つからない・テスト)。
+    tx: Option<Sender<Job>>,
+}
+
+impl Haiku {
+    /// 何も呼ばない。
+    pub fn disabled() -> Self {
+        Self { tx: None }
+    }
+
+    /// PATH 上の本物の claude (`CCNEST_CLAUDE_BIN` のシムは見ない) で専用スレッドを
+    /// 1 本起こす。見つからなければ無効。
+    pub fn from_env() -> Self {
+        let Some(bin) = crate::claude::launcher::claude_on_path() else {
+            return Self::disabled();
+        };
+        // 作業フォルダは ccnest のデータの置き場 (どのリポジトリの CLAUDE.md も読ませない)。
+        let workdir = dirs::data_dir().map(|d| d.join("ccnest"));
+        Self::spawn(bin, workdir)
+    }
+
+    fn spawn(bin: PathBuf, workdir: Option<PathBuf>) -> Self {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let spawned = std::thread::Builder::new()
+            .name("ccnest-haiku".to_string())
+            .spawn(move || {
+                for job in rx {
+                    let out = run(&bin, workdir.as_deref(), job.system_prompt, &job.input);
+                    (job.done)(out);
+                }
+            });
+        Self {
+            tx: spawned.ok().map(|_| tx),
+        }
+    }
+
+    /// テスト用: 頼みを `tx` へ流すだけ (claude は呼ばない)。
+    #[cfg(test)]
+    pub fn with_sender(tx: Sender<Job>) -> Self {
+        Self { tx: Some(tx) }
+    }
+
+    /// 頼みを受け付けるか (claude が見つかって、スレッドが起きている)。
+    pub fn is_enabled(&self) -> bool {
+        self.tx.is_some()
+    }
+
+    /// 列の最後に並べる。受け付けなかったら false (`done` は呼ばれない)。
+    pub fn send(&self, job: Job) -> bool {
+        self.tx.as_ref().is_some_and(|tx| tx.send(job).is_ok())
+    }
+}
+
+/// 子の claude に渡さない環境変数。ccnest を Claude Code の中から起動した
+/// ときに親セッションの印が漏れると、子が「子セッション」扱いになる
+/// (再起動復元スクリプトで実際に踏んだ)。設定の置き場所 (CLAUDE_CONFIG_DIR) は残す。
+pub fn should_strip_env(key: &str) -> bool {
+    let k = key.to_ascii_uppercase();
+    k != "CLAUDE_CONFIG_DIR" && (k.starts_with("CLAUDE") || k.starts_with("AI_AGENT"))
+}
+
+/// `claude -p --model haiku` を 1 回呼ぶ。設定・CLAUDE.md・MCP・ツールを
+/// 読ませないので入力は 800 トークン弱・2〜3 秒 (2026-10-24 実測)。
+/// セッションは残さない。コンソールを持たせない (ccnest の raw mode を
+/// 子が触らないように)。成功したときの標準出力を返す。
+fn run(bin: &Path, workdir: Option<&Path>, system_prompt: &str, input: &str) -> Option<String> {
+    let mut cmd = Command::new(bin);
+    cmd.args([
+        "-p",
+        "--model",
+        "haiku",
+        "--effort",
+        "low",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--tools",
+        "",
+        "--disable-slash-commands",
+        "--setting-sources",
+        "",
+        "--system-prompt",
+        system_prompt,
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    if let Some(dir) = workdir {
+        let _ = std::fs::create_dir_all(dir);
+        cmd.current_dir(dir);
+    }
+    for (k, _) in std::env::vars_os() {
+        if should_strip_env(&k.to_string_lossy()) {
+            cmd.env_remove(k);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd.spawn().ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input.as_bytes());
+    }
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) | Err(_) => return None,
+            Ok(None) if started.elapsed() > GENERATE_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn strips_parent_claude_session_env_but_keeps_config_dir() {
+        assert!(should_strip_env("CLAUDE_CODE_CHILD_SESSION"));
+        assert!(should_strip_env("CLAUDECODE"));
+        assert!(should_strip_env("AI_AGENT"));
+        assert!(!should_strip_env("CLAUDE_CONFIG_DIR"));
+        assert!(!should_strip_env("PATH"));
+        assert!(!should_strip_env("ANTHROPIC_API_KEY"));
+    }
+
+    #[test]
+    fn disabled_haiku_refuses_jobs() {
+        let h = Haiku::disabled();
+        assert!(!h.is_enabled());
+        let called = Arc::new(Mutex::new(false));
+        let c = Arc::clone(&called);
+        let ok = h.send(Job {
+            system_prompt: "x",
+            input: "y".to_string(),
+            done: Box::new(move |_| *c.lock().unwrap() = true),
+        });
+        assert!(!ok);
+        assert!(
+            !*called.lock().unwrap(),
+            "受け付けなかった頼みの done は呼ばない"
+        );
+    }
+
+    /// タブ名とグループの頼みは同じ 1 本の列に並ぶ (複製しても送り先は同じ)。
+    #[test]
+    fn clones_share_one_queue() {
+        let (tx, rx) = mpsc::channel();
+        let a = Haiku::with_sender(tx);
+        let b = a.clone();
+        for (h, s) in [(&a, "title"), (&b, "group")] {
+            assert!(h.send(Job {
+                system_prompt: s,
+                input: String::new(),
+                done: Box::new(|_| {}),
+            }));
+        }
+        let got: Vec<&str> = rx.try_iter().map(|j| j.system_prompt).collect();
+        assert_eq!(got, ["title", "group"]);
+    }
+
+    /// 起こせない claude は None で返す (done は呼ばれる)。
+    #[test]
+    fn a_missing_binary_answers_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = Haiku::spawn(dir.path().join("no-such-claude.exe"), None);
+        let (tx, rx) = mpsc::channel();
+        assert!(h.send(Job {
+            system_prompt: "x",
+            input: "y".to_string(),
+            done: Box::new(move |out| tx.send(out).unwrap()),
+        }));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), None);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Version History
+// ver0.1 - 2026-12-12 - New (v0.1.65 P3): the `claude -p --model haiku` call and its
+//                       worker thread moved here from jp_title. Tab names and groups
+//                       share this one queue (never two claude -p at once). Each job
+//                       carries its system prompt, its input and a `done` callback
+//                       that gets the raw stdout (None on failure / timeout).

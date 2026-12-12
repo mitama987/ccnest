@@ -6,27 +6,25 @@
 //! `claude -p --model haiku` に 1 回だけ言い換えさせ、結果を保存して使い回す。
 //!
 //! - 生成は専用スレッド 1 本で 1 件ずつ (描画・入力を止めない。claude を並行
-//!   起動して `~/.claude.json` を同時に書かないため)
+//!   起動して `~/.claude.json` を同時に書かないため)。v0.1.65 からスレッドは
+//!   [`crate::claude::haiku`] に出し、グループの頼み (`claude::group`) と同じ列に並ぶ
 //! - キーは `sessionId + ai-title + プロンプトの版`。話題が変わって ai-title が
 //!   変わったとき (とプロンプトを変えたとき) だけ作り直す
-//! - 結果は `<data_dir>/ccnest/jp-titles.json` に保存し、開き直しても再生成しない
+//! - 結果は `<data_dir>/ccnest/jp-titles.json` (`CCNEST_JP_TITLES=<path>` で変えられる) に
+//!   保存し、開き直しても再生成しない
 //! - `CCNEST_JP_TITLE=off` で無効 (従来どおり英語の端末タイトル)
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+
+use crate::claude::haiku::{Haiku, Job};
 
 /// タブ名の上限文字数。ここでは語の途中で切らないよう長めに持ち、見た目の
 /// 長さはタブ側 (16 セル・末尾「…」) に任せる。ここは暴走よけ。
 const TITLE_MAX_CHARS: usize = 16;
 /// モデルが説明文を返してきたとみなす長さ。これを超えたら採用しない。
 const REJECT_OVER_CHARS: usize = 40;
-/// 1 回の生成の待ち時間上限。超えたら打ち切って英語のまま。
-const GENERATE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// 例を足すと「X上限更新」「アプリ横長バナー化」のように要点だけ残す
 /// 言い換えになる (例なしだと英語の直訳で長くなりがち・2026-10-24 試行)。
@@ -112,21 +110,18 @@ pub fn pick_task(
         .or_else(|| last_user.map(str::to_string))
 }
 
-/// 子の claude に渡さない環境変数。ccnest を Claude Code の中から起動した
-/// ときに親セッションの印が漏れると、子が「子セッション」扱いになる
-/// (再起動復元スクリプトで実際に踏んだ)。設定の置き場所 (CLAUDE_CONFIG_DIR) は残す。
-pub fn should_strip_env(key: &str) -> bool {
-    let k = key.to_ascii_uppercase();
-    k != "CLAUDE_CONFIG_DIR" && (k.starts_with("CLAUDE") || k.starts_with("AI_AGENT"))
-}
-
 /// 保存キー: `sessionId + ai-title + プロンプトの版`。v0.1.40 までは版が無く
 /// (`sessionId + ai-title`)、その形のキーはもう引かない (ファイルには残るが無害)。
 fn cache_key(session_id: &str, ai_title: &str) -> String {
     format!("{session_id}\u{1f}{ai_title}\u{1f}{PROMPT_VERSION}")
 }
 
+/// 保存先。`CCNEST_JP_TITLES` があればそのパス (E2E が本物のファイルに書かないため・
+/// v0.1.65)、無ければ `<data_dir>/ccnest/jp-titles.json`。
 fn cache_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("CCNEST_JP_TITLES").filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
     Some(dirs::data_dir()?.join("ccnest").join("jp-titles.json"))
 }
 
@@ -151,18 +146,17 @@ fn save_cache(path: &Path, cache: &HashMap<String, String>) {
     }
 }
 
-struct Job {
-    key: String,
-    input: String,
-}
-
 /// タブ名の生成係。イベントループの 2 秒 tick から [`JpTitler::lookup`] を呼ぶ。
+/// 生成は [`Haiku`] の 1 本の列に並べる (グループの頼みと同じ列)。
 pub struct JpTitler {
     cache: Arc<Mutex<HashMap<String, String>>>,
     /// 生成を頼んだキー (成功・失敗にかかわらず、この起動中は頼み直さない)。
     requested: HashSet<String>,
-    /// None = 無効 (`CCNEST_JP_TITLE=off`・claude が見つからない・テスト)。
-    tx: Option<Sender<Job>>,
+    /// 生成に失敗したキー (返事が空・時間切れ)。この起動中は英語のまま。
+    failed: Arc<Mutex<HashSet<String>>>,
+    /// 保存先。None = 無効 (`CCNEST_JP_TITLE=off`・claude が見つからない・テスト)。
+    path: Option<PathBuf>,
+    haiku: Haiku,
 }
 
 impl JpTitler {
@@ -171,42 +165,43 @@ impl JpTitler {
         Self {
             cache: Arc::default(),
             requested: HashSet::new(),
-            tx: None,
+            failed: Arc::default(),
+            path: None,
+            haiku: Haiku::disabled(),
         }
     }
 
-    pub fn from_env() -> Self {
+    /// `haiku` の列を使う。`CCNEST_JP_TITLE=off`・claude が見つからないときは無効。
+    pub fn from_env(haiku: &Haiku) -> Self {
         let off = std::env::var("CCNEST_JP_TITLE")
             .map(|v| v.trim().eq_ignore_ascii_case("off"))
             .unwrap_or(false);
-        let (Some(path), Some(bin), false) =
-            (cache_path(), crate::claude::launcher::claude_on_path(), off)
-        else {
+        let (Some(path), true, false) = (cache_path(), haiku.is_enabled(), off) else {
             return Self::disabled();
         };
-        let cache = Arc::new(Mutex::new(load_cache(&path)));
-        let (tx, rx) = mpsc::channel::<Job>();
-        let worker_cache = Arc::clone(&cache);
-        let spawned = std::thread::Builder::new()
-            .name("ccnest-jp-title".to_string())
-            .spawn(move || {
-                let workdir = path.parent().map(Path::to_path_buf);
-                for job in rx {
-                    let Some(title) = generate(&bin, workdir.as_deref(), &job.input) else {
-                        continue;
-                    };
-                    let Ok(mut c) = worker_cache.lock() else {
-                        return;
-                    };
-                    c.insert(job.key, title);
-                    save_cache(&path, &c);
-                }
-            });
         Self {
-            cache,
-            requested: HashSet::new(),
-            tx: spawned.ok().map(|_| tx),
+            cache: Arc::new(Mutex::new(load_cache(&path))),
+            path: Some(path),
+            haiku: haiku.clone(),
+            ..Self::disabled()
         }
+    }
+
+    /// 生成するか (無効なら英語の端末タイトルのまま)。
+    pub fn enabled(&self) -> bool {
+        self.path.is_some() && self.haiku.is_enabled()
+    }
+
+    /// タブ名がもう決まったか: 日本語の名前ができた・作れなかった (失敗)・作らない
+    /// (無効・ai-title がすでに日本語)。グループの頼み (`claude::group`) は、これが
+    /// 立ってから出す (英語の仮の名前でグループを決めないため)。
+    pub fn settled(&self, session_id: &str, ai_title: &str) -> bool {
+        if !self.enabled() || usable_as_is(ai_title) {
+            return true;
+        }
+        let key = cache_key(session_id, ai_title);
+        self.cache.lock().is_ok_and(|c| c.contains_key(&key))
+            || self.failed.lock().is_ok_and(|f| f.contains(&key))
     }
 
     /// 日本語のタブ名を返す。まだ無ければ生成を頼んで None (次の tick 以降で出る)。
@@ -225,78 +220,30 @@ impl JpTitler {
         if let Some(t) = self.cache.lock().ok()?.get(&key) {
             return Some(t.clone());
         }
-        let tx = self.tx.as_ref()?;
+        let path = self.path.clone()?;
         if allow_request && self.requested.insert(key.clone()) {
-            let _ = tx.send(Job {
-                key,
+            let cache = Arc::clone(&self.cache);
+            let failed = Arc::clone(&self.failed);
+            let _ = self.haiku.send(Job {
+                system_prompt: SYSTEM_PROMPT,
                 input: build_input(ai_title, last_user),
+                done: Box::new(move |out| match out.as_deref().and_then(clean_title) {
+                    Some(title) => {
+                        if let Ok(mut c) = cache.lock() {
+                            c.insert(key, title);
+                            save_cache(&path, &c);
+                        }
+                    }
+                    None => {
+                        if let Ok(mut f) = failed.lock() {
+                            f.insert(key);
+                        }
+                    }
+                }),
             });
         }
         None
     }
-}
-
-/// `claude -p --model haiku` を 1 回呼ぶ。設定・CLAUDE.md・MCP・ツールを
-/// 読ませないので入力は 800 トークン弱・2〜3 秒 (2026-10-24 実測)。
-/// セッションは残さない。コンソールを持たせない (ccnest の raw mode を
-/// 子が触らないように)。
-fn generate(bin: &Path, workdir: Option<&Path>, input: &str) -> Option<String> {
-    let mut cmd = Command::new(bin);
-    cmd.args([
-        "-p",
-        "--model",
-        "haiku",
-        "--effort",
-        "low",
-        "--no-session-persistence",
-        "--strict-mcp-config",
-        "--tools",
-        "",
-        "--disable-slash-commands",
-        "--setting-sources",
-        "",
-        "--system-prompt",
-        SYSTEM_PROMPT,
-    ])
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null());
-    if let Some(dir) = workdir {
-        let _ = std::fs::create_dir_all(dir);
-        cmd.current_dir(dir);
-    }
-    for (k, _) in std::env::vars_os() {
-        if should_strip_env(&k.to_string_lossy()) {
-            cmd.env_remove(k);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = cmd.spawn().ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input.as_bytes());
-    }
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) | Err(_) => return None,
-            Ok(None) if started.elapsed() > GENERATE_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-        }
-    }
-    let mut out = String::new();
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
-    clean_title(&out)
 }
 
 #[cfg(test)]
@@ -362,16 +309,6 @@ mod tests {
     }
 
     #[test]
-    fn strips_parent_claude_session_env_but_keeps_config_dir() {
-        assert!(should_strip_env("CLAUDE_CODE_CHILD_SESSION"));
-        assert!(should_strip_env("CLAUDECODE"));
-        assert!(should_strip_env("AI_AGENT"));
-        assert!(!should_strip_env("CLAUDE_CONFIG_DIR"));
-        assert!(!should_strip_env("PATH"));
-        assert!(!should_strip_env("ANTHROPIC_API_KEY"));
-    }
-
-    #[test]
     fn disabled_titler_never_requests() {
         let mut t = JpTitler::disabled();
         assert_eq!(t.lookup("s", "fix-bug", None, true), None);
@@ -413,20 +350,61 @@ mod tests {
         assert_ne!(cache_key("s", "a"), "s\u{1f}a");
     }
 
+    fn with_queue(tx: std::sync::mpsc::Sender<Job>) -> JpTitler {
+        JpTitler {
+            path: Some(std::env::temp_dir().join("ccnest-jp-title-unused.json")),
+            haiku: Haiku::with_sender(tx),
+            ..JpTitler::disabled()
+        }
+    }
+
     #[test]
     fn request_is_sent_once_and_only_when_allowed() {
-        let (tx, rx) = mpsc::channel();
-        let mut t = JpTitler {
-            tx: Some(tx),
-            ..JpTitler::disabled()
-        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut t = with_queue(tx);
         assert_eq!(t.lookup("s", "fix-bug", Some("直して"), false), None);
         assert!(rx.try_recv().is_err());
         assert_eq!(t.lookup("s", "fix-bug", Some("直して"), true), None);
         assert_eq!(t.lookup("s", "fix-bug", Some("直して"), true), None);
         let job = rx.try_recv().unwrap();
         assert_eq!(job.input, "会話の話題: fix-bug\n最後の依頼: 直して\n");
+        assert_eq!(job.system_prompt, SYSTEM_PROMPT);
         assert!(rx.try_recv().is_err());
+    }
+
+    /// 返事が来たら覚え、空の返事は「失敗」として覚える (どちらもタブ名は決まった扱い)。
+    #[test]
+    fn settled_after_a_reply_or_a_failure() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut t = with_queue(tx);
+        let dir = tempfile::tempdir().unwrap();
+        t.path = Some(dir.path().join("jp.json"));
+        assert!(!t.settled("s", "fix-bug"), "まだ頼んでいない");
+        t.lookup("s", "fix-bug", None, true);
+        assert!(!t.settled("s", "fix-bug"), "返事待ち");
+        let job: Job = rx.try_recv().unwrap();
+        (job.done)(Some("  \n".to_string()));
+        assert!(t.settled("s", "fix-bug"), "空の返事 = 失敗で決まり");
+        assert_eq!(t.lookup("s", "fix-bug", None, true), None, "頼み直さない");
+        assert!(rx.try_recv().is_err());
+
+        t.lookup("s", "add-login", None, true);
+        let job: Job = rx.try_recv().unwrap();
+        (job.done)(Some("「ログイン追加」\n".to_string()));
+        assert!(t.settled("s", "add-login"));
+        assert_eq!(
+            t.lookup("s", "add-login", None, false).as_deref(),
+            Some("ログイン追加")
+        );
+    }
+
+    #[test]
+    fn disabled_or_japanese_titles_are_settled_at_once() {
+        let t = JpTitler::disabled();
+        assert!(t.settled("s", "fix-bug"));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let t = with_queue(tx);
+        assert!(t.settled("s", "タブ名の日本語化"));
     }
 
     #[test]
@@ -443,6 +421,12 @@ mod tests {
 
 // ---------------------------------------------------------------------------
 // Version History
+// ver0.3 - 2026-12-12 - v0.1.65 P3: the claude -p call and its thread moved to
+//                       claude::haiku (one queue shared with the group requests).
+//                       JpTitler::from_env takes the Haiku; settled() tells the
+//                       grouping that the tab name is final (made, failed, or not made).
+//                       Cache, key and CCNEST_JP_TITLE=off unchanged;
+//                       CCNEST_JP_TITLES=<path> moves the cache (E2E).
 // ver0.2 - 2026-11-15 - タブ名を短く・何の話か分かる名前に (ユーザー要望)。
 //                       プロンプトを作り直し (全角 6 文字目安・対象を必ず入れる・
 //                       動作だけの名前と内容の無い依頼文を使わない)、保存キーに

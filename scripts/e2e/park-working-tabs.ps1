@@ -69,7 +69,7 @@ Set-Content $shim @(
 ) -Encoding ASCII
 $run = Join-Path $work 'run.cmd'
 $runLines = @(
-  '@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off', 'set CCNEST_USAGE=off', 'set CCNEST_INPUT_TRACE=1',
+  '@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off', 'set CCNEST_USAGE=off', 'set CCNEST_INPUT_TRACE=1',
   "set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_CLAUDE_BIN=$shim"
 )
 if ($Off) { $runLines += 'set CCNEST_TAB_GROUP=off' }

@@ -72,7 +72,7 @@ $namesFile = Join-Path $work 'tab-names.json'; $groupsFile = Join-Path $work 'ta
 
 $run = Join-Path $work 'run.cmd'
 Set-Content $run @(
-  '@echo off', 'chcp 65001 >nul', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_USAGE=off',
+  '@echo off', 'chcp 65001 >nul', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_USAGE=off',
   "set CCNEST_TAB_NAMES=$namesFile", "set CCNEST_TAB_HOLDS=$holdsFile", "set CCNEST_TAB_GROUPS=$groupsFile",
   "set CCNEST_CLAUDE_BIN=$shim",
   "`"$exe`" `"$work`" $(($ids | ForEach-Object { "--resume $_" }) -join ' ')"

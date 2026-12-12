@@ -156,6 +156,7 @@ function WriteBat([string]$path, [string]$title, [bool]$modeCon) {
   $lines += 'set CCNEST_INPUT_TRACE=1'
   # v0.1.59: the throw-away window must not leave a "closed window" in the real windows folder.
   $lines += 'set CCNEST_WINDOW_STATE=off'
+  $lines += 'set CCNEST_AUTO_GROUP=off'
   $lines += 'set CCNEST_SIDEBAR=off'
   # Force the shell fallback (cmd.exe panes, no real Claude sessions): the user environment
   # sets CCNEST_CLAUDE_BIN to the launcher shim, which resolve_claude_bin honours before PATH,

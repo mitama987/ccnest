@@ -35,6 +35,7 @@ def clean_env() -> dict[str, str]:
     }
     env["CCNEST_INPUT_TRACE"] = "1"
     env["CCNEST_JP_TITLE"] = "off"
+    env["CCNEST_AUTO_GROUP"] = "off"
     return env
 
 

@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use uuid::Uuid;
 
+use crate::claude::group::{self as auto_group, AutoGrouper};
+use crate::claude::haiku::Haiku;
 use crate::claude::jp_title::{pick_task, JpTitler};
 use crate::claude::launcher::{ResumeExtras, SessionStart};
 use crate::claude::usage::{UsageCell, UsageLabel, UsageSnapshot};
@@ -470,6 +472,8 @@ pub struct App {
     pub usage: Option<UsageSnapshot>,
     /// 英語の ai-title を日本語の短いタブ名にする係 (`claude::jp_title`)。
     pub jp_titler: JpTitler,
+    /// 左の一覧のグループを AI で付ける係 (`claude::group`)。タブ名と同じ列で頼む。
+    pub auto_grouper: AutoGrouper,
     /// `--resume` で渡され、まだタブを開いていないセッション。
     pub pending_resumes: VecDeque<ResumeSpec>,
     /// 閉じたタブ (新しいものが末尾)。Ctrl+Shift+T で末尾から開き直す。
@@ -600,13 +604,20 @@ pub enum MenuAction {
     NewGroup,
     /// グループから外す (未分類へ)。
     Ungroup,
+    /// 記録を消して AI にグループを付け直させる (`CCNEST_AUTO_GROUP=off` では出さない)。
+    Regroup,
 }
 
 /// 純粋関数: 左の一覧のタブの行を右クリックしたときのメニュー。`groups` = 今ある
 /// グループの名前 (一覧の順・未分類と保留は含めない)、`current` = そのタブの
 /// グループ。今いるグループへの「移す」は出さない。「グループから外す」は
-/// グループに入っているときだけ押せる。
-pub fn tab_menu_items(groups: &[String], current: Option<&str>) -> Vec<MenuItem> {
+/// グループに入っているときだけ押せる。`regroup` = 「グループを付け直す」
+/// (None = 自動のグループが無効なので出さない／Some(押せるか))。
+pub fn tab_menu_items(
+    groups: &[String],
+    current: Option<&str>,
+    regroup: Option<bool>,
+) -> Vec<MenuItem> {
     let mut items: Vec<MenuItem> = groups
         .iter()
         .filter(|g| Some(g.as_str()) != current)
@@ -626,6 +637,13 @@ pub fn tab_menu_items(groups: &[String], current: Option<&str>) -> Vec<MenuItem>
         action: MenuAction::Ungroup,
         enabled: current.is_some(),
     });
+    if let Some(enabled) = regroup {
+        items.push(MenuItem {
+            label: "グループを付け直す".into(),
+            action: MenuAction::Regroup,
+            enabled,
+        });
+    }
     items
 }
 
@@ -712,6 +730,8 @@ impl App {
             slide: None,
         };
 
+        // タブ名とグループの頼みは同じ 1 本の列 (claude を同時に 2 つ起こさない)。
+        let haiku = Haiku::from_env();
         Ok(Self {
             cwd: cwd.clone(),
             tabs: vec![tab],
@@ -746,7 +766,8 @@ impl App {
             last_forwarded_move: None,
             usage_cell: UsageCell::default(),
             usage: None,
-            jp_titler: JpTitler::from_env(),
+            jp_titler: JpTitler::from_env(&haiku),
+            auto_grouper: AutoGrouper::from_env(&haiku),
             pending_resumes,
             closed_tabs: Vec::new(),
             inbox: Inbox::open_own(),
@@ -1432,6 +1453,203 @@ impl App {
                 crate::tab_groups::By::User,
                 chrono::Utc::now().timestamp(),
             );
+        }
+    }
+
+    /// タブ `idx` のグループを決めるペイン: フォーカス中のペインが Claude ならそれ、
+    /// でなければ最初の Claude のペイン、どちらも無ければフォーカス中のペイン。
+    fn group_pane(&self, idx: usize) -> Option<&Pane> {
+        let tab = self.tabs.get(idx)?;
+        let focused = self.panes.get(&tab.focused);
+        if focused.is_some_and(|p| p.claude_running) {
+            return focused;
+        }
+        tab.layout
+            .leaves()
+            .into_iter()
+            .filter_map(|pid| self.panes.get(&pid))
+            .find(|p| p.claude_running)
+            .or(focused)
+    }
+
+    /// 右クリックの「グループを付け直す」が押せるか (Claude のタブで保留でない)。
+    pub fn can_regroup(&self, idx: usize) -> bool {
+        self.tabs.get(idx).is_some_and(|t| !t.held)
+            && self.group_pane(idx).is_some_and(|p| p.claude_running)
+    }
+
+    /// 右クリックの「グループを付け直す」: タブ `idx` の記録 (手で付けた／外した
+    /// ものも) を消し、未分類にして、次の 2 秒 tick で AI に頼み直す
+    /// ([`App::refresh_auto_groups`])。返ってきたら `by: "ai"`。頼めないときは false。
+    pub fn regroup_tab(&mut self, idx: usize) -> bool {
+        if !self.auto_grouper.enabled() || !self.can_regroup(idx) {
+            return false;
+        }
+        let ids = self.tab_session_ids(idx);
+        if let Some(path) = crate::tab_groups::store_path() {
+            crate::tab_groups::remove(&path, &ids);
+        }
+        for id in &ids {
+            self.auto_grouper.forget(id);
+        }
+        self.tabs[idx].topic = None;
+        self.tabs[idx].slide = None;
+        self.tab_drag = None;
+        self.last_tab_click = None;
+        let bucket = crate::sidebar::sessions::bucket_of(None, self.tabs[idx].held);
+        self.sidebar.unfold(bucket.name());
+        self.set_notice("グループを付け直しています (決まるまで未分類)".to_string());
+        true
+    }
+
+    /// AI のグループ (`claude::group`)。2 秒 tick から [`App::refresh_tab_parking`]
+    /// の後で呼ぶ: 届いた返事をタブに当て (行が動くのはこの tick だけ)、記録の無い
+    /// タブのグループを頼む。タブを引いている最中・名前の入力中・タブをクリック
+    /// した直後は返事を当てずに次の tick へ回す (並びを変えない)。
+    pub fn refresh_auto_groups(&mut self, now: Instant) {
+        if !self.auto_grouper.enabled() {
+            return;
+        }
+        let replies = self.auto_grouper.take_replies();
+        let just_clicked = self
+            .last_tab_click
+            .is_some_and(|(t, _)| now.saturating_duration_since(t) <= PARK_FREEZE_AFTER_CLICK);
+        if self.tab_drag.is_some() || self.renaming_tab.is_some() || just_clicked {
+            self.auto_grouper.put_back(replies);
+        } else {
+            for reply in replies {
+                self.apply_group_reply(reply, now);
+            }
+        }
+        // 失敗した頼みは、待ちのあとでもう一度頼む (回数の上限まで)。
+        self.auto_grouper.release_retries(now);
+        self.request_auto_groups();
+    }
+
+    /// 返事 1 件をタブに当てる。名前にならない返事 (空・失敗・長文・未分類) は
+    /// 未分類のまま、あとで頼み直す ([`auto_group::RETRY_AFTER`]・回数の上限まで)。待っているあいだに手で移した／外した (記録ができた) タブは
+    /// そのまま。当てたら `by: "ai"` で保存する。
+    fn apply_group_reply(&mut self, reply: auto_group::Reply, now: Instant) {
+        if crate::event::input_trace_enabled() {
+            let raw: String = reply
+                .raw
+                .as_deref()
+                .unwrap_or("<failed>")
+                .chars()
+                .take(60)
+                .collect();
+            crate::event::trace_append_line(&format!(
+                "group_reply sid={} raw={raw:?}",
+                reply.session_id
+            ));
+        }
+        let Some(idx) = self.tabs.iter().position(|t| {
+            t.layout.leaves().into_iter().any(|pid| {
+                self.panes
+                    .get(&pid)
+                    .is_some_and(|p| p.session_id.to_string() == reply.session_id)
+            })
+        }) else {
+            return;
+        };
+        let Some(group) = reply
+            .raw
+            .as_deref()
+            .and_then(|raw| auto_group::settle(raw, &self.group_names()))
+        else {
+            crate::event::trace_append_line(&format!(
+                "group_retry_later sid={} (no usable name)",
+                reply.session_id
+            ));
+            self.auto_grouper.note_failure(&reply.session_id, now);
+            return;
+        };
+        let Some(path) = crate::tab_groups::store_path() else {
+            return;
+        };
+        let ids = self.tab_session_ids(idx);
+        if crate::tab_groups::has_any(&path, &ids) {
+            crate::event::trace_append_line(&format!(
+                "group_reply_dropped sid={} (an entry appeared meanwhile)",
+                reply.session_id
+            ));
+            return;
+        }
+        crate::event::trace_append_line(&format!(
+            "group_set sid={} group={group}",
+            reply.session_id
+        ));
+        crate::tab_groups::set(
+            &path,
+            &ids,
+            &group,
+            crate::tab_groups::By::Ai,
+            chrono::Utc::now().timestamp(),
+        );
+        let tab = &mut self.tabs[idx];
+        tab.topic = Some(group);
+        tab.slide = None;
+        self.last_tab_click = None;
+    }
+
+    /// 記録の無いタブのグループを頼む ([`auto_group::wants_group`] の候補だけ、
+    /// `tab-groups.json` を 1 回読んで記録の有無を見る)。
+    fn request_auto_groups(&mut self) {
+        let resumes_done = self.pending_resumes.is_empty();
+        let mut wanted = Vec::new();
+        for idx in 0..self.tabs.len() {
+            let Some(pane) = self.group_pane(idx) else {
+                continue;
+            };
+            let tab = &self.tabs[idx];
+            let sid = pane.session_id.to_string();
+            let info = pane.session.info();
+            let custom = info
+                .custom_title
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty());
+            let jp_ready = info
+                .ai_title
+                .as_deref()
+                .is_some_and(|ai| self.jp_titler.settled(&sid, ai));
+            let c = auto_group::Candidate {
+                enabled: true,
+                claude: pane.claude_running,
+                held: tab.held,
+                asleep: pane.asleep(),
+                name_settled: tab.user_title.is_some() || custom || jp_ready,
+                handled: self.auto_grouper.is_handled(&sid),
+                allow: resumes_done && pane.created_at.elapsed() >= JP_TITLE_REQUEST_AFTER,
+            };
+            if auto_group::wants_group(&c) {
+                wanted.push((idx, sid, info.ai_title.clone(), info.task.clone()));
+            }
+        }
+        if wanted.is_empty() {
+            return;
+        }
+        let Some(path) = crate::tab_groups::store_path() else {
+            return;
+        };
+        let store = crate::tab_groups::load(&path);
+        for (idx, sid, ai_title, last_user) in wanted {
+            let ids = self.tab_session_ids(idx);
+            if ids.iter().any(|id| store.contains_key(id)) {
+                crate::event::trace_append_line(&format!("group_has_entry sid={sid}"));
+                self.auto_grouper.mark_handled(&sid);
+                continue;
+            }
+            let input = auto_group::build_input(
+                &self.group_names(),
+                &self.tab_display_name(idx),
+                ai_title.as_deref(),
+                last_user.as_deref(),
+            );
+            crate::event::trace_append_line(&format!(
+                "group_ask sid={sid} input={:?}",
+                input.chars().take(120).collect::<String>()
+            ));
+            self.auto_grouper.request(&sid, input);
         }
     }
 
@@ -2173,7 +2391,7 @@ mod tests {
             "ダンス".to_string(),
             "雑務".to_string(),
         ];
-        let items = tab_menu_items(&groups, Some("ダンス"));
+        let items = tab_menu_items(&groups, Some("ダンス"), None);
         assert_eq!(
             menu_labels(&items),
             vec![
@@ -2193,7 +2411,7 @@ mod tests {
 
     #[test]
     fn tab_menu_without_groups_offers_new_and_a_disabled_ungroup() {
-        let items = tab_menu_items(&[], None);
+        let items = tab_menu_items(&[], None, None);
         assert_eq!(
             menu_labels(&items),
             vec![
@@ -2201,6 +2419,26 @@ mod tests {
                 ("グループから外す".to_string(), false),
             ]
         );
+    }
+
+    /// 自動のグループが有効なら、いちばん下に「グループを付け直す」(Claude のタブで
+    /// 保留でないときだけ押せる)。無効 (None) なら出さない (上のテスト)。
+    #[test]
+    fn tab_menu_offers_regroup_when_auto_grouping_is_on() {
+        let groups = vec!["Spike".to_string()];
+        let items = tab_menu_items(&groups, Some("Spike"), Some(true));
+        assert_eq!(
+            menu_labels(&items),
+            vec![
+                ("新しいグループ…".to_string(), true),
+                ("グループから外す".to_string(), true),
+                ("グループを付け直す".to_string(), true),
+            ]
+        );
+        assert_eq!(items[2].action, MenuAction::Regroup);
+        let items = tab_menu_items(&[], None, Some(false));
+        assert_eq!(items.last().unwrap().action, MenuAction::Regroup);
+        assert!(!items.last().unwrap().enabled);
     }
 
     fn closed(title: &str) -> ClosedTab {
@@ -2832,3 +3070,17 @@ mod tests {
 //                        begin_new_group + naming_group; ContextMenu.target (MenuTarget::Pane /
 //                        Tab), MenuItem.label Cow, MenuAction MoveToGroup / NewGroup / Ungroup
 //                        and tab_menu_items().
+// ver0.30 - 2026-12-12 - Automatic groups (v0.1.65 P3): App.auto_grouper (claude::group) shares
+//                        one Haiku queue with jp_titler (Haiku::from_env in with_resumes).
+//                        refresh_auto_groups (2 s tick, after refresh_tab_parking): applies
+//                        the answers (settle onto existing spellings, saved by "ai", skipped
+//                        when an entry appeared meanwhile; deferred while dragging, renaming or
+//                        right after a tab click) and asks for Claude tabs whose name is
+//                        settled and whose session has no entry (wants_group, one load of
+//                        tab-groups.json). regroup_tab / can_regroup; group_pane;
+//                        tab_menu_items gets the 「グループを付け直す」 item (MenuAction::Regroup).
+//                        CCNEST_INPUT_TRACE logs group_ask / group_reply / group_set /
+//                        group_reply_dropped / group_has_entry.
+//                        A reply that gives no name (failed / empty / prose) is noted
+//                        (group_retry_later) and asked again after the wait, up to 3
+//                        times (AutoGrouper::note_failure / release_retries).

@@ -35,6 +35,7 @@ New-Item -ItemType Directory -Force $work | Out-Null
 $traceFile = Join-Path $work 'status-trace.txt'
 $typeOut = Join-Path $work 'type-out.txt'
 $env:CCNEST_JP_TITLE = 'off'
+$env:CCNEST_AUTO_GROUP = 'off'
 # v0.1.59: the throw-away window must not leave a "closed window" in the real %APPDATA%\ccnest\windows.
 $env:CCNEST_WINDOW_STATE = 'off'
 $env:CCNEST_SIDEBAR = 'off'

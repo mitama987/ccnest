@@ -287,6 +287,9 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
             // 緑が続いているタブを右へ小さく寄せ、🟨 に変わったタブを左へ戻す
             // (タブの位置が動くのはこの tick だけ)。
             app.refresh_tab_parking(Instant::now());
+            // AI のグループ: 届いた返事を当て (行が動くのはこの tick だけ)、記録の無い
+            // タブのグループを Haiku に頼む (claude::group)。
+            app.refresh_auto_groups(Instant::now());
             // `ccnest --add` で外から届いた依頼を開き待ちに積む (下で 1 つ開く)。
             app.accept_remote_requests();
             // `ccnest --close` で予約されたタブのうち、期限が来たものを閉じる。
@@ -560,7 +563,7 @@ fn format_trace_line(events: &[Event], pending_arrow: bool) -> String {
 }
 
 /// `CCNEST_INPUT_TRACE` 環境変数を初回だけ評価。未設定なら以降ゼロコスト。
-fn input_trace_enabled() -> bool {
+pub(crate) fn input_trace_enabled() -> bool {
     use std::sync::OnceLock;
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("CCNEST_INPUT_TRACE").is_ok())
@@ -570,7 +573,7 @@ fn input_trace_enabled() -> bool {
 /// `%APPDATA%\ccnest\input-trace.log` (OS データディレクトリ配下) に追記する。
 /// 既定では即 return し挙動・性能に一切影響しない。全 IO は best-effort で
 /// エラー無視 (診断が本体を壊さない)。
-fn trace_append_line(line: &str) {
+pub(crate) fn trace_append_line(line: &str) {
     if !input_trace_enabled() {
         return;
     }
@@ -2288,11 +2291,13 @@ fn open_context_menu(app: &mut App, pid: PaneId, mx: i32, my: i32) {
 }
 
 /// 左の一覧のタブ `idx` の行を右クリックしたときのメニュー
-/// (「<グループ名> へ移す」・「新しいグループ…」・「グループから外す」)。
+/// (「<グループ名> へ移す」・「新しいグループ…」・「グループから外す」・
+/// 自動のグループが有効なら「グループを付け直す」)。
 fn open_tab_context_menu(app: &mut App, idx: usize, mx: i32, my: i32) {
     use crate::app::{tab_menu_items, ContextMenu, MenuTarget};
     let current = app.tabs[idx].topic.clone();
-    let items = tab_menu_items(&app.group_names(), current.as_deref());
+    let regroup = app.auto_grouper.enabled().then(|| app.can_regroup(idx));
+    let items = tab_menu_items(&app.group_names(), current.as_deref(), regroup);
     let highlighted = first_enabled(&items).unwrap_or(0);
     if input_trace_enabled() {
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_ref()).collect();
@@ -2338,13 +2343,22 @@ fn execute_menu_action(
                     app.selection = None;
                     app.begin_new_group(idx);
                 }
+                MenuAction::Regroup => {
+                    let asked = app.regroup_tab(idx);
+                    if input_trace_enabled() {
+                        trace_append_line(&format!("regroup_tab idx={idx} asked={asked}"));
+                    }
+                }
                 MenuAction::Copy | MenuAction::Paste => {}
             }
             return;
         }
     };
     match action {
-        MenuAction::MoveToGroup(_) | MenuAction::NewGroup | MenuAction::Ungroup => {}
+        MenuAction::MoveToGroup(_)
+        | MenuAction::NewGroup
+        | MenuAction::Ungroup
+        | MenuAction::Regroup => {}
         crate::app::MenuAction::Copy => {
             // Ctrl+C コピーと同一フロー。グリッド識別ガードは extract 側。
             if let Some(sel) = app.selection.filter(|s| s.pane_id == pid) {
@@ -6352,3 +6366,10 @@ mod tests {
 //                        Enter walk session_entries (headers included). Ctrl+1 / FocusSidebar
 //                        no longer focus a sessions list hidden in a window < 90 cells
 //                        (sidebar_focus_allowed).
+// ver0.33 - 2026-12-12 - Automatic groups (v0.1.65 P3): the 2 s tick calls
+//                        app.refresh_auto_groups() after refresh_tab_parking(); the row menu
+//                        offers 「グループを付け直す」 while auto grouping is on (enabled for a
+//                        Claude tab that is not held) and MenuAction::Regroup calls
+//                        app.regroup_tab() (traced as regroup_tab with CCNEST_INPUT_TRACE).
+//                        input_trace_enabled / trace_append_line are pub(crate) (app.rs
+//                        traces group_ask / group_reply / group_has_entry).
