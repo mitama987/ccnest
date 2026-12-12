@@ -937,6 +937,11 @@ fn key_to_paste_char(e: &Event) -> Option<String> {
     }
 }
 
+/// Alt+←→ で、今いるタブ以外に 🟨 が無いときのお知らせ (v0.1.67)。
+const NO_OTHER_ATTENTION_NOTICE: &str = "ほかに対応が必要なタブはありません";
+/// そのお知らせを出しておく時間。
+const NO_OTHER_ATTENTION_FOR: Duration = Duration::from_secs(2);
+
 fn handle_key(app: &mut App, key: KeyEvent, pane_rects: &HashMap<PaneId, Rect>) -> Result<()> {
     // コンテキストメニューモーダル: rename より先・選択クリア (下の Ctrl+C 分岐)
     // より先に全キーを横取りする。メニュー操作で選択が消えないための順序。
@@ -974,7 +979,7 @@ fn handle_key(app: &mut App, key: KeyEvent, pane_rects: &HashMap<PaneId, Rect>) 
     // 眠っているペイン (保留でメモリを空けた / 保留のまま開いた) にフォーカスが
     // あるとき: ペインへ届くはずのキー (文字・Enter・貼り付けなど) で Claude を
     // 起こし直す。そのキーは捨てる (起動に数秒かかり、届けても読まれない)。
-    // タブの移動 (Alt+←→) や分割などの操作キーは起こさずにそのまま働くので、
+    // タブの移動 (Alt+↑↓・Alt+←→) や分割などの操作キーは起こさずにそのまま働くので、
     // 通り過ぎるだけ・最後の画面を見るだけならメモリは使わない。Ctrl+C は
     // 起こさない (中断のキー。2 連打のシェル化もさせない)。
     if !app.sidebar_focused {
@@ -1051,6 +1056,20 @@ fn handle_key(app: &mut App, key: KeyEvent, pane_rects: &HashMap<PaneId, Rect>) 
         Action::FocusDown => app.focus_neighbor(Direction::Down, pane_rects),
         Action::NextTab => app.next_tab(),
         Action::PrevTab => app.prev_tab(),
+        // v0.1.67 Alt+←→: 🟨 のタブだけを回る。ほかに無ければお知らせだけ。
+        Action::NextAttentionTab | Action::PrevAttentionTab => {
+            let dir = if action == Action::NextAttentionTab {
+                1
+            } else {
+                -1
+            };
+            if !app.next_attention_tab(dir) {
+                app.set_notice_until(
+                    NO_OTHER_ATTENTION_NOTICE.into(),
+                    Instant::now() + NO_OTHER_ATTENTION_FOR,
+                );
+            }
+        }
         Action::ToggleSidebar => {
             app.sidebar.visible = !app.sidebar.visible;
             if !app.sidebar.visible {
@@ -5977,6 +5996,40 @@ mod tests {
         assert!(!is_plain_updown_press(&release(KeyCode::Up)));
     }
 
+    /// v0.1.67: Alt+↑↓ (タブの切り替え) はホイールの偽矢印の判定 (保留・破棄) に
+    /// 入らず、そのまま handle_key → タブの移動になる。ホイールの直後・同じバッチで
+    /// ホイールに隣り合っていても同じ。
+    #[test]
+    fn alt_updown_skips_the_wheel_phantom_check_and_switches_tabs() {
+        use crossterm::event::{MouseEvent, MouseEventKind};
+        let alt = |code| {
+            Event::Key(KeyEvent::new_with_kind(
+                code,
+                KeyModifiers::ALT,
+                KeyEventKind::Press,
+            ))
+        };
+        let wheel = Event::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 1,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        });
+        for (code, action) in [
+            (KeyCode::Up, Action::PrevTab),
+            (KeyCode::Down, Action::NextTab),
+        ] {
+            let ev = alt(code);
+            assert!(!is_plain_updown_press(&ev), "{code:?}");
+            let batch = [wheel.clone(), ev.clone(), wheel.clone()];
+            assert!(!is_plain_updown_press(&batch[1]));
+            let Event::Key(k) = ev else { unreachable!() };
+            for focused in [false, true] {
+                assert_eq!(resolve(&k, focused), action, "{code:?} focused={focused}");
+            }
+        }
+    }
+
     #[test]
     fn vertical_wheel_is_reserved_for_local_scrollback() {
         use crossterm::event::{MouseEvent, MouseEventKind};
@@ -6373,3 +6426,8 @@ mod tests {
 //                        app.regroup_tab() (traced as regroup_tab with CCNEST_INPUT_TRACE).
 //                        input_trace_enabled / trace_append_line are pub(crate) (app.rs
 //                        traces group_ask / group_reply / group_has_entry).
+// ver0.34 - 2026-12-13 - v0.1.67: Action::NextAttentionTab / PrevAttentionTab (Alt+Right /
+//                        Alt+Left) call app.next_attention_tab(); when no other tab needs you
+//                        the status bar says 「ほかに対応が必要なタブはありません」 for 2 s.
+//                        Alt+Up/Down (tab switching) never enter the wheel phantom check
+//                        (is_plain_updown_press needs no modifiers) — test added.

@@ -807,9 +807,12 @@ fn tab_label_marked(
     }
 }
 
+/// ステータスバーの下段のキー案内。幅が足りなければ右端で切れる (Paragraph のまま)。
+/// v0.1.67: `Alt+↑↓:tab  Alt+←→:🟨` を `Alt+F:rename` の前に足した。
+const STATUS_HINT: &str = "Ctrl+D:┃  Ctrl+E:━  Ctrl+T:tab  Ctrl+W:close  Ctrl+F:files  Alt+↑↓:tab  Alt+←→:🟨  Alt+F:rename  Alt+C:hold  Ctrl+C×2:shell  Ctrl+Q:quit";
+
 fn draw_statusbar(app: &App, frame: &mut Frame<'_>, area: Rect, theme: &theme::Theme) {
-    let hint_text =
-        "Ctrl+D:┃  Ctrl+E:━  Ctrl+T:tab  Ctrl+W:close  Ctrl+F:files  Alt+F:rename  Alt+C:hold  Ctrl+C×2:shell  Ctrl+Q:quit";
+    let hint_text = STATUS_HINT;
     let cwd = app
         .status
         .clone()
@@ -1433,6 +1436,16 @@ fn color_from(c: vt100::Color) -> Color {
 mod tests {
     use super::*;
     use ratatui::layout::Rect;
+
+    /// v0.1.67: キー案内に Alt+↑↓ (全部のタブ) と Alt+←→ (🟨 のタブ) を、
+    /// Alt+F:rename の前に出す。
+    #[test]
+    fn status_hint_shows_alt_arrows_before_rename() {
+        assert!(
+            STATUS_HINT.contains("Ctrl+F:files  Alt+↑↓:tab  Alt+←→:🟨  Alt+F:rename"),
+            "{STATUS_HINT}"
+        );
+    }
 
     fn inner() -> Rect {
         Rect {
@@ -2739,3 +2752,5 @@ mod tests {
 // ver0.28 - 2026-12-12 - v0.1.66: draw_sessions leaves one blank line above each group
 //                        header (sessions::visual_lines); the scroll offset counts drawn
 //                        lines, the keyboard cursor still counts rows.
+// ver0.29 - 2026-12-13 - v0.1.67: the status bar hint (STATUS_HINT) shows
+//                        `Alt+↑↓:tab  Alt+←→:🟨` before `Alt+F:rename`.

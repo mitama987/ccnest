@@ -349,6 +349,22 @@ pub fn neighbor_in_order(order: &[usize], active: usize, dir: i32) -> usize {
     order[(pos as i32 + dir).rem_euclid(n) as usize]
 }
 
+/// 純粋関数: `order` の上で `active` から `dir` (+1 / -1) の向きに 1 つずつ進み
+/// (端は反対の端へ回る)、`active` 以外で `pred` が真の最初のタブ。無ければ None。
+/// `active` が `order` に無いときも None (v0.1.67 Alt+←→ = 🟨 のタブだけを回る)。
+pub fn neighbor_matching(
+    order: &[usize],
+    active: usize,
+    dir: i32,
+    pred: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let pos = order.iter().position(|i| *i == active)?;
+    let n = order.len() as i32;
+    (1..n)
+        .map(|step| order[(pos as i32 + dir * step).rem_euclid(n) as usize])
+        .find(|i| *i != active && pred(*i))
+}
+
 /// 閉じたタブの控え (Ctrl+Shift+T で開き直す用)。
 pub struct ClosedTab {
     pub title: String,
@@ -1744,6 +1760,22 @@ impl App {
         self.active_tab = neighbor_in_order(&self.tab_order(), self.active_tab, -1);
     }
 
+    /// 一覧の順で `dir` (+1 次 / -1 前) の向きにある、次の 🟨 のタブへ
+    /// ([`App::tab_needs_attention`]・保留と claude なしは飛ばす)。動けたら true。
+    /// 今いるタブ以外に 🟨 が無ければ動かず false (v0.1.67 Alt+←→)。
+    pub fn next_attention_tab(&mut self, dir: i32) -> bool {
+        let target = neighbor_matching(&self.tab_order(), self.active_tab, dir, |i| {
+            self.tab_needs_attention(i)
+        });
+        match target {
+            Some(i) => {
+                self.active_tab = i;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// タブの状態 = (claude ペインがあるか, 配下の全ペインの状態の畳み込み)。
     /// タブバーのマーカーと「右へ寄せるか」で共用。
     pub fn tab_status(&self, tab: &Tab) -> (bool, ClaudeStatus) {
@@ -2743,6 +2775,55 @@ mod tests {
         assert_eq!(neighbor_in_order(&[0], 0, 1), 0);
     }
 
+    /// v0.1.67 Alt+←→: 並びの上で `pred` が真の次のタブ (自分は除く・端は回る)。
+    #[test]
+    fn neighbor_matching_skips_tabs_that_do_not_match_and_wraps() {
+        let order = [1, 4, 0, 2, 3];
+        let yellow = |i: usize| (1..=3).contains(&i);
+        assert_eq!(
+            neighbor_matching(&order, 1, 1, yellow),
+            Some(2),
+            "4, 0 を飛ばす"
+        );
+        assert_eq!(neighbor_matching(&order, 2, 1, yellow), Some(3));
+        assert_eq!(
+            neighbor_matching(&order, 3, 1, yellow),
+            Some(1),
+            "右端から左端へ回る"
+        );
+        assert_eq!(
+            neighbor_matching(&order, 1, -1, yellow),
+            Some(3),
+            "左端から右端へ回る"
+        );
+        assert_eq!(
+            neighbor_matching(&order, 2, -1, yellow),
+            Some(1),
+            "0, 4 を飛ばす"
+        );
+        // 自分が 🟨 でなくても、次の 🟨 へ飛ぶ。
+        assert_eq!(neighbor_matching(&order, 4, 1, yellow), Some(2));
+        assert_eq!(neighbor_matching(&order, 4, -1, yellow), Some(1));
+    }
+
+    #[test]
+    fn neighbor_matching_is_none_without_another_match() {
+        let order = [1, 4, 0, 2, 3];
+        assert_eq!(
+            neighbor_matching(&order, 2, 1, |i| i == 2),
+            None,
+            "自分だけ"
+        );
+        assert_eq!(neighbor_matching(&order, 2, -1, |_| false), None);
+        assert_eq!(
+            neighbor_matching(&order, 9, 1, |_| true),
+            None,
+            "並びに無い"
+        );
+        assert_eq!(neighbor_matching(&[0], 0, 1, |_| true), None);
+        assert_eq!(neighbor_matching(&[], 0, 1, |_| true), None);
+    }
+
     #[test]
     fn active_after_move_table() {
         assert_eq!(active_after_move(0, 0, 2), 2, "動かしたタブについていく");
@@ -3082,3 +3163,8 @@ mod tests {
 //                        A reply that gives no name (failed / empty / prose) is noted
 //                        (group_retry_later) and asked again after the wait, up to 3
 //                        times (AutoGrouper::note_failure / release_retries).
+// ver0.31 - 2026-12-13 - v0.1.67: pure neighbor_matching (next tab in the order, either way,
+//                        wrapping, that passes pred; None when none / active not in order) and
+//                        App::next_attention_tab(dir) for Alt+Left/Right (tab_needs_attention:
+//                        held and claude-less tabs are skipped). session_entries no longer
+//                        counts attention (headers show no 🟨 count).
