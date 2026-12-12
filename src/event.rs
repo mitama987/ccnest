@@ -44,6 +44,8 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
     // 左のセッション一覧の本文の矩形 (出していないときは None)。ホイールで一覧を
     // 動かす判定と、一覧のあいだタブの横の並べ替えを止める判定に使う。
     let mut sessions_rect: Option<Rect> = None;
+    // 左の一覧のグループの見出しの矩形と名前 (押すと開閉)。
+    let mut group_rects: Vec<(Rect, String)> = Vec::new();
     // サイドバー表示遷移の検知用。非表示中 (とセッション一覧の節のあいだ) は
     // 2 秒 tick の git status walk を止めるため、木と git を使う節が出た瞬間に
     // ここで 1 回だけ即時 refresh する。
@@ -96,6 +98,7 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
                     &mut tab_rects,
                     &mut menu_rect,
                     &mut sessions_rect,
+                    &mut group_rects,
                 )
             })?;
             if latency_trace_enabled() {
@@ -206,6 +209,7 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
                 &mut tab_rects,
                 &mut menu_rect,
                 sessions_rect,
+                &group_rects,
             )?;
             // 終了が確定した (Ctrl+Q / 最後のタブを閉じた) 直後はタブが 0 枚に
             // なり得る。以降の保留矢印フラッシュや tick は current_tab() を踏むので
@@ -691,6 +695,7 @@ fn trace_latency_after_draw(app: &mut App) {
     app.last_burst_wait_us = 0;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_batch(
     app: &mut App,
     events: Vec<Event>,
@@ -699,6 +704,7 @@ fn process_batch(
     tab_rects: &mut Vec<(Rect, usize)>,
     menu_rect: &mut Option<Rect>,
     sessions_rect: Option<Rect>,
+    group_rects: &[(Rect, String)],
 ) -> Result<()> {
     use crossterm::event::MouseEventKind;
     trace_input_batch(&events, app.pending_arrow.is_some());
@@ -808,6 +814,7 @@ fn process_batch(
                     tab_rects,
                     menu_rect,
                     sessions_rect,
+                    group_rects,
                 );
             }
             Event::Resize(..) => {
@@ -1079,12 +1086,20 @@ fn handle_key(app: &mut App, key: KeyEvent, pane_rects: &HashMap<PaneId, Rect>) 
         }
         Action::SidebarSection(idx) => {
             app.sidebar.visible = true;
-            app.sidebar_focused = true;
             app.sidebar.jump_section(idx);
             app.sidebar.files_from_sessions = false;
+            // 一覧が出ていない (窓が 90 桁未満) ときはフォーカスを移さない
+            // (見えない一覧にキー入力を取られないように)。
+            app.sidebar_focused =
+                sidebar_focus_allowed(app.sidebar.active, app.sidebar.term_w.get());
             // セッション一覧はカーソルを前面のタブの行から始める。
             if app.sidebar.active == Section::Sessions {
-                if let Some(row) = app.tab_order().iter().position(|&i| i == app.active_tab) {
+                let active = app.active_tab;
+                if let Some(row) = app
+                    .session_entries()
+                    .iter()
+                    .position(|e| *e == crate::sidebar::sessions::Entry::Tab(active))
+                {
                     app.sidebar.set_cursor(row);
                 }
             }
@@ -1103,7 +1118,8 @@ fn handle_key(app: &mut App, key: KeyEvent, pane_rects: &HashMap<PaneId, Rect>) 
         }
         Action::FocusSidebar => {
             app.sidebar.visible = true;
-            app.sidebar_focused = true;
+            app.sidebar_focused =
+                sidebar_focus_allowed(app.sidebar.active, app.sidebar.term_w.get());
         }
         Action::FocusContent => {
             app.sidebar_focused = false;
@@ -1165,9 +1181,17 @@ fn handle_key(app: &mut App, key: KeyEvent, pane_rects: &HashMap<PaneId, Rect>) 
     Ok(())
 }
 
+/// 純粋関数: キー操作でサイドバーへフォーカスを移してよいか。セッション一覧は
+/// 窓の幅が足りずに出ていない (`term_w` < 90) ときは移さない (見えない一覧に
+/// キー入力が取られる)。ほかの節は幅を問わず出るので移す。`term_w` = 最後に
+/// 描いた窓の幅 (描く前の 0 は「出ていない」)。
+fn sidebar_focus_allowed(active: Section, term_w: u16) -> bool {
+    crate::sidebar::sidebar_shown(true, active, term_w)
+}
+
 fn current_section_len(app: &App) -> usize {
     match app.sidebar.active {
-        crate::sidebar::Section::Sessions => app.tabs.len(),
+        crate::sidebar::Section::Sessions => app.session_entries().len(),
         crate::sidebar::Section::FileTree => app.sidebar.file_tree.visible_len(),
         crate::sidebar::Section::Claude => app.current_tab().layout.leaves().len(),
         crate::sidebar::Section::Git => {
@@ -1183,11 +1207,20 @@ fn current_section_len(app: &App) -> usize {
 
 fn open_selected_entry(app: &mut App) {
     // セッション一覧: カーソルの行のタブを前面にして、キー入力をペインへ戻す。
+    // 見出しの行ならそのグループを開閉する (フォーカスは一覧のまま)。
     if let Section::Sessions = app.sidebar.active {
-        if let Some(&idx) = app.tab_order().get(app.sidebar.cursor()) {
-            app.active_tab = idx;
-            app.selection = None;
-            app.sidebar_focused = false;
+        use crate::sidebar::sessions::Entry;
+        match app.session_entries().get(app.sidebar.cursor()) {
+            Some(Entry::Tab(idx)) => {
+                app.active_tab = *idx;
+                app.selection = None;
+                app.sidebar_focused = false;
+            }
+            Some(Entry::Header { bucket, .. }) => {
+                app.sidebar.toggle_fold(bucket.name());
+                app.sidebar.fold_seen_active.set(Some(app.active_tab));
+            }
+            None => {}
         }
         return;
     }
@@ -1272,7 +1305,11 @@ fn handle_context_menu_key(app: &mut App, key: KeyEvent) {
         KeyCode::Enter => {
             // 無効項目上の Enter は no-op (メニューは開いたまま)。
             if menu.items.get(menu.highlighted).is_some_and(|i| i.enabled) {
-                execute_menu_action(app, menu.items[menu.highlighted].action, menu.pane_id);
+                execute_menu_action(
+                    app,
+                    menu.items[menu.highlighted].action.clone(),
+                    menu.target,
+                );
             }
         }
         _ => app.context_menu = None,
@@ -1402,6 +1439,7 @@ fn validate_selection(app: &mut App) -> bool {
     !ok
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_mouse(
     app: &mut App,
     me: MouseEvent,
@@ -1410,6 +1448,7 @@ fn handle_mouse(
     tab_rects: &mut Vec<(Rect, usize)>,
     menu_rect: &mut Option<Rect>,
     sessions_rect: Option<Rect>,
+    group_rects: &[(Rect, String)],
 ) {
     use crossterm::event::{MouseButton, MouseEventKind::*};
     let mx = me.column as i32;
@@ -1429,7 +1468,7 @@ fn handle_mouse(
                 return;
             }
             MenuMouseAction::Execute(i) => {
-                execute_menu_action(app, menu.items[i].action, menu.pane_id);
+                execute_menu_action(app, menu.items[i].action.clone(), menu.target);
                 // 対の Up(Left) が press なしの release として子へ転送されない
                 // よう立てる (mouse_local_drag の第 2 用途。Up はローカルで消化)。
                 app.mouse_local_drag = true;
@@ -1522,6 +1561,17 @@ fn handle_mouse(
     if matches!(me.kind, Down(MouseButton::Right)) {
         // 保留中の左クリックが残っていたら先にクリックとして確定させる。
         flush_pending_click(app);
+        // 左のセッション一覧のタブの行: グループへ移すメニュー (名前の入力中は開かない)。
+        if sessions_list {
+            if let Some(idx) = tab_at(tab_rects, mx, my) {
+                if app.renaming_tab.is_none() && idx < app.tabs.len() {
+                    app.tab_drag = None;
+                    open_tab_context_menu(app, idx, mx, my);
+                    *menu_rect = None;
+                }
+                return;
+            }
+        }
         if let Some((pid, _)) = find_pane_at(pane_rects, mx, my) {
             if right_click_is_local(app, pid) {
                 // 進行中の左ドラッグはここで確定させる。メニューが対の Up(Left) を
@@ -1562,6 +1612,20 @@ fn handle_mouse(
         }
         app.mouse_local_drag = true;
         return;
+    }
+
+    // (0.8) 左の一覧のグループの見出しを左クリック → そのグループを開閉する。
+    if matches!(me.kind, Down(MouseButton::Left)) {
+        if let Some(name) = group_at(group_rects, mx, my) {
+            flush_pending_click(app);
+            let folded = app.sidebar.toggle_fold(name);
+            // 前面のタブのグループを手でたたんだら、前面が替わるまでたたんだまま。
+            app.sidebar.fold_seen_active.set(Some(app.active_tab));
+            if input_trace_enabled() {
+                trace_append_line(&format!("fold_group name={name} folded={folded}"));
+            }
+            return;
+        }
     }
 
     // フォーカス先ペインの内側アプリがマウス報告を要求しているなら、
@@ -2128,6 +2192,14 @@ fn tab_at(tab_rects: &[(Rect, usize)], mx: i32, my: i32) -> Option<usize> {
         .map(|(_, idx)| *idx)
 }
 
+/// 純粋関数: (mx, my) にあるグループの見出しの名前。
+fn group_at(group_rects: &[(Rect, String)], mx: i32, my: i32) -> Option<&str> {
+    group_rects
+        .iter()
+        .find(|(r, _)| rect_contains(*r, mx, my))
+        .map(|(_, name)| name.as_str())
+}
+
 /// 純粋関数: 眠っているペインを起こすキーか。ペインへ届くはずの入力
 /// (文字・Enter・矢印などの素通し、貼り付け) だけ。タブの移動・分割・保留・
 /// スクロールなど ccnest 自身の操作は起こさない。
@@ -2192,33 +2264,87 @@ fn right_click_is_local(_app: &App, _pid: PaneId) -> bool {
 /// コピーは「右クリックしたペインに選択があるとき」だけ有効。選択そのものには
 /// 触れない (メニューを開いても反転は残る)。
 fn open_context_menu(app: &mut App, pid: PaneId, mx: i32, my: i32) {
-    use crate::app::{ContextMenu, MenuAction, MenuItem};
+    use crate::app::{ContextMenu, MenuAction, MenuItem, MenuTarget};
     let has_sel = app.selection.is_some_and(|s| s.pane_id == pid);
     let items = vec![
         MenuItem {
-            label: "コピー",
+            label: "コピー".into(),
             action: MenuAction::Copy,
             enabled: has_sel,
         },
         MenuItem {
-            label: "貼り付け",
+            label: "貼り付け".into(),
             action: MenuAction::Paste,
             enabled: true,
         },
     ];
     let highlighted = first_enabled(&items).unwrap_or(0);
     app.context_menu = Some(ContextMenu {
-        pane_id: pid,
+        target: MenuTarget::Pane(pid),
         anchor: (mx.max(0) as u16, my.max(0) as u16),
         items,
         highlighted,
     });
 }
 
-/// メニュー項目を実行して閉じる。対象は「右クリックされたペイン」であって
-/// フォーカス中ペインではない点に注意。
-fn execute_menu_action(app: &mut App, action: crate::app::MenuAction, pid: PaneId) {
+/// 左の一覧のタブ `idx` の行を右クリックしたときのメニュー
+/// (「<グループ名> へ移す」・「新しいグループ…」・「グループから外す」)。
+fn open_tab_context_menu(app: &mut App, idx: usize, mx: i32, my: i32) {
+    use crate::app::{tab_menu_items, ContextMenu, MenuTarget};
+    let current = app.tabs[idx].topic.clone();
+    let items = tab_menu_items(&app.group_names(), current.as_deref());
+    let highlighted = first_enabled(&items).unwrap_or(0);
+    if input_trace_enabled() {
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_ref()).collect();
+        trace_append_line(&format!("tab_menu idx={idx} items={labels:?}"));
+    }
+    app.context_menu = Some(ContextMenu {
+        target: MenuTarget::Tab(idx),
+        anchor: (mx.max(0) as u16, my.max(0) as u16),
+        items,
+        highlighted,
+    });
+}
+
+/// メニュー項目を実行して閉じる。ペインのメニューの対象は「右クリックされた
+/// ペイン」であってフォーカス中ペインではない点に注意。
+fn execute_menu_action(
+    app: &mut App,
+    action: crate::app::MenuAction,
+    target: crate::app::MenuTarget,
+) {
+    use crate::app::{MenuAction, MenuTarget};
+    let pid = match target {
+        MenuTarget::Pane(pid) => pid,
+        MenuTarget::Tab(idx) => {
+            app.context_menu = None;
+            if idx >= app.tabs.len() {
+                return;
+            }
+            match action {
+                MenuAction::MoveToGroup(group) => {
+                    app.set_tab_topic(idx, Some(&group));
+                    if input_trace_enabled() {
+                        trace_append_line(&format!("group_tab idx={idx} group={group}"));
+                    }
+                }
+                MenuAction::Ungroup => {
+                    app.set_tab_topic(idx, None);
+                    if input_trace_enabled() {
+                        trace_append_line(&format!("group_tab idx={idx} group="));
+                    }
+                }
+                MenuAction::NewGroup => {
+                    app.selection = None;
+                    app.begin_new_group(idx);
+                }
+                MenuAction::Copy | MenuAction::Paste => {}
+            }
+            return;
+        }
+    };
     match action {
+        MenuAction::MoveToGroup(_) | MenuAction::NewGroup | MenuAction::Ungroup => {}
         crate::app::MenuAction::Copy => {
             // Ctrl+C コピーと同一フロー。グリッド識別ガードは extract 側。
             if let Some(sel) = app.selection.filter(|s| s.pane_id == pid) {
@@ -2433,6 +2559,16 @@ fn rename_paste(buf: &mut String, fresh: &mut bool, text: &str) {
 fn apply_rename_outcome(app: &mut App, outcome: RenameOutcome) {
     match outcome {
         RenameOutcome::Editing => return,
+        // 新しいグループの名前 (右クリックの「新しいグループ…」): 前面のタブを移す。
+        // 空なら何もしない。タブの名前は変えない。
+        RenameOutcome::Commit(name) if app.naming_group => {
+            if let Some(group) = name {
+                if input_trace_enabled() {
+                    trace_append_line(&format!("group_tab idx={} group={group}", app.active_tab));
+                }
+                app.set_tab_topic(app.active_tab, Some(&group));
+            }
+        }
         RenameOutcome::Commit(name) => {
             if input_trace_enabled() {
                 trace_append_line(&format!("rename_tab idx={} name={name:?}", app.active_tab));
@@ -4914,7 +5050,7 @@ mod tests {
 
     fn mi(enabled: bool) -> crate::app::MenuItem {
         crate::app::MenuItem {
-            label: "テスト",
+            label: "テスト".into(),
             action: crate::app::MenuAction::Paste,
             enabled,
         }
@@ -5038,6 +5174,34 @@ mod tests {
 
     /// 左のセッション一覧の行 (縦に 1 行ずつ・幅いっぱい) も tab_at で引ける:
     /// 並べる順 (タブ 2 → 0 → 1) の行を押すと、その行のタブ番号が返る。
+    #[test]
+    fn group_at_finds_the_header_under_the_pointer() {
+        let r = |y| Rect {
+            x: 1,
+            y,
+            w: 26,
+            h: 1,
+        };
+        let rects = vec![(r(2), "Spike".to_string()), (r(5), "雑務".to_string())];
+        assert_eq!(group_at(&rects, 3, 2), Some("Spike"));
+        assert_eq!(group_at(&rects, 26, 5), Some("雑務"));
+        assert_eq!(group_at(&rects, 3, 3), None, "タブの行");
+        assert_eq!(group_at(&rects, 27, 2), None, "右の外");
+        assert_eq!(group_at(&[], 3, 2), None);
+    }
+
+    /// 90 桁未満の窓 (一覧が出ていない) で Ctrl+1 を押しても、見えない一覧へ
+    /// フォーカスを移さない。ほかの節は幅を問わず移す。
+    #[test]
+    fn sidebar_focus_is_not_moved_to_a_hidden_sessions_list() {
+        assert!(sidebar_focus_allowed(Section::Sessions, 120));
+        assert!(sidebar_focus_allowed(Section::Sessions, 90));
+        assert!(!sidebar_focus_allowed(Section::Sessions, 89));
+        assert!(!sidebar_focus_allowed(Section::Sessions, 0));
+        assert!(sidebar_focus_allowed(Section::FileTree, 60));
+        assert!(sidebar_focus_allowed(Section::Panes, 60));
+    }
+
     #[test]
     fn tab_at_finds_rows_of_the_sessions_list() {
         let row = |y: i32| Rect {
