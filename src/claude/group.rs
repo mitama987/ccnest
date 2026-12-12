@@ -28,28 +28,38 @@ use crate::sidebar::sessions::{HELD_GROUP, UNGROUPED};
 /// 渡せるように)。2026-12-12 に実物のタブで試して決めた
 /// (`scripts/dev/group_prompt_v2.txt` が出発点)。
 ///
+/// - g1: v2 の文面に「会話の話題」「最後の依頼」を足しただけ → 28 本中 16 本が雑務
+///   (ccnest・ココナラの話題まで雑務)・英語の話題に英語の説明文を返した
+/// - g2: 手順を「名前を探す → 今あるグループと照らす → 無ければ雑務」に、
+///   英語の kebab-case の話題からも名前を拾う例、説明文を書かない、を足した
+///   → 雑務 13 本・ccnest とココナラは別のグループに。英語の話題に日本語の説明文
+///   を返したタブが 1 本・Trello の用事がそれだけでグループになった
+/// - g3: 「グループ名だけ」を最初にも書く・道具の使い方や設定・カードの更新は雑務
+///
 /// 文面を変えたら [`PROMPT_VERSION`] も上げる。
 pub const SYSTEM_PROMPT: &str =
     "ターミナルのタブ (1 本が 1 つの会話) を、案件・製品ごとのグループに分けます。\
-入力のタブが入るグループ名を 1 つだけ返してください。\
-入力は「今あるグループ」「タブ」(タブの名前)・「会話の話題」・「最後の依頼」。\
-決め方 (上から順に当てはめる): \
-1. タブの名前・会話の話題・最後の依頼のどれかに製品・案件・サービスの名前 \
-(英字の固有名詞や「〇〇スクール」「〇〇ダッシュボード」のような名前) が入っていれば、その名前がグループ名。\
-「今あるグループ」に同じ名前があればその綴りを一字一句そのまま返し、無ければその名前で新しく作る。\
-知らない固有名詞でも、それを 1 つの製品として扱う。\
-2. 「今あるグループ」に入れてよいのは、入力にそのグループの名前 (または明らかな言い換え・略称) が\
-入っているときだけ。名前が入っていないタブを、似ていそうという理由で今あるグループに入れない。\
-3. 製品・案件の名前が無く、PC の設定・移行・調べもの・買い物・相談・空きセッション・1 回きりの用事なら「雑務」。\
-グループ名の形: 名前そのものだけ。全角 6 文字まで。作業の種類 (修正・確認・記事・設計・E2E・出品案・\
-再出品・配布・残作業) や段階 (段3・P1・G1) は入れない。同じ製品の記事・動画・設計・検査は、どれもその製品のグループ。\
+入力 (今あるグループ・タブの名前・会話の話題・最後の依頼) を読んで、このタブが入るグループ名を 1 つだけ返す。\
+返事はグループ名そのものだけ (1 行・説明や文章を書かない・入力が英語でも同じ)。\
+手順: 1. タブの名前と会話の話題 (英語の kebab-case のこともある) から、製品・案件・サービス・ツール・サイトの名前を探す。\
+英字の固有名詞 (ccnest・Spike・XTP6・Affilia など) やカタカナのサービス名 (ココナラ・ダンススクールなど) は、\
+知らない名前でもそれ 1 つが製品。英語の話題に出てくる名前は日本語の呼び名に直してよい \
+(coconala → ココナラ、dance-school → ダンススクール)。\
+2. 見つけた名前が「今あるグループ」のどれかと同じ (または明らかな言い換え・略称) なら、そのグループ名を一字一句そのまま返す。\
+違えば、見つけた名前を新しいグループ名として返す。名前の入っていないタブを、似ていそうという理由で今あるグループに入れない。\
+3. どこにも製品・案件の名前が無い (PC の設定・調べもの・買い物・相談・空きセッション・1 回きりの用事) ときだけ「雑務」。\
+ブラウザ・OS・Trello のような道具の使い方や設定、カードやメモの更新だけの用事も「雑務」。\
+最後の依頼は、名前が見つからないときの参考。「続き」「進めて」のような中身の無い依頼は無視する。\
+グループ名の形: 名前そのものだけ・全角 6 文字まで。作業の種類 (修正・確認・記事・設計・E2E・出品案・再出品・配布・\
+残作業・移行) や段階 (段3・P1・G1) は入れない。同じ製品の記事・動画・設計・検査は、どれもその製品のグループ。\
 例: 「XTP6 価格改定」→ XTP6、「Affilia残作業」→ Affilia、「ネームギアDNS 段2」→ ネームギア、\
+namegear-dns-change → ネームギア、ccnest-tab-rename → ccnest、coconala-listing-draft → ココナラ、\
 「Windows視覚効果」→ 雑務、「空きセッション 1」→ 雑務。\
-必ず 1 つ返す (決められなければ「雑務」)。説明・引用符・句読点・絵文字は付けない。グループ名だけを 1 行で返す。";
+もう一度: グループ名だけを 1 行で返す (決められなければ「雑務」)。引用符・句読点・絵文字は付けない。";
 
 /// [`SYSTEM_PROMPT`] の版 (試すときの控え・履歴に書く)。保存済みのグループは
 /// 版が変わっても付け直さない (付け直しは右クリックから)。
-pub const PROMPT_VERSION: &str = "g1";
+pub const PROMPT_VERSION: &str = "g3";
 
 /// 入力に入れるタブの名前の長さ (文字)。
 pub const NAME_MAX_CHARS: usize = 60;
@@ -61,6 +71,14 @@ pub fn enabled_by_env(value: Option<&str>) -> bool {
     !value
         .map(str::trim)
         .is_some_and(|v| v.eq_ignore_ascii_case("off") || v == "0")
+}
+
+/// 純粋関数: 最後の発話が「依頼」として読めるか。Claude Code の会話ログの user 行には、
+/// 裏の作業の知らせ (`<task-notification>`)・`!` のコマンドとその出力 (`<bash-stdout>`)・
+/// 貼った画像 (`[Image #1]`) も入る。これらは話の中身を表さないので入力に入れない。
+pub fn is_request(text: &str) -> bool {
+    let t = text.trim_start();
+    !(t.is_empty() || t.starts_with('<') || t.starts_with('!') || t.starts_with('['))
 }
 
 /// Haiku に渡す入力。`existing` = 今あるグループ (この窓のタブに付いている名前。
@@ -82,7 +100,7 @@ pub fn build_input(
     if let Some(ai) = ai_title.map(str::trim).filter(|a| !a.is_empty()) {
         s.push_str(&format!("会話の話題: {ai}\n"));
     }
-    if let Some(u) = last_user.map(str::trim).filter(|u| !u.is_empty()) {
+    if let Some(u) = last_user.map(str::trim).filter(|u| is_request(u)) {
         let u: String = u.chars().take(LAST_REQUEST_MAX_CHARS).collect();
         s.push_str(&format!("最後の依頼: {u}\n"));
     }
@@ -298,6 +316,25 @@ mod tests {
     }
 
     #[test]
+    fn noise_in_the_last_request_is_left_out() {
+        assert!(is_request("続きを書いて"));
+        assert!(is_request("  ccnest を直して"));
+        for noise in [
+            "<task-notification>",
+            "<bash-stdout>WARNING:",
+            "! \"/c/Program Files/x.exe\"",
+            "[Image #1]",
+            "   ",
+        ] {
+            assert!(!is_request(noise), "{noise:?}");
+            assert_eq!(
+                build_input(&[], "alpha", Some("a-b"), Some(noise)),
+                "今あるグループ: (まだ無い)\nタブ: alpha\n会話の話題: a-b\n"
+            );
+        }
+    }
+
+    #[test]
     fn build_input_cuts_the_name_and_the_last_request() {
         let long_name = "名".repeat(NAME_MAX_CHARS + 5);
         let long_req = "依".repeat(LAST_REQUEST_MAX_CHARS + 5);
@@ -465,3 +502,6 @@ mod tests {
 //                       保留, the existing spelling wins), wants_group (pure),
 //                       AutoGrouper (one request per session per run, replies queued
 //                       for the 2 s tick). CCNEST_AUTO_GROUP=off disables it.
+//                       Prompt g3 after measuring on 28 real tabs (g1 sent 16 to 雑務);
+//                       is_request leaves <task-notification> / <bash-stdout> / ! / [Image]
+//                       out of the last request.
