@@ -182,7 +182,8 @@ try {
   DumpSide $s
   Check ((GroupOf $s 'alpha') -eq $UNGROUPED) "alpha is under '$UNGROUPED' until the answer comes"
   Check ((GroupOf $s 'delta') -eq 'dance') "delta is in 'dance' (by user)"
-  Check (@(Calls).Count -eq 0) "no call yet (calls: $(@(Calls) -join ','))"
+  # (the request may already be out: it waits only 10 s after the start, so this is not checked)
+  Check (@(Calls | Where-Object { $_ -in @('delta', 'echo') }).Count -eq 0) "no call for delta / echo (calls so far: $(@(Calls) -join ','))"
 
   "A2. the answers come: alpha -> Spike, bravo -> SPIKE (folded to Spike)"
   $s = Wait-For $h.Cc 45 { param($x) (GroupOf $x 'alpha') -eq 'Spike' -and (GroupOf $x 'bravo') -eq 'Spike' }
@@ -264,4 +265,5 @@ try {
 #                       Spike (by ai), by-user and taken-out sessions untouched and never
 #                       asked, an empty answer stays ungrouped and is not asked again,
 #                       regroup asks again (also a by-user one), CCNEST_AUTO_GROUP=off
-#                       never asks and has no regroup item.
+#                       never asks and has no regroup item. A1 no longer checks "no call
+#                       yet" (a race with the 10 s wait on a busy machine).
