@@ -16,11 +16,14 @@
 #  A3. tab-groups.json: alpha and bravo = Spike by ai; delta still dance by user; echo still
 #      taken out by hand (group '', by user); cc (empty answer) has no entry and stays ungrouped
 #  A4. the fake was called once each for alpha, bravo and cc; never for delta (by user) or echo
-#      (taken out by hand); cc is not asked again. alpha's input lists the groups of this window
+#      (taken out by hand); cc is not asked again within the wait (CCNEST_AUTO_GROUP_RETRY_SEC=600
+#      here). alpha's input lists the groups of this window
 #      (dance), its ai-title and its last request
 #  B.  right-click delta -> "regroup" -> delta goes to the ungrouped header at once, then the
 #      fake answers 'spike' -> delta under 'Spike', json delta = Spike by ai (a by-user entry is
 #      asked again); one more call (delta)
+#  R.  a failed (empty) answer is asked again after the wait (retry 6 s): hotel gets '' first,
+#      then 'Retry' -> under 'Retry', by ai, asked exactly twice
 #  C.  CCNEST_AUTO_GROUP=off: two named sessions -> no call at all, no entry, no "regroup" item
 param(
   [string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\ccnest.exe')
@@ -50,10 +53,11 @@ Set-Content $fakePs @(
   '[Console]::InputEncoding = [Text.Encoding]::UTF8',
   '$in = [Console]::In.ReadToEnd()',
   '$tab = "?"',
-  'foreach ($t in @("alpha", "bravo", "cc", "delta", "echo", "foxtrot", "golf")) { if ($in -match "(?m): $t\r?$") { $tab = $t } }',
+  'foreach ($t in @("alpha", "bravo", "cc", "delta", "echo", "foxtrot", "golf", "hotel")) { if ($in -match "(?m): $t\r?$") { $tab = $t } }',
+  "`$seen = if (Test-Path '$callsFile') { @(Get-Content '$callsFile' -Encoding UTF8 | Where-Object { `$_ -eq `$tab }).Count } else { 0 }",
   "Add-Content -Path '$callsFile' -Value `$tab -Encoding UTF8",
   "Add-Content -Path '$inputsFile' -Value ('=== ' + `$tab + [Environment]::NewLine + `$in) -Encoding UTF8",
-  'switch ($tab) { "alpha" { "Spike" } "bravo" { "SPIKE" } "cc" { "" } "delta" { "spike" } default { "WRONG-$tab" } }'
+  'switch ($tab) { "alpha" { "Spike" } "bravo" { "SPIKE" } "cc" { "" } "delta" { "spike" } "hotel" { if ($seen -eq 0) { "" } else { "Retry" } } default { "WRONG-$tab" } }'
 ) -Encoding ASCII
 Set-Content (Join-Path $binDir 'claude.cmd') @('@echo off', "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$fakePs`"") -Encoding ASCII
 
@@ -79,8 +83,8 @@ foreach ($n in @('alpha', 'bravo', 'cc', 'delta', 'echo')) { $ids[$n] = New-Sess
 $seed = '{"' + $ids.delta + '":{"group":"dance","by":"user","at":1},"' + $ids.echo + '":{"group":"","by":"user","at":1}}'
 [IO.File]::WriteAllText($groupsFile, $seed, $utf8)
 
-function Write-Run($file, $names, $autoOff) {
-  $lines = @('@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_USAGE=off')
+function Write-Run($file, $names, $autoOff, $retrySec = 600) {
+  $lines = @('@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_USAGE=off', "set CCNEST_AUTO_GROUP_RETRY_SEC=$retrySec")
   if ($autoOff) { $lines += 'set CCNEST_AUTO_GROUP=off' }
   $resume = ($names | ForEach-Object { "--resume $($ids[$_])" }) -join ' '
   $lines += @("set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$(Join-Path $work 'tab-holds.json')", "set CCNEST_TAB_GROUPS=$groupsFile", "set CCNEST_CLAUDE_BIN=$shim", "set `"PATH=$binDir;%PATH%`"", "`"$exe`" `"$work`" $resume")
@@ -231,6 +235,21 @@ try {
   }
   Stop-Cc $h; $h = $null
 
+  "R. a failed answer is asked again after the wait (CCNEST_AUTO_GROUP_RETRY_SEC=6)"
+  $ids['hotel'] = New-Session 'hotel'
+  $runRetry = Join-Path $work 'runRetry.cmd'; Write-Run $runRetry @('hotel') $false 6
+  $h = Start-Cc $runRetry
+  $s = Wait-For $h.Cc 60 { param($x) (GroupOf $x 'hotel') -eq 'Retry' }
+  DumpSide $s
+  Check ((GroupOf $s 'hotel') -eq 'Retry') "hotel: the first answer was empty, the second one put it under 'Retry'"
+  Start-Sleep -Seconds 1
+  $eh = Entry $ids.hotel
+  Check ($eh.group -ceq 'Retry' -and $eh.by -eq 'ai') "hotel: Retry by ai ($($eh.group) / $($eh.by))"
+  Start-Sleep -Seconds 10
+  $hc = @(Calls | Where-Object { $_ -eq 'hotel' }).Count
+  Check ($hc -eq 2) "hotel asked exactly twice (calls for hotel: $hc)"
+  Stop-Cc $h; $h = $null
+
   "C. CCNEST_AUTO_GROUP=off -> never asked"
   foreach ($n in @('foxtrot', 'golf')) { $ids[$n] = New-Session $n }
   $before = @(Calls).Count
@@ -267,3 +286,7 @@ try {
 #                       regroup asks again (also a by-user one), CCNEST_AUTO_GROUP=off
 #                       never asks and has no regroup item. A1 no longer checks "no call
 #                       yet" (a race with the 10 s wait on a busy machine).
+# ver0.2 - 2026-12-12 - Scene R: a failed (empty) answer is asked again after the wait
+#                       (CCNEST_AUTO_GROUP_RETRY_SEC=6; hotel gets '' then 'Retry', asked
+#                       exactly twice). The other scenes run with a 600 s wait, so "cc is
+#                       not asked again" still holds there.

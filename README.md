@@ -569,8 +569,8 @@ five sections:
   group apart from case, full/half width and spaces, the existing spelling
   is used. It is saved as `by: "ai"` and the row moves on the next 2 s
   tick (not while you drag, rename or have just clicked a tab). Until then
-  the tab is `未分類`; an empty or failed answer leaves it there for this
-  run. A session that has an entry — moved or taken out by hand
+  the tab is `未分類`; an empty or failed answer is asked again after 60 s
+  (up to 3 times per session per run). A session that has an entry — moved or taken out by hand
   (`by: "user"`) or already grouped by the AI — is never asked again, and
   the group does not change when the topic does. Right-click a row →
   `グループを付け直す` drops its entry and asks again (also for a group set

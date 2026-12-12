@@ -1518,16 +1518,18 @@ impl App {
             self.auto_grouper.put_back(replies);
         } else {
             for reply in replies {
-                self.apply_group_reply(reply);
+                self.apply_group_reply(reply, now);
             }
         }
+        // 失敗した頼みは、待ちのあとでもう一度頼む (回数の上限まで)。
+        self.auto_grouper.release_retries(now);
         self.request_auto_groups();
     }
 
     /// 返事 1 件をタブに当てる。名前にならない返事 (空・失敗・長文・未分類) は
-    /// 未分類のまま。待っているあいだに手で移した／外した (記録ができた) タブは
+    /// 未分類のまま、あとで頼み直す ([`auto_group::RETRY_AFTER`]・回数の上限まで)。待っているあいだに手で移した／外した (記録ができた) タブは
     /// そのまま。当てたら `by: "ai"` で保存する。
-    fn apply_group_reply(&mut self, reply: auto_group::Reply) {
+    fn apply_group_reply(&mut self, reply: auto_group::Reply, now: Instant) {
         if crate::event::input_trace_enabled() {
             let raw: String = reply
                 .raw
@@ -1555,6 +1557,11 @@ impl App {
             .as_deref()
             .and_then(|raw| auto_group::settle(raw, &self.group_names()))
         else {
+            crate::event::trace_append_line(&format!(
+                "group_retry_later sid={} (no usable name)",
+                reply.session_id
+            ));
+            self.auto_grouper.note_failure(&reply.session_id, now);
             return;
         };
         let Some(path) = crate::tab_groups::store_path() else {
@@ -3074,3 +3081,6 @@ mod tests {
 //                        tab_menu_items gets the 「グループを付け直す」 item (MenuAction::Regroup).
 //                        CCNEST_INPUT_TRACE logs group_ask / group_reply / group_set /
 //                        group_reply_dropped / group_has_entry.
+//                        A reply that gives no name (failed / empty / prose) is noted
+//                        (group_retry_later) and asked again after the wait, up to 3
+//                        times (AutoGrouper::note_failure / release_retries).

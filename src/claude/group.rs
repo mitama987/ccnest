@@ -9,7 +9,9 @@
 //! - 手で付けた／外した (`by: "user"`) もの・すでに AI が付けたものには頼まない。
 //!   話題が変わっても自動では付け直さない (行が勝手に別のグループへ飛ばない)。
 //!   右クリックの「グループを付け直す」で頼み直す
-//! - 返事が空・失敗・時間切れは未分類のまま。この起動中は頼み直さない
+//! - 返事が空・失敗・時間切れ・名前にならない返事は未分類のまま、[`RETRY_AFTER`]
+//!   おいて頼み直す (1 セッションにつきこの起動中 [`MAX_ATTEMPTS`] 回まで)。
+//!   1 回の失敗で、窓を閉じるまで未分類のままにしないため
 //! - 返ってきた名前は、今あるグループと大文字小文字・全角半角・空白をならして
 //!   照らし、同じなら今ある綴りに寄せる ([`settle`])
 //! - `CCNEST_AUTO_GROUP=off` で無効 (手で分けるだけ)。claude が見つからないときも無効
@@ -17,8 +19,9 @@
 //! 文面を試すときは `scripts/dev/try_group_prompt.py` (この [`SYSTEM_PROMPT`] を読み、
 //! [`build_input`] と同じ形の入力で本体と同じ呼び方をする)。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::claude::haiku::{Haiku, Job};
 use crate::claude::jp_title::clean_title;
@@ -65,6 +68,25 @@ pub const PROMPT_VERSION: &str = "g3";
 pub const NAME_MAX_CHARS: usize = 60;
 /// 入力に入れる最後の依頼の長さ (文字)。
 pub const LAST_REQUEST_MAX_CHARS: usize = 200;
+
+/// 失敗した頼み (失敗・時間切れ・名前にならない返事) を頼み直すまでの待ち。
+pub const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// 1 セッションに頼む回数の上限 (この起動中。「グループを付け直す」で数え直す)。
+pub const MAX_ATTEMPTS: u8 = 3;
+
+/// 純粋関数: 失敗した頼みを頼み直してよいか (`attempts` = これまでに頼んだ回数、
+/// `wait` = 頼み直すまでの待ち)。
+pub fn may_retry(attempts: u8, failed_at: Instant, now: Instant, wait: Duration) -> bool {
+    attempts < MAX_ATTEMPTS && now.saturating_duration_since(failed_at) >= wait
+}
+
+/// `CCNEST_AUTO_GROUP_RETRY_SEC` の値から、頼み直すまでの待ち (秒の整数。無い・
+/// 読めないときは [`RETRY_AFTER`])。E2E が待ちを短く／長くするための口。
+pub fn retry_after_from_env(value: Option<&str>) -> Duration {
+    value
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(RETRY_AFTER, Duration::from_secs)
+}
 
 /// `CCNEST_AUTO_GROUP` の値から、自動で付けるか (`off` / `0` で付けない)。
 pub fn enabled_by_env(value: Option<&str>) -> bool {
@@ -187,6 +209,12 @@ pub struct AutoGrouper {
     on: bool,
     /// 頼んだ／記録があると分かったセッション (この起動中は見に行かない)。
     handled: HashSet<String>,
+    /// セッションごとの頼んだ回数 ([`MAX_ATTEMPTS`] まで)。
+    attempts: HashMap<String, u8>,
+    /// 失敗した頼み (セッション → 失敗が分かった時刻)。`retry_after` たったら頼み直す。
+    failed: HashMap<String, Instant>,
+    /// 頼み直すまでの待ち ([`retry_after_from_env`])。
+    retry_after: Duration,
     /// 届いた返事 (専用スレッドが足し、tick が取り出す)。
     replies: Arc<Mutex<Vec<Reply>>>,
 }
@@ -198,6 +226,9 @@ impl AutoGrouper {
             haiku: Haiku::disabled(),
             on: false,
             handled: HashSet::new(),
+            attempts: HashMap::new(),
+            failed: HashMap::new(),
+            retry_after: RETRY_AFTER,
             replies: Arc::default(),
         }
     }
@@ -211,6 +242,9 @@ impl AutoGrouper {
         Self {
             haiku: haiku.clone(),
             on: true,
+            retry_after: retry_after_from_env(
+                std::env::var("CCNEST_AUTO_GROUP_RETRY_SEC").ok().as_deref(),
+            ),
             ..Self::disabled()
         }
     }
@@ -233,6 +267,34 @@ impl AutoGrouper {
     /// もう一度頼めるようにする (「グループを付け直す」)。
     pub fn forget(&mut self, session_id: &str) {
         self.handled.remove(session_id);
+        self.attempts.remove(session_id);
+        self.failed.remove(session_id);
+    }
+
+    /// 頼みが失敗した (失敗・時間切れ・名前にならない返事)。[`RETRY_AFTER`] たったら
+    /// [`AutoGrouper::release_retries`] がもう一度頼めるようにする。
+    pub fn note_failure(&mut self, session_id: &str, now: Instant) {
+        self.failed.insert(session_id.to_string(), now);
+    }
+
+    /// 失敗から [`RETRY_AFTER`] たった頼みを、もう一度頼めるようにする (回数の上限まで)。
+    /// 上限に達したセッションは、この起動中は未分類のまま。戻り値は頼み直せるように
+    /// したセッションの数。
+    pub fn release_retries(&mut self, now: Instant) -> usize {
+        let due: Vec<String> = self
+            .failed
+            .iter()
+            .filter(|(id, at)| {
+                let attempts = self.attempts.get(*id).copied().unwrap_or(0);
+                may_retry(attempts, **at, now, self.retry_after)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &due {
+            self.failed.remove(id);
+            self.handled.remove(id);
+        }
+        due.len()
     }
 
     /// セッション `session_id` のグループを頼む (1 回だけ)。頼んだら true。
@@ -240,6 +302,8 @@ impl AutoGrouper {
         if !self.on || !self.handled.insert(session_id.to_string()) {
             return false;
         }
+        *self.attempts.entry(session_id.to_string()).or_insert(0) += 1;
+        self.failed.remove(session_id);
         let replies = Arc::clone(&self.replies);
         let id = session_id.to_string();
         self.haiku.send(Job {
@@ -472,6 +536,81 @@ mod tests {
     }
 
     #[test]
+    fn may_retry_needs_the_wait_and_a_free_attempt() {
+        let t0 = Instant::now();
+        let w = RETRY_AFTER;
+        assert!(!may_retry(1, t0, t0 + w - Duration::from_secs(1), w));
+        assert!(may_retry(1, t0, t0 + w, w));
+        assert!(may_retry(MAX_ATTEMPTS - 1, t0, t0 + w, w));
+        assert!(!may_retry(MAX_ATTEMPTS, t0, t0 + w * 10, w));
+        assert!(may_retry(
+            1,
+            t0,
+            t0 + Duration::from_secs(5),
+            Duration::from_secs(5)
+        ));
+    }
+
+    #[test]
+    fn retry_wait_from_env() {
+        assert_eq!(retry_after_from_env(None), RETRY_AFTER);
+        assert_eq!(retry_after_from_env(Some("5")), Duration::from_secs(5));
+        assert_eq!(
+            retry_after_from_env(Some(" 600 ")),
+            Duration::from_secs(600)
+        );
+        assert_eq!(retry_after_from_env(Some("abc")), RETRY_AFTER);
+        assert_eq!(retry_after_from_env(Some("")), RETRY_AFTER);
+    }
+
+    /// 失敗した頼みは、待ちのあとで頼み直せる。上限の回数で打ち切る。
+    #[test]
+    fn a_failed_request_is_asked_again_after_the_wait_up_to_the_limit() {
+        let (tx, rx) = mpsc::channel();
+        let mut g = with_queue(tx);
+        let t0 = Instant::now();
+        assert!(g.request("s1", String::new()));
+        g.note_failure("s1", t0);
+        assert_eq!(
+            g.release_retries(t0 + Duration::from_secs(10)),
+            0,
+            "待ちの前"
+        );
+        assert!(!g.request("s1", String::new()));
+        assert_eq!(g.release_retries(t0 + RETRY_AFTER), 1);
+        assert!(g.request("s1", String::new()), "2 回目");
+        assert_eq!(
+            g.release_retries(t0 + RETRY_AFTER * 5),
+            0,
+            "失敗していなければ頼み直さない"
+        );
+        g.note_failure("s1", t0);
+        assert_eq!(g.release_retries(t0 + RETRY_AFTER), 1);
+        assert!(g.request("s1", String::new()), "3 回目");
+        g.note_failure("s1", t0);
+        assert_eq!(g.release_retries(t0 + RETRY_AFTER * 5), 0, "上限");
+        assert!(!g.request("s1", String::new()));
+        assert_eq!(rx.try_iter().count(), MAX_ATTEMPTS as usize);
+    }
+
+    /// 「グループを付け直す」(forget) は回数も数え直す。
+    #[test]
+    fn forget_resets_the_attempts() {
+        let (tx, rx) = mpsc::channel();
+        let mut g = with_queue(tx);
+        let t0 = Instant::now();
+        for _ in 0..MAX_ATTEMPTS {
+            assert!(g.request("s1", String::new()));
+            g.note_failure("s1", t0);
+            g.release_retries(t0 + RETRY_AFTER);
+        }
+        assert!(!g.request("s1", String::new()));
+        g.forget("s1");
+        assert!(g.request("s1", String::new()));
+        assert_eq!(rx.try_iter().count(), MAX_ATTEMPTS as usize + 1);
+    }
+
+    #[test]
     fn disabled_grouper_never_requests() {
         let mut g = AutoGrouper::disabled();
         assert!(!g.enabled());
@@ -505,3 +644,10 @@ mod tests {
 //                       Prompt g3 after measuring on 28 real tabs (g1 sent 16 to 雑務);
 //                       is_request leaves <task-notification> / <bash-stdout> / ! / [Image]
 //                       out of the last request.
+// ver0.2 - 2026-12-12 - A failed request (failure / timeout / a reply that is not a
+//                       name) is asked again after RETRY_AFTER (60 s), up to
+//                       MAX_ATTEMPTS (3) per session per run: may_retry (pure),
+//                       note_failure / release_retries; forget resets the count.
+//                       CCNEST_AUTO_GROUP_RETRY_SEC changes the wait (for the E2E).
+//                       One failed call no longer leaves the tab ungrouped until
+//                       the window is closed (seen once in the real check).

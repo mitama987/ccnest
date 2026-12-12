@@ -38,6 +38,12 @@ P2 でグループ（見出し・たたむ・右クリックで移す・保存�
 - g2: 雑務 13 本・ccnest とココナラが別のグループ。英語の話題に日本語の説明文が 1 本・Trello の用事が単独のグループ
 - g3（採用）: 雑務 12・SNSダッシュボード 3・yu3 3・ダンススクール 2・Spike 2・note 2・ココナラ／ccnest／XTP5／Affilia 各 1。外れ: 「再出品 お試し配布」は note、「権限再出品」は雑務（同じ案件だが、話題に製品名が無い）・「バズブログのnote記事下書き」は note
 
+### 追記（同日）: 失敗した頼みを頼み直す
+- きっかけ: 本物の確認の 1 回目で、2 タブのうち 1 タブ（ccnest の話）にグループが付かなかった。トレースを足した 2 回目は 2 タブとも付き（`group_ask` → 2 秒で `group_reply` → `group_set`）、原因は再現しなかった
+- それまでの決まり「失敗したらこの起動中は頼み直さない」だと、1 回の失敗（失敗・時間切れ・名前にならない返事）で窓を閉じるまで未分類のままになる → 60 秒（`RETRY_AFTER`）おいて頼み直す・1 セッションにつきこの起動中 3 回（`MAX_ATTEMPTS`）まで
+- `src/claude/group.rs`: `may_retry`（純粋関数）・`retry_after_from_env`・`AutoGrouper::note_failure`／`release_retries`・`forget` は回数も数え直す。`src/app.rs`: 名前にならない返事で `note_failure`（トレース `group_retry_later`）、tick ごとに `release_retries`
+- `CCNEST_AUTO_GROUP_RETRY_SEC=<秒>` で待ちを変えられる（E2E 用）。`auto-group.ps1` に場面 R（1 回目は空 → 6 秒後の 2 回目で付く・ちょうど 2 回）。ほかの場面は 600 秒にして「待ちのあいだは頼み直さない」を保つ
+
 ### テスト
 - `cargo fmt` → `cargo clippy --all-targets`（新しい警告なし）→ `cargo test`: lib 697 件 + 結合 9 件が通る（1 件は前からの ignored）
 - E2E `auto-group.ps1`（偽の Haiku）: 23 項目 PASS（1 回目は A1 の「まだ呼んでいない」が 10 秒の待ちとの競争で FAIL → その項目を外した）
