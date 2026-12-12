@@ -5,6 +5,22 @@
 
 ---
 
+## 2026-12-12 — セッション一覧: 見出しの上に 1 行あける（v0.1.66）
+
+ブランチ: `feature/session-list-gap`
+
+### 背景
+ユーザー「メニューの上下の間隔が狭いかな」。端末は 1 行単位でしか空けられないので、①グループの間だけ 1 行／②全部の行の間に 1 行、を聞いて ① に決定（② はタブ 13 本で 26 行を超え、24 行の窓で一覧がスクロールになる）。
+
+### 変更
+- `src/sidebar/sessions.rs`: `visual_lines`（純粋関数）＝各行を描く行番号。見出しの上に 1 行あける（先頭の行は除く・グループなしの一覧は詰めたまま）
+- `src/ui/mod.rs` `draw_sessions`: 描く位置を `visual_lines` で決める。スクロールの位置は描く行の単位で数える（前面の行が見える位置へ合わせるのも同じ）。キー操作のカーソルと `entries` の添字は行のまま
+
+### テスト
+- 単体: `visual_lines_leave_a_blank_line_above_each_header_but_the_first`・`visual_lines_without_headers_are_the_row_indexes`
+
+---
+
 ## 2026-12-12 — AI でグループを自動で付ける（P3・v0.1.65）
 
 ブランチ: `feature/session-auto-group`（`feature/session-groups` の先頭 `28ec2ae` から）

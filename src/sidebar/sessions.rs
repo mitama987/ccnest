@@ -236,6 +236,23 @@ pub fn build_list(entries: &[Entry], specs: &[SessionSpec], width: usize) -> Vec
         .collect()
 }
 
+/// 純粋関数: 各行を描く行 (一覧の中の 0 始まりの行番号)。グループの見出しの上に
+/// 1 行あける (v0.1.66。まとまりを見分けやすくする。端末は 1 行単位でしか空け
+/// られない)。先頭の行の上はあけない。見出しの無い一覧 (グループなし) は詰めたまま。
+/// 行の添字 (キー操作のカーソル・[`entries`] の添字) は変えず、描く位置だけずらす。
+pub fn visual_lines(rows: &[Row]) -> Vec<usize> {
+    let mut gaps = 0;
+    rows.iter()
+        .enumerate()
+        .map(|(k, row)| {
+            if k > 0 && matches!(row, Row::Header { .. }) {
+                gaps += 1;
+            }
+            k + gaps
+        })
+        .collect()
+}
+
 /// マーカーの桁 (絵文字 2 桁にそろえる。保留の ● は 1 桁なので空白で埋める)。
 const MARKER_W: usize = 2;
 /// 番号の桁 (右寄せ。`🟨 3` / `🟢11`)。
@@ -522,6 +539,47 @@ mod tests {
         assert_eq!(label(&rows[2]), " 🟨 1 note記事");
     }
 
+    fn header(name: &str) -> Row {
+        Row::Header {
+            bucket: named(name),
+            count: 1,
+            attention: 0,
+            folded: false,
+            label: name.to_string(),
+        }
+    }
+
+    fn tab(i: usize) -> Row {
+        Row::Tab {
+            tab_idx: i,
+            label: i.to_string(),
+        }
+    }
+
+    /// 見出しの上に 1 行あける。先頭の見出しの上はあけない。
+    #[test]
+    fn visual_lines_leave_a_blank_line_above_each_header_but_the_first() {
+        let rows = vec![
+            header("a"),
+            tab(0),
+            tab(1),
+            header("b"),
+            tab(2),
+            header("c"),
+            header("d"),
+            tab(3),
+        ];
+        assert_eq!(visual_lines(&rows), [0, 1, 2, 4, 5, 7, 9, 10]);
+    }
+
+    /// グループなし (見出しの無い一覧) は詰めたまま。
+    #[test]
+    fn visual_lines_without_headers_are_the_row_indexes() {
+        let rows = vec![tab(0), tab(1), tab(2)];
+        assert_eq!(visual_lines(&rows), [0, 1, 2]);
+        assert!(visual_lines(&[]).is_empty());
+    }
+
     #[test]
     fn rows_keep_the_given_order_and_tab_numbers() {
         let specs = vec![
@@ -657,6 +715,9 @@ mod tests {
 }
 
 // Version History
+// ver0.3 - 2026-12-12 - v0.1.66: visual_lines — グループの見出しの上に 1 行あける
+//                       (先頭の行は除く・グループなしは詰めたまま)。行の添字は
+//                       変えず、描く位置だけずらす。
 // ver0.2 - 2026-12-12 - v0.1.64 P2: グループ。Bucket (名前付き → 雑務 → 未分類 →
 //                       保留) と bucket_of・grouped (グループは最初に出た順・中は
 //                       🟨 → 🟢)・has_groups (全部未分類なら見出しなし)・flatten・
