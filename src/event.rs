@@ -6171,3 +6171,12 @@ mod tests {
 //                        App::press_quit() (2+ tabs: second press within 3 s). Expired
 //                        notices are cleared on every loop turn (was the 2 s tick) so the
 //                        3 s question disappears when the second press stops counting.
+// ver0.31 - 2026-12-12 - Sessions list on the left (v0.1.63 P1): draw() reports the
+//                        list's rect (sessions_rect) and handle_mouse gets it. While it is
+//                        shown, a drag after a press on a row is swallowed (no sideways
+//                        reorder), the wheel over the list scrolls it (3 rows a notch), and
+//                        a click on a row clears sidebar_focused (keys go to the pane). The
+//                        2 s refresh of the file tree / git runs only for sections that use
+//                        it (SidebarState::wants_data). Enter on a session row switches to
+//                        that tab; Ctrl+1 starts the cursor on the front tab's row; Ctrl+F
+//                        from the list opens Files and Ctrl+F again returns to the list.

@@ -107,6 +107,7 @@ Get-ChildItem env: | Where-Object { ($_.Name -like 'CLAUDE*' -or $_.Name -like '
 $env:CCNEST_JP_TITLE = 'off'
 # v0.1.59: the throw-away window must not leave a "closed window" in the real %APPDATA%\ccnest\windows.
 $env:CCNEST_WINDOW_STATE = 'off'
+$env:CCNEST_SIDEBAR = 'off'
 $exe = (Resolve-Path $Exe).Path
 $work = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $tmp = Join-Path $env:TEMP "ccnest-e2e-status-marker"

@@ -12,6 +12,7 @@ Get-ChildItem env: | Where-Object { ($_.Name -like 'CLAUDE*' -or $_.Name -like '
 $exe = (Resolve-Path $Exe).Path
 # v0.1.59: the throw-away window must not leave a "closed window" in the real %APPDATA%\ccnest\windows.
 $env:CCNEST_WINDOW_STATE = 'off'
+$env:CCNEST_SIDEBAR = 'off'
 $cwd = Join-Path $env:TEMP "ccnest-e2e-jp-title"
 New-Item -ItemType Directory -Force $cwd | Out-Null
 $p = Start-Process -FilePath "conhost.exe" -ArgumentList "`"$exe`"" -WorkingDirectory $cwd -PassThru

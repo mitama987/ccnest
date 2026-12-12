@@ -5,6 +5,34 @@
 
 ---
 
+## 2026-12-12 — 左にセッション一覧（P1・グループなし・v0.1.63）
+
+ブランチ: `feature/session-sidebar`
+
+### 背景
+タブ 13 本で 1 行のタブバーの名前が 6 桁前後まで縮み、何のタブか読めない。ゆうさんの決定（2026-12-12）: ChatGPT／Claude のように左へセッションを縦に並べる。一覧を出しているあいだは上のタブバーを消し、Ctrl+B で閉じるとタブバーに戻す。グループ（P2）・AI の自動グループ（P3）は別パッケージ。計画は `~/.claude/plans/cc-chatgpt-claude-cc-cryptic-pony-of-c4adf42f-….md`。
+
+### 変更
+- `src/sidebar/mod.rs`: `Section::Sessions` を先頭（既定の節）に。Files 1 → 2 …・`cursors` は 5 個（`SECTION_COUNT`）。純粋関数 `sidebar_shown(visible, active, term_w)`（一覧の節だけ 90 桁未満で閉じた扱い）・`sessions_shown`・`sidebar_default_from`（`CCNEST_SIDEBAR=off`／`0`）。起動時から表示。`wants_data`（一覧の節のあいだはファイルの木と git を 2 秒ごとに読み直さない）。スクロール位置 `sessions_scroll`／`sessions_offset`（前面のタブか行の数が変わったときだけ前面の行へ合わせる・ホイールの位置は戻さない）。Ctrl+F の行き帰り用 `files_from_sessions`
+- `src/sidebar/sessions.rs`（新規）: 純粋関数 `build_rows`（`Row::Tab { tab_idx, label }`・` 🟨 3 名前`・マーカーは 2 桁にそろえる（保留の ● は空白で埋める）・番号は右寄せ 2 桁・名前は幅で `…`・入力中は入力の末尾とカーソル `▎`）・`scroll_for`・`clamp_scroll`
+- `src/ui/mod.rs`: サイドバーの幅 21 → 28（`SIDEBAR_W`）。一覧のあいだは `draw_tabbar` を呼ばず、`main_layout(area, false)` でタブバーの 1 行をペインへ返す。`draw_sessions`: `App::tab_order()` の順に行を描き、行の矩形を `tab_rects` へ入れる（`event.rs` のクリック・ダブルクリック・中クリックがそのまま効く）。色は `tab_active`（前面・行の端まで帯）／`tab_held`／`tab_rename_selected`。`draw` が一覧の矩形 `sessions_rect` を返す。`width_of`／`ellipsize_*` を `pub(crate)` に
+- `src/event.rs`: 一覧のあいだ、行を押したあとの Drag は飲むだけ（横の並べ替えをしない）・一覧の上のホイールは一覧を 3 行ずつ動かす・行を押したら `sidebar_focused` を下ろす。Sessions の節で Enter = カーソルの行のタブへ。Ctrl+1 はカーソルを前面の行から。Ctrl+F は一覧から開いた Files なら一覧へ戻る
+- `src/keymap.rs`: Ctrl+5 = `SidebarSection(4)`
+- E2E: `scripts/e2e/session-sidebar.ps1`（新規・窓なし・偽 claude）、`scripts/e2e/session-sidebar-wt.ps1`（新規・WT の窓で一覧とタブバーを撮る）。`dblclick-rename-tab.ps1` の内側に `-RowAttrs`（追加の行を色つきで返す）。使い捨ての ccnest を起こすほかの E2E 32 本に `CCNEST_SIDEBAR=off`
+
+### 計画と違えた点
+- `sidebar_shown` は `(visible, 節, term_w)` の 3 引数。90 桁未満で閉じるのはセッション一覧だけ（Files などを自分で開いたときは今までどおり狭くても出す）
+- 一覧の上の節の見出し行（` Sessions (1)  Files (2) …`）は残した（ほかの節への入口のため。P2 の見出しを入れるときに見直す）
+- 名前の切り詰めは `tab_label` ではなく `ellipsize_right` を直に使った（一覧の形は `N:名前` ではなく `N 名前`）
+- 「CCNEST_SIDEBAR=off」のスクショは、同じ WT の窓で Ctrl+B を押してタブバーに戻した状態で撮った（WT の窓は 1 回だけ）
+
+### テスト
+- 単体 +27（`cargo test` 計 655 件 = lib 646（ほか 1 件 ignored）＋ 結合 9）: `build_rows` 9 件・`scroll_for`／`clamp_scroll` 5 件・節の番号／`sidebar_shown`／`sessions_shown`／`CCNEST_SIDEBAR`／`wants_data`／スクロール位置 9 件・Ctrl+1..5・`main_layout` のタブバーなし・一覧の行の `tab_at`・`rect_contains`
+- E2E: `session-sidebar.ps1` 23 項目 PASS（A 一覧と並び順・タブバーなし／B 行を押すと前面・枠はフォーカス色にならない／C 横に引いても並べ替えなし／D ダブルクリックで入力・`3 zz`／E 中クリックで閉じる／F Ctrl+B の行き帰り／H 80 桁はタブバー／G `CCNEST_SIDEBAR=off` は今までのタブバー・Ctrl+B で一覧）。`CCNEST_SIDEBAR=off` を足した `tab-shrink.ps1`（15）・`hold-tab.ps1`（28・「held tab has its own colour」も ok）・`park-working-tabs.ps1`（21）・`drag-reorder-tab.ps1`（18）・`dblclick-rename-tab.ps1`（29）すべて PASS
+- 見た目: WT 120 x 24・9 タブ（日本語の名前・🟨 6／🟢 2／保留 1）で撮影（`10_ClaudeCompany\outputs\99_ops\ccnest_session_sidebar_p1.png`／`_off.png`）。行の桁ずれ・絵文字の欠けなし
+
+---
+
 ## 2026-12-07 — 「〜たら」で始まる判断待ちの項目は数えない（v0.1.62）
 
 ブランチ: `fix/decision-later-items`

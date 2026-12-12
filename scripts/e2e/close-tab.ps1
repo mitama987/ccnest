@@ -81,6 +81,7 @@ Remove-Item env:CCNEST_PANE -ErrorAction SilentlyContinue
 $env:CCNEST_JP_TITLE = 'off'
 # v0.1.58: the throw-away window must not write the real %APPDATA%\ccnest\windows.
 $env:CCNEST_WINDOW_STATE = 'off'
+$env:CCNEST_SIDEBAR = 'off'
 $env:CCNEST_USAGE = 'off'
 $exe = (Resolve-Path $Exe).Path
 $work = Join-Path $env:TEMP "ccnest-e2e-close-tab"

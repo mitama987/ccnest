@@ -2673,3 +2673,17 @@ mod tests {
 //                        click never moves the tabs. draw_tabbar gathers
 //                        TabSpec, lays them out with the pure layout_tab_row,
 //                        then draws; unchanged while everything fits.
+// ver0.26 - 2026-12-12 - The sessions list on the left (v0.1.63 P1): the
+//                        sidebar is SIDEBAR_W (28, was 21) wide; while the
+//                        Sessions section is shown (sessions_shown: visible,
+//                        Sessions, 90 columns or wider) draw_tabbar is not
+//                        called and main_layout(area, false) gives the tab-bar
+//                        row to the panes. draw_sessions lays out the tabs in
+//                        App::tab_order with sidebar::sessions::build_rows,
+//                        scrolls with SidebarState::sessions_offset, colours
+//                        rows like the tab bar (tab_active / tab_held /
+//                        tab_rename_selected) and pushes each row into
+//                        tab_rects, so event.rs handles clicks as for tabs.
+//                        draw() returns the list's rect (sessions_rect).
+//                        width_of / ellipsize_left / ellipsize_right are
+//                        pub(crate) for sidebar::sessions.

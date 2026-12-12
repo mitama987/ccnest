@@ -202,11 +202,12 @@ PowerShell 5.1 reads it with any console code page:
 | `F2` | Rename the current tab (Enter to commit, Esc to cancel) |
 | `Ctrl + ← → ↑ ↓` | Move pane focus |
 | `Ctrl+F` | Toggle the left sidebar's file tree (opens it focused, closes when already on Files) |
-| `Ctrl+B` | Toggle the entire left sidebar |
-| `Ctrl+1` .. `Ctrl+4` | Jump to sidebar section (Files / Claude / Git / Panes) |
+| `Ctrl+B` | Toggle the entire left sidebar. While it shows the sessions list (the default), the tab bar on top is hidden; `Ctrl+B` closes the list and brings the tab bar back |
+| `Ctrl+1` .. `Ctrl+5` | Jump to sidebar section (Sessions / Files / Claude / Git / Panes) |
 | `Tab` (sidebar focused) | Cycle sidebar section |
 | `↑` / `↓` / `j` / `k` (sidebar focused) | Move selection cursor |
 | `Enter` (on a file row) | Open the entry in `$EDITOR` (falls back to `code`) |
+| `Enter` (on a session row) | Bring that tab to the front and give the keyboard back to its pane |
 | `Ctrl+Q` | Quit. With 2 or more tabs, press it twice within 3 seconds (see below) |
 | `Shift+Tab` | Forwarded as back-tab (`CSI Z`) — drives Claude's mode cycle (default → auto-accept → plan) |
 | `Shift+Enter` / `Ctrl+Enter` / `Alt+Enter` | Insert a newline in the prompt instead of submitting (sent as `ESC + CR`). Works with or without Windows Terminal's `shift+enter → sendInput "\u001b\r"` binding (the `/terminal-setup` recipe): that binding reaches ccnest as Alt+Enter |
@@ -502,10 +503,25 @@ cwd: C:\work\…\my-app │ Fable 5.1 │ ⎇ main │ 5h 42% ⏳2h10m · wk 18%
 
 ## Sidebar
 
-The left sidebar is always available (`Ctrl+B` toggles the whole sidebar,
-`Ctrl+F` toggles the file tree view specifically). It has four
-sections:
+The left sidebar (28 cells wide) is shown at start (`Ctrl+B` toggles the
+whole sidebar, `Ctrl+F` toggles the file tree view specifically). It has
+five sections:
 
+- **Sessions** (since v0.1.63, the default) — every tab of the window,
+  one per line, in the order of the tab bar (🟨 first, then 🟢, then
+  held tabs): ` 🟨 3 note記事とフォーム` = marker, tab number, name
+  (cut with `…` when it does not fit). While the list is shown the tab
+  bar on top is not drawn and its row goes to the panes. A row works like
+  a tab of the tab bar: click = switch to it (the keyboard stays with the
+  panes), double-click = rename it (the input is drawn in the row),
+  middle-click = close it. Rows are not reordered by dragging. The front
+  tab is the white row, held tabs are grey. When the rows do not fit, the
+  list scrolls to keep the front tab in view, and the wheel over the list
+  scrolls it. The list is not shown in a window narrower than 90 cells
+  (the tab bar comes back), and the tab bar is shown while another
+  section (Files, …) is open. `Ctrl+F` on the list opens Files; `Ctrl+F`
+  again returns to the list. `CCNEST_SIDEBAR=off` starts with the sidebar
+  closed and the tab bar on top, as before v0.1.63.
 - **Files** — a tree of the focused pane's cwd (depth 3, honors
   `.gitignore`) with type-specific icons and colors for faster scanning.
 - **Claude** — per-pane context usage parsed from
@@ -607,3 +623,4 @@ ver0.1.58 - 2026-12-05 - Each window keeps writing its tab lineup to `%APPDATA%\
 ver0.1.59 - 2026-12-05 - Reopen the tabs of a closed window from its lineup file: `ccnest [<folder>] --restore` (the newest closed window of the folder, `ended` or not), `--restore-file <path>` (a named list; the folder defaults to its `cwd`), `--add [--to <pid>] --restore` / `--restore-file` (into a running window; its folder comes from its own lineup file) and `--restore-prompt-file <path>` (first message for every restored tab that was not held, started in the session's last `permissionMode`). One tab per session in tab then pane order with the tab's name; the id follows Claude Code's `continued-in` lines (a line followed by more turns is stale; 10 steps, loop-safe); sessions without a log, open in any running window, or seen twice are skipped; hold and hand-made name follow a changed id and held tabs come back asleep (the first tab of `--resume` / `--restore` now also opens asleep when held without a prompt). A restored list moves to `windows\restored\` (removed after 14 days) once the window opened or the running window answered. `ccnest --closed-windows` prints the closed windows as ASCII-only JSON (`file`, `cwd`, `saved_at`, `ended`, `tabs`, `live_pid`). E2E `scripts/e2e/restore-window.ps1` (fake claude, no window); the other E2E scripts that start a throw-away ccnest now run with `CCNEST_WINDOW_STATE=off`.
 ver0.1.60 - 2026-12-05 - `Ctrl+Q` asks before quitting a window with 2 or more tabs (open tabs plus the ones still waiting to open): the first press shows `もう一度 Ctrl+Q で終了します (タブ N 本)` on the bottom line of the status bar for 3 seconds and only a second press within those 3 seconds quits (other keys in between do not matter; later, it asks again). One tab still quits at once; `CCNEST_QUIT_CONFIRM=off` always quits at once. A notice now carries its own deadline (`set_notice` keeps 8 s) and expired notices are cleared on every loop turn instead of the 2 s tick, so the question disappears exactly when the second press stops counting. E2E `scripts/e2e/window-state.ps1` checks one press (still running, no `ended`), a press 4 s later (asks again), the press within 3 s (`ended: "quit"`), one tab, and the off switch; `scripts/e2e/resume-prompt.ps1` no longer opens a visible conhost window.
 ver0.1.62 - 2026-12-07 - Items of the "waiting for your decision" section that are for later no longer make the tab 🟨. An item whose opening clause (up to the first `、` or space) ends in `たら` / `だら` / `てから` / `でから` / `次第` / `後` / `あと` (`・見本ができたら、OK と色を選んでほしい` = "once the sample is ready, pick OK and a colour") is something to do after Claude has finished, so while a background agent or shell is still running a section with only such items keeps the tab 🟢. One item that can be answered now (`・Slack にも出すか`) still makes it 🟨, and with no background work the tab is 🟨 as before. All the items of the section are read now (before: only the first); a line without a bullet is the wrapped tail of the item above. E2E `scripts/e2e/decision-later-items.ps1` (fake claude, no window; `-Expect red` against an older exe).
+ver0.1.63 - 2026-12-12 - A sessions list on the left: the sidebar (now 28 cells wide) gets a new first section, **Sessions**, shown at start, with every tab of the window on its own line in tab-bar order (`🟨 3 <name>`, the name cut with `…`). While it is shown the tab bar on top is not drawn and its row goes to the panes; a row is clicked, double-clicked (rename, input drawn in the row) and middle-clicked (close) like a tab, without stealing the keyboard from the panes; dragging does not reorder rows; the wheel scrolls the list, which also scrolls by itself to keep the front tab in view. `Ctrl+B` closes it and brings the tab bar back; below 90 columns, and while another section is open, the tab bar is shown. `CCNEST_SIDEBAR=off` starts as before (sidebar closed, tab bar on top). The other sections moved one number back (`Ctrl+2` Files … `Ctrl+5` Panes); `Ctrl+F` from the list opens Files and returns to the list. The file tree and git status are not re-read while the list is the open section. E2E `scripts/e2e/session-sidebar.ps1` (fake claude, no window); the other E2E scripts that start a throw-away ccnest now run with `CCNEST_SIDEBAR=off`.
