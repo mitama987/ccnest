@@ -13,5 +13,6 @@ pub mod tab_groups;
 pub mod tab_holds;
 pub mod tab_names;
 pub mod ui;
+pub mod ui_prefs;
 pub mod wake;
 pub mod window_state;

@@ -142,6 +142,17 @@ pub struct TabDrag {
     pub floating: bool,
 }
 
+/// 左のサイドバーの右の枠線を左ボタンで押して引いている最中の状態 (v0.1.68)。
+/// 引いている間はポインタの桁にガイドの縦線を出すだけで、幅は離したときに決める
+/// (幅が変わるたびにペインの大きさを Claude へ送らないため)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidebarResize {
+    /// 押したときのポインタの桁。ここで離したら (動かしていない) 何も変えない。
+    pub press_x: i32,
+    /// いまのポインタの桁 (ガイドの縦線を出す桁)。
+    pub pointer_x: i32,
+}
+
 /// `CCNEST_TAB_ANIM=off` (または `0`) でタブのアニメーションを止める
 /// (浮かせない・すべらせない = v0.1.37 と同じ即時の並べ替え)。初回だけ評価。
 pub fn tab_anim_enabled() -> bool {
@@ -463,6 +474,12 @@ pub struct App {
     /// タブがついてくるので、動かすたびに `idx` も更新する。
     /// ボタンを離すか、別の操作でタブの並びが変わったら None。
     pub tab_drag: Option<TabDrag>,
+    /// 左のサイドバーの右の枠線を引いている最中の状態 (`tab_drag` と同じ持ち方)。
+    /// 離すか、別のボタン・ホイール・窓のリサイズが来たら None。
+    pub sidebar_resize: Option<SidebarResize>,
+    /// 見た目の覚え書き (`ui.json`・サイドバーの幅) の置き場。起動時に
+    /// [`crate::ui_prefs::store_path`] で決める (テストは一時フォルダ)。
+    pub ui_prefs_path: Option<PathBuf>,
     /// cwd -> (ブランチ名, 最終探索時刻)。複数ペインが同じ cwd を共有しがちなので、
     /// リポジトリ探索の重複を避けるため App 側に持つ。`refresh_pane_state` が
     /// 現存ペインの cwd だけで作り直すので、ペインを閉じてもエントリが残らない。
@@ -748,7 +765,83 @@ impl App {
 
         // タブ名とグループの頼みは同じ 1 本の列 (claude を同時に 2 つ起こさない)。
         let haiku = Haiku::from_env();
+        // サイドバーの幅は、前に枠線を引いて離したときに覚えた幅で始める。
+        let ui_prefs_path = crate::ui_prefs::store_path();
+        let mut sidebar = SidebarState::new(cwd.clone());
+        if let Some(p) = ui_prefs_path.as_deref() {
+            sidebar.width = crate::ui_prefs::load_sidebar_width(p);
+        }
         Ok(Self {
+            cwd: cwd.clone(),
+            tabs: vec![tab],
+            active_tab: 0,
+            panes,
+            next_pane_id: first_id + 1,
+            sidebar,
+            sidebar_focused: false,
+            quit: false,
+            exit_reason: None,
+            status: None,
+            notice: None,
+            renaming_tab: None,
+            rename_fresh: false,
+            naming_group: false,
+            last_tab_click: None,
+            last_ctrl_c: None,
+            last_quit_press: None,
+            selection: None,
+            last_left_click: None,
+            click_anchor: None,
+            last_wheel_at: None,
+            pending_arrow: None,
+            pending_mouse: None,
+            mouse_local_drag: false,
+            context_menu: None,
+            tab_drag: None,
+            sidebar_resize: None,
+            ui_prefs_path,
+            branch_cache: HashMap::new(),
+            last_key_write_us: None,
+            last_burst_wait_us: 0,
+            echo_pending: None,
+            last_forwarded_move: None,
+            usage_cell: UsageCell::default(),
+            usage: None,
+            jp_titler: JpTitler::from_env(&haiku),
+            auto_grouper: AutoGrouper::from_env(&haiku),
+            pending_resumes,
+            closed_tabs: Vec::new(),
+            inbox: Inbox::open_own(),
+            pending_closes: Vec::new(),
+            wake_tx,
+            wake_rx: Some(wake_rx),
+        })
+    }
+
+    /// テスト用: プロセスを起こさない (眠ったペイン 1 つの) 窓。claude の頼み・
+    /// 窓どうしの受け口は持たない。`ui_prefs_path` は呼ぶ側が一時フォルダを渡す
+    /// (本物の `ui.json` を読み書きしない)。
+    #[cfg(test)]
+    pub(crate) fn for_test(cwd: PathBuf, ui_prefs_path: Option<PathBuf>) -> Self {
+        let first_id = 1 as PaneId;
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        let mut panes = HashMap::new();
+        panes.insert(
+            first_id,
+            Pane::dormant(first_id, &cwd, Uuid::nil(), wake_tx.clone()),
+        );
+        let tab = Tab {
+            title: folder_title(&cwd),
+            user_title: None,
+            parked: false,
+            working_since: None,
+            held: false,
+            topic: None,
+            layout: Layout::Leaf(first_id),
+            focused: first_id,
+            slide: None,
+        };
+        Self {
             cwd: cwd.clone(),
             tabs: vec![tab],
             active_tab: 0,
@@ -775,6 +868,8 @@ impl App {
             mouse_local_drag: false,
             context_menu: None,
             tab_drag: None,
+            sidebar_resize: None,
+            ui_prefs_path,
             branch_cache: HashMap::new(),
             last_key_write_us: None,
             last_burst_wait_us: 0,
@@ -782,15 +877,31 @@ impl App {
             last_forwarded_move: None,
             usage_cell: UsageCell::default(),
             usage: None,
-            jp_titler: JpTitler::from_env(&haiku),
-            auto_grouper: AutoGrouper::from_env(&haiku),
-            pending_resumes,
+            jp_titler: JpTitler::disabled(),
+            auto_grouper: AutoGrouper::disabled(),
+            pending_resumes: VecDeque::new(),
             closed_tabs: Vec::new(),
-            inbox: Inbox::open_own(),
+            inbox: None,
             pending_closes: Vec::new(),
             wake_tx,
             wake_rx: Some(wake_rx),
-        })
+        }
+    }
+
+    /// サイドバーの右の枠線を引いて離したときの新しい幅 `width` を入れる。
+    /// 覚えた幅と同じなら何もしない (false)。替わったら、ペインの折り返しが
+    /// 変わるので選択を捨て (Ctrl+ホイールと同じ)、`ui.json` に保存して true。
+    /// ペインの大きさは次の描画の `sync_pane_sizes` が 1 回だけ送る。
+    pub fn set_sidebar_width(&mut self, width: u16) -> bool {
+        if self.sidebar.width == width {
+            return false;
+        }
+        self.sidebar.width = width;
+        self.selection = None;
+        if let Some(p) = self.ui_prefs_path.as_deref() {
+            crate::ui_prefs::save_sidebar_width(p, width);
+        }
+        true
     }
 
     /// 開き待ちの再開セッションを 1 つだけ新しいタブで開く。アクティブタブは
@@ -3168,3 +3279,9 @@ mod tests {
 //                        App::next_attention_tab(dir) for Alt+Left/Right (tab_needs_attention:
 //                        held and claude-less tabs are skipped). session_entries no longer
 //                        counts attention (headers show no 🟨 count).
+// ver0.32 - 2026-12-13 - v0.1.68: SidebarResize (press_x / pointer_x) and App.sidebar_resize
+//                        while the sidebar's right border is dragged; App.ui_prefs_path
+//                        (ui_prefs::store_path at start) and the sidebar starts at the width
+//                        stored in ui.json; set_sidebar_width (no-op when unchanged; else
+//                        clears the selection and saves). App::for_test (cfg(test): one
+//                        dormant pane, no claude helpers) for handle_mouse / draw tests.

@@ -42,8 +42,34 @@ impl Section {
 }
 
 /// 窓の幅がこれより狭いときは、セッション一覧を閉じた扱いにしてタブバーを出す
-/// (サイドバー 28 桁を取るとペインが狭くなりすぎるため)。
+/// (サイドバーを取るとペインが狭くなりすぎるため)。
 pub const SESSIONS_MIN_TERM_W: u16 = 90;
+
+/// 左のサイドバーの既定の幅 (枠込み)。v0.1.63 でセッション一覧のため 21 → 28。
+/// v0.1.68 から右の枠線のドラッグで変えられる (`ui.json` に覚える)。
+pub const SIDEBAR_DEFAULT_W: u16 = 28;
+
+/// サイドバーの幅の下限 (枠込み)。
+pub const SIDEBAR_MIN_W: u16 = 16;
+
+/// サイドバーを広げても、ペインの側に残す桁数。
+pub const PANE_KEEP_W: u16 = 40;
+
+/// 純粋関数: 覚えた幅 `desired` を、幅 `term_w` の窓で描く幅。上は「窓 − 40」、
+/// 下は 16 (窓が狭くて両方を守れないときは下限のほうが勝つ)。覚えた幅は変えず、
+/// 描く幅だけ詰める。
+pub fn effective_width(desired: u16, term_w: u16) -> u16 {
+    desired
+        .min(term_w.saturating_sub(PANE_KEEP_W))
+        .max(SIDEBAR_MIN_W)
+}
+
+/// 純粋関数: 枠線を引いて離したポインタの桁 `col` (0 始まり) から、新しい幅
+/// (= 桁 + 1 を [`effective_width`] の範囲に収めたもの)。離した桁に枠線が来る。
+pub fn width_for_pointer(col: i32, term_w: u16) -> u16 {
+    let w = col.saturating_add(1).clamp(0, i32::from(u16::MAX)) as u16;
+    effective_width(w, term_w)
+}
 
 /// 純粋関数: サイドバーを描くか。`visible` (Ctrl+B で切り替える) が立っていても、
 /// セッション一覧の節は窓の幅が [`SESSIONS_MIN_TERM_W`] より狭ければ描かない
@@ -93,6 +119,9 @@ pub struct SidebarState {
     pub folded: RefCell<HashSet<String>>,
     /// 最後に見た前面のタブ (前面が替わったら、そのタブのグループを開く)。
     pub fold_seen_active: Cell<Option<usize>>,
+    /// 覚えた幅 (枠込み)。右の枠線をドラッグして離したときに替わる。描く幅は
+    /// [`effective_width`] で窓に合わせて詰める (これ自体は変えない)。
+    pub width: u16,
 }
 
 impl SidebarState {
@@ -112,6 +141,7 @@ impl SidebarState {
             term_w: Cell::new(0),
             folded: RefCell::new(HashSet::new()),
             fold_seen_active: Cell::new(None),
+            width: SIDEBAR_DEFAULT_W,
         }
     }
 
@@ -236,6 +266,7 @@ mod tests {
             term_w: Cell::new(0),
             folded: RefCell::new(HashSet::new()),
             fold_seen_active: Cell::new(None),
+            width: SIDEBAR_DEFAULT_W,
         }
     }
 
@@ -378,6 +409,54 @@ mod tests {
     }
 
     #[test]
+    fn effective_width_keeps_a_width_that_fits() {
+        assert_eq!(effective_width(SIDEBAR_DEFAULT_W, 160), 28);
+        assert_eq!(effective_width(40, 160), 40);
+        assert_eq!(effective_width(120, 160), 120, "ちょうど窓 − 40");
+    }
+
+    #[test]
+    fn effective_width_never_goes_below_16() {
+        assert_eq!(effective_width(3, 160), SIDEBAR_MIN_W);
+        assert_eq!(effective_width(0, 160), 16);
+        assert_eq!(effective_width(15, 160), 16);
+        assert_eq!(effective_width(16, 160), 16);
+    }
+
+    #[test]
+    fn effective_width_leaves_40_columns_to_the_panes() {
+        assert_eq!(effective_width(130, 160), 120);
+        assert_eq!(effective_width(u16::MAX, 100), 60);
+    }
+
+    /// 窓を狭めたときは描く幅だけ詰める (覚えた幅は呼ぶ側がそのまま持つ)。
+    /// 狭すぎて「窓 − 40」が 16 を切るときは 16 (下限のほうが勝つ)。
+    #[test]
+    fn effective_width_in_a_narrow_window_lets_the_minimum_win() {
+        assert_eq!(effective_width(60, 90), 50);
+        assert_eq!(effective_width(60, 50), 16);
+        assert_eq!(effective_width(28, 30), 16);
+        assert_eq!(effective_width(28, 0), 16, "描く前 (幅 0)");
+    }
+
+    /// ポインタの桁 (0 始まり) → 幅 = 桁 + 1 を範囲に収めたもの。
+    #[test]
+    fn width_for_pointer_is_column_plus_one_within_the_range() {
+        assert_eq!(width_for_pointer(27, 160), 28);
+        assert_eq!(width_for_pointer(39, 160), 40);
+        assert_eq!(width_for_pointer(3, 160), 16, "左へ引きすぎ");
+        assert_eq!(width_for_pointer(-5, 160), 16, "窓の外 (左)");
+        assert_eq!(width_for_pointer(159, 160), 120, "右へ引きすぎ = 窓 − 40");
+        assert_eq!(width_for_pointer(5000, 160), 120);
+    }
+
+    #[test]
+    fn a_new_sidebar_starts_at_the_default_width() {
+        assert_eq!(SIDEBAR_DEFAULT_W, 28);
+        assert_eq!(state().width, 28);
+    }
+
+    #[test]
     fn offset_is_zero_when_everything_fits() {
         let s = state();
         s.scroll_sessions(4);
@@ -386,7 +465,11 @@ mod tests {
 }
 
 // Version History
-// ver0.3 - 2026-12-12 - v0.1.64 P2: term_w (最後に描いた窓の幅・sessions_list_shown)・
+// ver0.4 - 2026-12-13 - v0.1.68: SidebarState.width (覚えた幅・既定 28 = SIDEBAR_DEFAULT_W を
+//                       ui/mod.rs の SIDEBAR_W から移した)・SIDEBAR_MIN_W (16)・PANE_KEEP_W (40)・
+//                       effective_width (描く幅 = 覚えた幅を 16〜窓 − 40 に詰める・下限が勝つ)・
+//                       width_for_pointer (枠線を離した桁 + 1 を範囲に収める)。
+// ver0.3 -2026-12-12 - v0.1.64 P2: term_w (最後に描いた窓の幅・sessions_list_shown)・
 //                       たたんだグループ (folded・窓ごと・保存しない)・toggle_fold /
 //                       unfold・open_group_of_new_front (前面が替わったらそのグループを開く)。
 // ver0.2 - 2026-12-12 - v0.1.63 P1: Section::Sessions を先頭 (既定の節) に足した

@@ -20,10 +20,9 @@ use crate::pane::grid::{Layout, SplitDir};
 use crate::pane::status::{status_marker, ClaudeStatus};
 use crate::pane::PaneId;
 use crate::sidebar::sessions::{self, Row as SessionRow, SessionSpec};
-use crate::sidebar::{claude_ctx, filetree, panelist, sessions_shown, sidebar_shown, Section};
-
-/// 左のサイドバーの幅 (枠込み)。v0.1.63 でセッション一覧のため 21 → 28。
-const SIDEBAR_W: u16 = 28;
+use crate::sidebar::{
+    claude_ctx, effective_width, filetree, panelist, sessions_shown, sidebar_shown, Section,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
@@ -35,6 +34,7 @@ pub fn draw(
     menu_rect: &mut Option<AppRect>,
     sessions_rect: &mut Option<AppRect>,
     group_rects: &mut Vec<(AppRect, String)>,
+    sidebar_border: &mut Option<AppRect>,
 ) {
     let size = frame.area();
     let theme = theme::default_theme();
@@ -44,8 +44,10 @@ pub fn draw(
     // セッション一覧 (Sessions の節) は窓が狭いと閉じた扱い (タブバーに戻す)。
     let shown = sidebar_shown(app.sidebar.visible, app.sidebar.active, size.width);
     let sessions = sessions_shown(app.sidebar.visible, app.sidebar.active, size.width);
+    // サイドバーの幅は覚えた幅 (右の枠線のドラッグで変わる) を窓に合わせて詰めたもの。
+    let sidebar_w = effective_width(app.sidebar.width, size.width);
     let cols = if shown {
-        vec![Constraint::Length(SIDEBAR_W), Constraint::Min(10)]
+        vec![Constraint::Length(sidebar_w), Constraint::Min(10)]
     } else {
         vec![Constraint::Min(10)]
     };
@@ -65,6 +67,7 @@ pub fn draw(
     group_rects.clear();
     *sidebar_file_rect = None;
     *sessions_rect = None;
+    *sidebar_border = sidebar_area.map(border_column);
     if let Some(area) = sidebar_area {
         draw_sidebar(
             app,
@@ -86,12 +89,56 @@ pub fn draw(
     draw_panes(app, frame, panes_area, pane_rects, &theme);
     draw_statusbar(app, frame, status_area, &theme);
 
+    // サイドバーの右の枠線を引いている最中: ポインタの桁にガイドの縦線を、
+    // サイドバーの上から下まで重ねる (幅は離したときに変わる)。メニューよりは下。
+    if let (Some(rs), Some(border)) = (app.sidebar_resize, *sidebar_border) {
+        draw_resize_guide(frame.buffer_mut(), rs.pointer_x, border, &theme);
+    }
+
     // コンテキストメニューは最後に描いて最前面に重ねる。実際に描いた矩形を
     // イベント側へ返し、マウスヒットテストは常に「画面に出ているもの」と
     // 一致させる (sidebar_file_rect と同じパターン)。
     *menu_rect = None;
     if let Some(menu) = &app.context_menu {
         *menu_rect = Some(draw_context_menu(menu, frame, size, &theme));
+    }
+}
+
+/// 純粋: サイドバーの矩形の右の枠線 (1 桁・上から下まで)。押して引くと幅を変える。
+fn border_column(area: Rect) -> AppRect {
+    AppRect {
+        x: i32::from(area.x) + i32::from(area.width) - 1,
+        y: i32::from(area.y),
+        w: 1,
+        h: i32::from(area.height),
+    }
+}
+
+/// サイドバーの幅を変えるガイドの縦線 (`theme.border_focused` の `│`) を、桁
+/// `pointer_x` (窓の中に収める) に `border` と同じ上下の範囲で重ねる。左隣が
+/// 2 桁の文字なら、縦線が隠れないようにその文字を空白に替える。
+fn draw_resize_guide(buf: &mut Buffer, pointer_x: i32, border: AppRect, theme: &theme::Theme) {
+    let area = buf.area;
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let x = pointer_x.clamp(
+        i32::from(area.x),
+        i32::from(area.x) + i32::from(area.width) - 1,
+    ) as u16;
+    let top = border.y.max(i32::from(area.y)) as u16;
+    let bottom = (border.y + border.h).min(i32::from(area.y) + i32::from(area.height)) as u16;
+    for y in top..bottom {
+        if x > area.x {
+            if let Some(left) = buf.cell_mut((x - 1, y)) {
+                if Span::raw(left.symbol()).width() > 1 {
+                    left.set_symbol(" ");
+                }
+            }
+        }
+        if let Some(cell) = buf.cell_mut((x, y)) {
+            cell.set_symbol("│").set_style(theme.border_focused);
+        }
     }
 }
 
@@ -1449,6 +1496,83 @@ mod tests {
         assert!(
             STATUS_HINT.contains("Ctrl+F:files  Alt+F:rename  Alt+C:hold  Ctrl+C×2:shell"),
             "{STATUS_HINT}"
+        );
+    }
+
+    #[test]
+    fn border_column_is_the_rightmost_column_from_top_to_bottom() {
+        let r = border_column(Rect::new(0, 0, 28, 40));
+        assert_eq!((r.x, r.y, r.w, r.h), (27, 0, 1, 40));
+    }
+
+    /// 1 回描いて、(バッファ, 枠線の矩形) を返す。
+    fn draw_once(app: &App, w: u16, h: u16) -> (Buffer, Option<AppRect>) {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut term = ratatui::Terminal::new(backend).unwrap();
+        let mut border = None;
+        term.draw(|f| {
+            draw(
+                app,
+                f,
+                &mut HashMap::new(),
+                &mut None,
+                &mut Vec::new(),
+                &mut None,
+                &mut None,
+                &mut Vec::new(),
+                &mut border,
+            )
+        })
+        .unwrap();
+        (term.backend().buffer().clone(), border)
+    }
+
+    /// v0.1.68: 覚えた幅で描き、枠線の矩形を返す。引いている間はガイドを重ねる
+    /// だけでサイドバーの幅は変えない。窓が狭いと描く幅だけ詰める。
+    #[test]
+    fn draw_uses_the_remembered_width_and_overlays_the_guide() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::for_test(dir.path().to_path_buf(), None);
+        app.sidebar.visible = true;
+        let (buf, border) = draw_once(&app, 160, 30);
+        assert_eq!(buf[(27, 0)].symbol(), "┐", "既定 28 桁");
+        assert_eq!(border.map(|r| (r.x, r.y, r.w, r.h)), Some((27, 0, 1, 30)));
+
+        app.sidebar.width = 40;
+        app.sidebar_resize = Some(crate::app::SidebarResize {
+            press_x: 39,
+            pointer_x: 60,
+        });
+        let (buf, border) = draw_once(&app, 160, 30);
+        assert_eq!(buf[(39, 0)].symbol(), "┐", "覚えた幅 40");
+        assert_eq!(border.map(|r| r.x), Some(39));
+        for y in 0..30 {
+            assert_eq!(buf[(60, y)].symbol(), "│", "ガイド y={y}");
+        }
+        assert_eq!(
+            buf[(60, 5)].fg,
+            theme::default_theme().border_focused.fg.unwrap()
+        );
+
+        // 窓を狭めたら描く幅だけ詰める (覚えた幅はそのまま)。90 桁未満でも
+        // Files の節なら出る (一覧はタブバーに戻る決まりのまま)。
+        app.sidebar_resize = None;
+        app.sidebar.active = Section::FileTree;
+        let (buf, border) = draw_once(&app, 70, 30);
+        assert_eq!(border.map(|r| r.x), Some(29), "70 − 40 = 30 桁");
+        assert_eq!(buf[(29, 0)].symbol(), "┐");
+        let (_, border) = draw_once(&app, 50, 30);
+        assert_eq!(
+            border.map(|r| r.x),
+            Some(15),
+            "50 − 40 = 10 は下限 16 が勝つ"
+        );
+        assert_eq!(app.sidebar.width, 40);
+        app.sidebar.active = Section::Sessions;
+        let (_, border) = draw_once(&app, 89, 30);
+        assert!(
+            border.is_none(),
+            "一覧は 90 桁未満でタブバーに戻る (枠線も無い)"
         );
     }
 

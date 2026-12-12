@@ -46,6 +46,9 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
     let mut sessions_rect: Option<Rect> = None;
     // 左の一覧のグループの見出しの矩形と名前 (押すと開閉)。
     let mut group_rects: Vec<(Rect, String)> = Vec::new();
+    // 左のサイドバーの右の枠線 (1 桁・上から下まで)。押して引くと幅を変える。
+    // サイドバーを出していないときは None。
+    let mut sidebar_border: Option<Rect> = None;
     // サイドバー表示遷移の検知用。非表示中 (とセッション一覧の節のあいだ) は
     // 2 秒 tick の git status walk を止めるため、木と git を使う節が出た瞬間に
     // ここで 1 回だけ即時 refresh する。
@@ -99,6 +102,7 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
                     &mut menu_rect,
                     &mut sessions_rect,
                     &mut group_rects,
+                    &mut sidebar_border,
                 )
             })?;
             if latency_trace_enabled() {
@@ -210,6 +214,7 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
                 &mut menu_rect,
                 sessions_rect,
                 &group_rects,
+                sidebar_border,
             )?;
             // 終了が確定した (Ctrl+Q / 最後のタブを閉じた) 直後はタブが 0 枚に
             // なり得る。以降の保留矢印フラッシュや tick は current_tab() を踏むので
@@ -483,7 +488,14 @@ fn sync_pane_sizes(app: &mut App, pane_rects: &HashMap<PaneId, Rect>) -> bool {
     let mut changed = false;
     for (pid, r) in pane_rects {
         if let Some(pane) = app.panes.get_mut(pid) {
-            changed |= pane.resize_if_changed(r.h.max(1) as u16, r.w.max(1) as u16);
+            let (rows, cols) = (r.h.max(1) as u16, r.w.max(1) as u16);
+            if pane.resize_if_changed(rows, cols) {
+                changed = true;
+                // 送り直しの回数を E2E が数える (サイドバーの幅は離したときの 1 回)。
+                if input_trace_enabled() {
+                    trace_append_line(&format!("pane_resize pane={pid} {rows}x{cols}"));
+                }
+            }
         }
     }
     changed
@@ -708,6 +720,7 @@ fn process_batch(
     menu_rect: &mut Option<Rect>,
     sessions_rect: Option<Rect>,
     group_rects: &[(Rect, String)],
+    sidebar_border: Option<Rect>,
 ) -> Result<()> {
     use crossterm::event::MouseEventKind;
     trace_input_batch(&events, app.pending_arrow.is_some());
@@ -818,14 +831,17 @@ fn process_batch(
                     menu_rect,
                     sessions_rect,
                     group_rects,
+                    sidebar_border,
                 );
             }
             Event::Resize(..) => {
                 // ホストリサイズは全ペインの再フロー (行の折り返し直し) を引き起こし、
                 // 選択の座標が指す内容が変わるため破棄する。メニューもアンカーが
-                // 新しい端末サイズの外を指し得るため閉じる。
+                // 新しい端末サイズの外を指し得るため閉じる。サイドバーの枠線を
+                // 引いている最中ならやめる (幅は変えない)。
                 app.selection = None;
                 app.context_menu = None;
+                app.sidebar_resize = None;
             }
             _ => {}
         }
@@ -1471,6 +1487,7 @@ fn handle_mouse(
     menu_rect: &mut Option<Rect>,
     sessions_rect: Option<Rect>,
     group_rects: &[(Rect, String)],
+    sidebar_border: Option<Rect>,
 ) {
     use crossterm::event::{MouseButton, MouseEventKind::*};
     let mx = me.column as i32;
@@ -1577,6 +1594,36 @@ fn handle_mouse(
         }
     }
 
+    // (0.4) サイドバーの右の枠線を引いている最中 (枠線の上の Down(Left) で開始・
+    // 下の (0.85)): Drag(Left) はガイドの縦線を動かすだけ、Up(Left) で幅を決める。
+    // try_forward より先に取るのは、ポインタがペインの上へ出たとき、press の無い
+    // Drag/Up がマウスモードの子へ流れないようにするため (タブの (0.3) と同じ)。
+    if let Some(rs) = app.sidebar_resize {
+        match me.kind {
+            Drag(MouseButton::Left) => {
+                app.sidebar_resize = Some(crate::app::SidebarResize {
+                    pointer_x: mx,
+                    ..rs
+                });
+                return;
+            }
+            Up(MouseButton::Left) => {
+                app.sidebar_resize = None;
+                // 押した桁で離した (動かしていない) なら何も変えない。
+                if mx != rs.press_x {
+                    let from = app.sidebar.width;
+                    let to = crate::sidebar::width_for_pointer(mx, app.sidebar.term_w.get());
+                    if app.set_sidebar_width(to) && input_trace_enabled() {
+                        trace_append_line(&format!("sidebar_width from={from} to={to}"));
+                    }
+                }
+                return;
+            }
+            // 別のボタン・ホイールなど: やめて (幅は変えない) 通常の処理へ。
+            _ => app.sidebar_resize = None,
+        }
+    }
+
     // (0.5) 右クリック → ローカルのコンテキストメニューを開く。マウスモードの
     // 子への転送 (try_forward) より先に横取りする。従来は Claude Code ペインで
     // 右クリックが子へ転送されて何も起きなかった。
@@ -1648,6 +1695,23 @@ fn handle_mouse(
             }
             return;
         }
+    }
+
+    // (0.85) サイドバーの右の枠線を左ボタンで押す → 幅の変更を始める (上の (0.4))。
+    // 枠線はペインの外だが、続く Drag/Up と同じく子へは流さない。
+    if matches!(me.kind, Down(MouseButton::Left))
+        && sidebar_border.is_some_and(|r| rect_contains(r, mx, my))
+    {
+        flush_pending_click(app);
+        app.tab_drag = None;
+        app.sidebar_resize = Some(crate::app::SidebarResize {
+            press_x: mx,
+            pointer_x: mx,
+        });
+        if input_trace_enabled() {
+            trace_append_line(&format!("sidebar_resize_start x={mx}"));
+        }
+        return;
     }
 
     // フォーカス先ペインの内側アプリがマウス報告を要求しているなら、
@@ -6179,6 +6243,264 @@ mod tests {
     }
 }
 
+/// v0.1.68: 左のサイドバーの右の枠線をドラッグして幅を変える。
+#[cfg(test)]
+mod sidebar_resize_tests {
+    use super::*;
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    /// 窓 160 桁・サイドバー 28 桁 (枠線は 27 桁目)・ペインは 29 桁目から。
+    const TERM_W: u16 = 160;
+
+    fn border() -> Rect {
+        Rect {
+            x: 27,
+            y: 0,
+            w: 1,
+            h: 40,
+        }
+    }
+
+    fn pane_rects() -> HashMap<PaneId, Rect> {
+        HashMap::from([(
+            1,
+            Rect {
+                x: 29,
+                y: 1,
+                w: 130,
+                h: 36,
+            },
+        )])
+    }
+
+    fn app_in(dir: &tempfile::TempDir) -> App {
+        let app = App::for_test(dir.path().to_path_buf(), Some(dir.path().join("ui.json")));
+        app.sidebar.term_w.set(TERM_W);
+        app
+    }
+
+    fn me(kind: MouseEventKind, col: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column: col,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    fn down(col: u16) -> MouseEvent {
+        me(MouseEventKind::Down(MouseButton::Left), col, 5)
+    }
+    fn drag(col: u16) -> MouseEvent {
+        me(MouseEventKind::Drag(MouseButton::Left), col, 5)
+    }
+    fn up(col: u16) -> MouseEvent {
+        me(MouseEventKind::Up(MouseButton::Left), col, 5)
+    }
+
+    fn send(app: &mut App, ev: MouseEvent) {
+        let mut tab_rects = Vec::new();
+        let mut menu_rect = None;
+        handle_mouse(
+            app,
+            ev,
+            &pane_rects(),
+            None,
+            &mut tab_rects,
+            &mut menu_rect,
+            None,
+            &[],
+            Some(border()),
+        );
+    }
+
+    fn saved_width(dir: &tempfile::TempDir) -> Option<u64> {
+        let text = std::fs::read_to_string(dir.path().join("ui.json")).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        v["sidebar_width"].as_u64()
+    }
+
+    fn a_selection() -> crate::app::Selection {
+        crate::app::Selection {
+            pane_id: 1,
+            anchor: (0, 0),
+            cursor: (5, 0),
+            dragging: false,
+            auto_scroll: 0,
+            alt: false,
+            grid_gen: 0,
+        }
+    }
+
+    /// 押す → 引く (ガイドだけ・幅はそのまま) → 離す (幅 = 桁 + 1・保存)。
+    #[test]
+    fn press_drag_release_sets_the_width_on_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_in(&dir);
+        send(&mut app, down(27));
+        assert_eq!(
+            app.sidebar_resize,
+            Some(crate::app::SidebarResize {
+                press_x: 27,
+                pointer_x: 27
+            })
+        );
+        send(&mut app, drag(33));
+        send(&mut app, drag(39));
+        assert_eq!(app.sidebar_resize.map(|r| r.pointer_x), Some(39));
+        assert_eq!(app.sidebar.width, 28, "引いている間は幅を変えない");
+        assert_eq!(saved_width(&dir), None, "引いている間は保存しない");
+        send(&mut app, up(39));
+        assert_eq!(app.sidebar_resize, None);
+        assert_eq!(app.sidebar.width, 40);
+        assert_eq!(saved_width(&dir), Some(40));
+    }
+
+    /// 離して幅が変わったら選択を捨てる (ペインの折り返しが変わるため)。
+    #[test]
+    fn a_new_width_clears_the_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_in(&dir);
+        send(&mut app, down(27));
+        app.selection = Some(a_selection());
+        send(&mut app, drag(39));
+        assert!(app.selection.is_some(), "引いている間は残す");
+        send(&mut app, up(39));
+        assert!(app.selection.is_none());
+    }
+
+    /// 押しただけで動かさずに離したら何も変えない (保存もしない・選択も残す)。
+    #[test]
+    fn press_and_release_without_moving_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_in(&dir);
+        app.selection = Some(a_selection());
+        send(&mut app, down(27));
+        send(&mut app, drag(27));
+        send(&mut app, up(27));
+        assert_eq!(app.sidebar_resize, None);
+        assert_eq!(app.sidebar.width, 28);
+        assert_eq!(saved_width(&dir), None);
+        assert!(app.selection.is_some());
+    }
+
+    #[test]
+    fn dragging_too_far_stops_at_16_and_at_the_window_minus_40() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_in(&dir);
+        send(&mut app, down(27));
+        send(&mut app, drag(3));
+        send(&mut app, up(3));
+        assert_eq!(app.sidebar.width, 16);
+        assert_eq!(saved_width(&dir), Some(16));
+        // (このテストは描かないので、枠線の矩形は 27 桁目のまま。)
+        send(&mut app, down(27));
+        send(&mut app, drag(159));
+        send(&mut app, up(159));
+        assert_eq!(app.sidebar.width, TERM_W - 40);
+        assert_eq!(saved_width(&dir), Some(120));
+    }
+
+    /// 押す・引く・離すは、ポインタがペインの上にあっても子へ流さない
+    /// (マウスモードの子へ送ると forward_or_swallow が last_forwarded_move を消す)。
+    #[test]
+    fn press_drag_release_never_reach_a_mouse_mode_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_in(&dir);
+        if let Ok(mut p) = app.panes[&1].parser.lock() {
+            p.process(b"\x1b[?1002h\x1b[?1006h");
+        }
+        // 確かめ方の確認: 枠線を押していなければ、ペインの上の Drag は子へ行く。
+        app.last_forwarded_move = Some((1, 0, 0));
+        send(&mut app, drag(60));
+        assert_eq!(
+            app.last_forwarded_move, None,
+            "前提: マウスモードの子へ流れる"
+        );
+
+        app.last_forwarded_move = Some((1, 0, 0));
+        send(&mut app, down(27));
+        send(&mut app, drag(60));
+        send(&mut app, up(60));
+        assert_eq!(app.last_forwarded_move, Some((1, 0, 0)), "子へ流れていない");
+        assert!(app.pending_mouse.is_none());
+        assert!(app.click_anchor.is_none());
+        assert!(!app.mouse_local_drag);
+        assert_eq!(app.sidebar.width, 61);
+    }
+
+    /// 引いている最中に別のボタン・ホイールが来たらやめる (幅は変えない)。
+    #[test]
+    fn another_button_or_the_wheel_cancels_the_drag() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_in(&dir);
+        send(&mut app, down(27));
+        send(&mut app, drag(39));
+        send(&mut app, me(MouseEventKind::ScrollDown, 39, 5));
+        assert_eq!(app.sidebar_resize, None);
+        send(&mut app, up(39));
+        assert_eq!(app.sidebar.width, 28);
+
+        send(&mut app, down(27));
+        send(&mut app, drag(39));
+        send(
+            &mut app,
+            me(MouseEventKind::Down(MouseButton::Right), 39, 5),
+        );
+        assert_eq!(app.sidebar_resize, None);
+        app.context_menu = None;
+        send(&mut app, up(39));
+        assert_eq!(app.sidebar.width, 28);
+        assert_eq!(saved_width(&dir), None);
+    }
+
+    /// 窓のリサイズが来たらやめる。
+    #[test]
+    fn a_window_resize_cancels_the_drag() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_in(&dir);
+        send(&mut app, down(27));
+        send(&mut app, drag(39));
+        let mut tab_rects = Vec::new();
+        let mut menu_rect = None;
+        process_batch(
+            &mut app,
+            vec![Event::Resize(150, 40)],
+            &pane_rects(),
+            None,
+            &mut tab_rects,
+            &mut menu_rect,
+            None,
+            &[],
+            Some(border()),
+        )
+        .unwrap();
+        assert_eq!(app.sidebar_resize, None);
+        send(&mut app, up(39));
+        assert_eq!(app.sidebar.width, 28);
+    }
+
+    /// 枠線の外を押しても始まらない。
+    #[test]
+    fn a_press_off_the_border_does_not_start_a_resize() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_in(&dir);
+        send(&mut app, down(26));
+        assert_eq!(app.sidebar_resize, None);
+        send(&mut app, down(28));
+        assert_eq!(app.sidebar_resize, None);
+    }
+
+    #[test]
+    fn set_sidebar_width_reports_a_change_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_in(&dir);
+        assert!(app.set_sidebar_width(40));
+        assert!(!app.set_sidebar_width(40));
+        assert_eq!(saved_width(&dir), Some(40));
+    }
+}
+
 // Version History
 // ver0.1 - 2026-05-21 - Honor vt100 row_wrapped() so soft-wrapped URLs survive
 //                       drag+Ctrl+C copy and Ctrl+click open without stray newlines
@@ -6431,3 +6753,12 @@ mod tests {
 //                        the status bar says 「ほかに対応が必要なタブはありません」 for 2 s.
 //                        Alt+Up/Down (tab switching) never enter the wheel phantom check
 //                        (is_plain_updown_press needs no modifiers) — test added.
+// ver0.35 - 2026-12-13 - v0.1.68: drag the sidebar's right border to change its width.
+//                        draw() reports the border column (sidebar_border) and
+//                        handle_mouse gets it: Down(Left) on it starts app.sidebar_resize
+//                        (0.85), Drag(Left) only moves the guide, Up(Left) sets the width
+//                        (sidebar::width_for_pointer, App::set_sidebar_width) unless the
+//                        pointer is back on the press column (0.4). Both are taken before
+//                        try_forward_mouse. Another button / the wheel / Event::Resize
+//                        cancel it. sync_pane_sizes traces "pane_resize pane=N RxC" and the
+//                        release "sidebar_width from=A to=B" with CCNEST_INPUT_TRACE.
