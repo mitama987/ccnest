@@ -808,8 +808,9 @@ fn tab_label_marked(
 }
 
 /// ステータスバーの下段のキー案内。幅が足りなければ右端で切れる (Paragraph のまま)。
-/// v0.1.67: `Alt+↑↓:tab  Alt+←→:🟨` を `Alt+F:rename` の前に足した。
-const STATUS_HINT: &str = "Ctrl+D:┃  Ctrl+E:━  Ctrl+T:tab  Ctrl+W:close  Ctrl+F:files  Alt+↑↓:tab  Alt+←→:🟨  Alt+F:rename  Alt+C:hold  Ctrl+C×2:shell  Ctrl+Q:quit";
+/// v0.1.67: `Alt+↑↓:tab  Alt+←→:🟨` を足した。v0.1.68: それを末尾へ移した (狭い窓で
+/// 右が切れても、前からの `Alt+C:hold`・`Ctrl+C×2:shell`・`Ctrl+Q:quit` が見えるように)。
+const STATUS_HINT: &str = "Ctrl+D:┃  Ctrl+E:━  Ctrl+T:tab  Ctrl+W:close  Ctrl+F:files  Alt+F:rename  Alt+C:hold  Ctrl+C×2:shell  Ctrl+Q:quit  Alt+↑↓:tab  Alt+←→:🟨";
 
 fn draw_statusbar(app: &App, frame: &mut Frame<'_>, area: Rect, theme: &theme::Theme) {
     let hint_text = STATUS_HINT;
@@ -1437,12 +1438,16 @@ mod tests {
     use super::*;
     use ratatui::layout::Rect;
 
-    /// v0.1.67: キー案内に Alt+↑↓ (全部のタブ) と Alt+←→ (🟨 のタブ) を、
-    /// Alt+F:rename の前に出す。
+    /// v0.1.67: キー案内に Alt+↑↓ (全部のタブ) と Alt+←→ (🟨 のタブ) を出す。
+    /// v0.1.68: 狭い窓で右が切れても前からの案内が見えるよう、末尾に置く。
     #[test]
-    fn status_hint_shows_alt_arrows_before_rename() {
+    fn status_hint_shows_alt_arrows_at_the_end() {
         assert!(
-            STATUS_HINT.contains("Ctrl+F:files  Alt+↑↓:tab  Alt+←→:🟨  Alt+F:rename"),
+            STATUS_HINT.ends_with("Ctrl+Q:quit  Alt+↑↓:tab  Alt+←→:🟨"),
+            "{STATUS_HINT}"
+        );
+        assert!(
+            STATUS_HINT.contains("Ctrl+F:files  Alt+F:rename  Alt+C:hold  Ctrl+C×2:shell"),
             "{STATUS_HINT}"
         );
     }
@@ -2754,3 +2759,6 @@ mod tests {
 //                        lines, the keyboard cursor still counts rows.
 // ver0.29 - 2026-12-13 - v0.1.67: the status bar hint (STATUS_HINT) shows
 //                        `Alt+↑↓:tab  Alt+←→:🟨` before `Alt+F:rename`.
+// ver0.30 - 2026-12-13 - v0.1.68: `Alt+↑↓:tab  Alt+←→:🟨` moved to the end of
+//                        STATUS_HINT (after `Ctrl+Q:quit`) so a narrow window still
+//                        shows the older hints.
