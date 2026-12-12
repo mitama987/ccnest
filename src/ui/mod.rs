@@ -2721,3 +2721,9 @@ mod tests {
 //                        draw() returns the list's rect (sessions_rect).
 //                        width_of / ellipsize_left / ellipsize_right are
 //                        pub(crate) for sidebar::sessions.
+// ver0.27 - 2026-12-12 - Session groups (v0.1.64 P2): draw() records the terminal width
+//                        (SidebarState::term_w) and returns the group headers' rects
+//                        (group_rects); draw_sessions draws session_entries() through
+//                        sessions::build_list (header rows in theme.session_header, the held
+//                        header grey) and opens the front tab's group when the front changes.
+//                        Context-menu labels are Cow.

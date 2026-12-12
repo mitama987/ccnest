@@ -6344,3 +6344,11 @@ mod tests {
 //                        it (SidebarState::wants_data). Enter on a session row switches to
 //                        that tab; Ctrl+1 starts the cursor on the front tab's row; Ctrl+F
 //                        from the list opens Files and Ctrl+F again returns to the list.
+// ver0.32 - 2026-12-12 - Session groups (v0.1.64 P2): right-click on a row of the sessions list
+//                        opens the group menu (open_tab_context_menu, execute_menu_action for
+//                        MenuTarget::Tab); a click on a group header folds / unfolds it
+//                        (group_at over group_rects); the new-group name is committed through
+//                        apply_rename_outcome (naming_group). The Sessions section's cursor and
+//                        Enter walk session_entries (headers included). Ctrl+1 / FocusSidebar
+//                        no longer focus a sessions list hidden in a window < 90 cells
+//                        (sidebar_focus_allowed).

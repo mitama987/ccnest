@@ -2824,3 +2824,11 @@ mod tests {
 //                        quit_confirm_enabled() (CCNEST_QUIT_CONFIRM=off), App::press_quit()
 //                        and last_quit_press. A notice now stores its deadline
 //                        (set_notice = now + NOTICE_TTL, set_notice_until, notice_expired).
+// ver0.29 - 2026-12-12 - Session groups (v0.1.64 P2): Tab.topic / ClosedTab.topic (read from
+//                        tab_groups on open, --resume, --add, carried by Ctrl+Shift+T);
+//                        tab_order() follows the grouped order (sidebar::sessions::grouped)
+//                        while the sessions list is shown; session_groups / session_entries /
+//                        tab_needs_attention / group_names; set_tab_topic (saves by "user");
+//                        begin_new_group + naming_group; ContextMenu.target (MenuTarget::Pane /
+//                        Tab), MenuItem.label Cow, MenuAction MoveToGroup / NewGroup / Ungroup
+//                        and tab_menu_items().
