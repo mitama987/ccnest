@@ -992,11 +992,20 @@ fn draw_sessions(
     let active_row = rows
         .iter()
         .position(|r| matches!(r, SessionRow::Tab { tab_idx, .. } if *tab_idx == app.active_tab));
-    let offset = app.sidebar.sessions_offset(active_row, rows.len(), height);
+    // 見出しの上に 1 行あける (v0.1.66)。スクロールは描く行の単位で数える。
+    let lines = sessions::visual_lines(&rows);
+    let total = lines.last().map_or(0, |l| l + 1);
+    let offset = app
+        .sidebar
+        .sessions_offset(active_row.map(|r| lines[r]), total, height);
     let cursor_row = (app.sidebar_focused).then(|| app.sidebar.cursor());
 
-    for (k, row) in rows.iter().enumerate().skip(offset).take(height) {
-        let y = area.y + (k - offset) as u16;
+    for (k, row) in rows.iter().enumerate() {
+        let line = lines[k];
+        if line < offset || line >= offset + height {
+            continue;
+        }
+        let y = area.y + (line - offset) as u16;
         let rect = Rect {
             x: area.x,
             y,
@@ -2727,3 +2736,6 @@ mod tests {
 //                        sessions::build_list (header rows in theme.session_header, the held
 //                        header grey) and opens the front tab's group when the front changes.
 //                        Context-menu labels are Cow.
+// ver0.28 - 2026-12-12 - v0.1.66: draw_sessions leaves one blank line above each group
+//                        header (sessions::visual_lines); the scroll offset counts drawn
+//                        lines, the keyboard cursor still counts rows.

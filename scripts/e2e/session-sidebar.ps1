@@ -344,7 +344,8 @@ try {
     DumpSide $s
     Check ($s[$hs].Side -match "^$FOLD spike \(3\)\s+\S{1,2}2$") "the header reads '$FOLD spike (3) ... 2': '$($s[$hs].Side)'"
     Check ((RowNamed $s 'alpha') -lt 0 -and (RowNamed $s 'cc') -lt 0 -and (RowNamed $s 'bravo') -lt 0) "its 3 rows are gone"
-    Check ((HeaderOf $s 'dance') -eq $hs + 1) "dance comes right below"
+    # v0.1.66: one blank line above each header, so dance is 2 lines below the folded spike.
+    Check ((HeaderOf $s 'dance') -eq $hs + 2 -and $s[$hs + 1].Side.Trim() -eq '') "dance comes below one blank line (the line between: '$($s[$hs + 1].Side)')"
     # 前面は delta (新しいグループの入力で前面になった)。並びは alpha, cc, bravo, delta, echo。
     $s = Send $h.Cc 'altleft|sleep:300'
     DumpSide $s
