@@ -19,7 +19,11 @@ use crate::claude::usage::{UsageLabel, UsageLevel};
 use crate::pane::grid::{Layout, SplitDir};
 use crate::pane::status::{status_marker, ClaudeStatus};
 use crate::pane::PaneId;
-use crate::sidebar::{claude_ctx, filetree, panelist, Section};
+use crate::sidebar::sessions::{self, Row as SessionRow, SessionSpec};
+use crate::sidebar::{claude_ctx, filetree, panelist, sessions_shown, sidebar_shown, Section};
+
+/// 左のサイドバーの幅 (枠込み)。v0.1.63 でセッション一覧のため 21 → 28。
+const SIDEBAR_W: u16 = 28;
 
 pub fn draw(
     app: &App,
@@ -28,12 +32,16 @@ pub fn draw(
     sidebar_file_rect: &mut Option<AppRect>,
     tab_rects: &mut Vec<(AppRect, usize)>,
     menu_rect: &mut Option<AppRect>,
+    sessions_rect: &mut Option<AppRect>,
 ) {
     let size = frame.area();
     let theme = theme::default_theme();
 
-    let cols = if app.sidebar.visible {
-        vec![Constraint::Length(21), Constraint::Min(10)]
+    // セッション一覧 (Sessions の節) は窓が狭いと閉じた扱い (タブバーに戻す)。
+    let shown = sidebar_shown(app.sidebar.visible, app.sidebar.active, size.width);
+    let sessions = sessions_shown(app.sidebar.visible, app.sidebar.active, size.width);
+    let cols = if shown {
+        vec![Constraint::Length(SIDEBAR_W), Constraint::Min(10)]
     } else {
         vec![Constraint::Min(10)]
     };
@@ -42,19 +50,33 @@ pub fn draw(
         .constraints(cols)
         .split(size);
 
-    let (sidebar_area, main_area) = if app.sidebar.visible {
+    let (sidebar_area, main_area) = if shown {
         (Some(chunks[0]), chunks[1])
     } else {
         (None, chunks[0])
     };
 
+    // タブの当たり判定は、タブバーかセッション一覧のどちらか描いた方が入れる。
+    tab_rects.clear();
     *sidebar_file_rect = None;
+    *sessions_rect = None;
     if let Some(area) = sidebar_area {
-        draw_sidebar(app, frame, area, &theme, sidebar_file_rect);
+        draw_sidebar(
+            app,
+            frame,
+            area,
+            &theme,
+            sidebar_file_rect,
+            tab_rects,
+            sessions_rect,
+        );
     }
 
-    let (tabbar_area, panes_area, status_area) = main_layout(main_area);
-    draw_tabbar(app, frame, tabbar_area, &theme, tab_rects);
+    // 一覧を出しているあいだはタブバーを描かず、その 1 行をペインへ返す。
+    let (tabbar_area, panes_area, status_area) = main_layout(main_area, !sessions);
+    if !sessions {
+        draw_tabbar(app, frame, tabbar_area, &theme, tab_rects);
+    }
     draw_panes(app, frame, panes_area, pane_rects, &theme);
     draw_statusbar(app, frame, status_area, &theme);
 
@@ -71,11 +93,13 @@ pub fn draw(
 /// ペイン領域 (残り全部) / ステータスバー 2 行。返り値は
 /// (タブバー, ペイン領域, ステータスバー)。タブバーとペインの間に空き行は
 /// 入れない (v0.1.16 で 1 行空けたが、本人の判断で v0.1.18 に撤回)。
-fn main_layout(area: Rect) -> (Rect, Rect, Rect) {
+/// `tabbar = false` (左にセッション一覧を出している) ならタブバーは 0 行で、
+/// その 1 行もペインに回す。
+fn main_layout(area: Rect, tabbar: bool) -> (Rect, Rect, Rect) {
     let vert = LLayout::default()
         .direction(LDir::Vertical)
         .constraints([
-            Constraint::Length(1),
+            Constraint::Length(u16::from(tabbar)),
             Constraint::Min(3),
             Constraint::Length(2),
         ])
@@ -386,12 +410,12 @@ impl StatusLayout {
     }
 }
 
-fn width_of(s: &str) -> usize {
+pub(crate) fn width_of(s: &str) -> usize {
     unicode_width::UnicodeWidthStr::width(s)
 }
 
 /// 末尾を残して先頭を `…` で詰める (パスは末尾のディレクトリ名が重要)。
-fn ellipsize_left(s: &str, max: usize) -> String {
+pub(crate) fn ellipsize_left(s: &str, max: usize) -> String {
     if width_of(s) <= max {
         return s.to_string();
     }
@@ -418,7 +442,7 @@ fn ellipsize_left(s: &str, max: usize) -> String {
 }
 
 /// 先頭を残して末尾を `…` で詰める。
-fn ellipsize_right(s: &str, max: usize) -> String {
+pub(crate) fn ellipsize_right(s: &str, max: usize) -> String {
     if width_of(s) <= max {
         return s.to_string();
     }
@@ -818,6 +842,8 @@ fn draw_sidebar(
     area: Rect,
     theme: &theme::Theme,
     sidebar_file_rect: &mut Option<AppRect>,
+    tab_rects: &mut Vec<(AppRect, usize)>,
+    sessions_rect: &mut Option<AppRect>,
 ) {
     let border_style = if app.sidebar_focused {
         theme.border_focused
@@ -851,8 +877,21 @@ fn draw_sidebar(
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), v[0]);
 
+    if app.sidebar.active == Section::Sessions {
+        *sessions_rect = Some(AppRect {
+            x: v[1].x as i32,
+            y: v[1].y as i32,
+            w: v[1].width as i32,
+            h: v[1].height as i32,
+        });
+        draw_sessions(app, frame, v[1], theme, tab_rects);
+        return;
+    }
+
     // Body
     let lines: Vec<Line> = match app.sidebar.active {
+        // 上の draw_sessions で描いて戻っている。
+        Section::Sessions => Vec::new(),
         Section::FileTree => {
             // クリック→行→ノード対応のため、Files 描画域 (v[1]) を保存。
             *sidebar_file_rect = Some(AppRect {
@@ -897,6 +936,89 @@ fn draw_sidebar(
         .collect();
 
     frame.render_widget(Paragraph::new(body), v[1]);
+}
+
+/// サイドバーの Sessions の節: この窓のタブを 1 本 1 行で、タブバーと同じ順
+/// (`App::tab_order`) に上から並べる。描いた行の矩形をタブバーと同じ `tab_rects` に
+/// 入れるので、クリック (切り替え・ダブルクリックで名前・中クリックで閉じる) は
+/// `event.rs` のタブバーの処理がそのまま効く。行が入りきらなければスクロールする
+/// (前面のタブの行が見える位置へ合わせ、ホイールでも動く)。
+fn draw_sessions(
+    app: &App,
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: &theme::Theme,
+    tab_rects: &mut Vec<(AppRect, usize)>,
+) {
+    let order = app.tab_order();
+    let specs: Vec<SessionSpec> = order
+        .iter()
+        .map(|&i| {
+            let tab = &app.tabs[i];
+            let (has_claude, status) = app.tab_status(tab);
+            SessionSpec {
+                tab_idx: i,
+                marker: tab_marker(tab.held, has_claude, status),
+                name: shown_tab_name(
+                    tab.user_title.as_deref(),
+                    app.panes.get(&tab.focused).and_then(|p| p.task.as_deref()),
+                )
+                .unwrap_or(&tab.title),
+                renaming: if i == app.active_tab {
+                    app.renaming_tab.as_deref()
+                } else {
+                    None
+                },
+            }
+        })
+        .collect();
+    let width = area.width as usize;
+    let rows = sessions::build_rows(&specs, width);
+    let height = area.height as usize;
+    let active_row = order.iter().position(|&i| i == app.active_tab);
+    let offset = app.sidebar.sessions_offset(active_row, rows.len(), height);
+    let cursor_row = (app.sidebar_focused).then(|| app.sidebar.cursor());
+
+    for (k, row) in rows.iter().enumerate().skip(offset).take(height) {
+        let SessionRow::Tab { tab_idx, label } = row;
+        let tab = &app.tabs[*tab_idx];
+        let active = *tab_idx == app.active_tab;
+        // 色はタブバーに合わせる (前面 = 白の帯・保留 = 灰色)。前面の帯は行の
+        // 端まで伸ばす。名前の入力を始めた直後は選択色の帯。
+        let style = if active && app.renaming_tab.is_some() && app.rename_fresh {
+            theme.tab_rename_selected
+        } else if active {
+            theme.tab_active
+        } else if tab.held {
+            theme.tab_held
+        } else {
+            theme.tab_inactive
+        };
+        let pad = width.saturating_sub(width_of(label));
+        let line = Line::from(Span::styled(format!("{label}{}", " ".repeat(pad)), style));
+        let line = if cursor_row == Some(k) {
+            cursor::highlight(line, theme)
+        } else {
+            line
+        };
+        let y = area.y + (k - offset) as u16;
+        let rect = Rect {
+            x: area.x,
+            y,
+            width: area.width,
+            height: 1,
+        };
+        frame.render_widget(Paragraph::new(line), rect);
+        tab_rects.push((
+            AppRect {
+                x: area.x as i32,
+                y: y as i32,
+                w: area.width as i32,
+                h: 1,
+            },
+            *tab_idx,
+        ));
+    }
 }
 
 fn file_tree_row<'a>(node: &filetree::FileNode, depth: usize, theme: &theme::Theme) -> Line<'a> {
@@ -1671,7 +1793,7 @@ mod tests {
             width: 100,
             height: 30,
         };
-        let (tabbar, panes, status) = main_layout(area);
+        let (tabbar, panes, status) = main_layout(area, true);
         assert_eq!(
             tabbar,
             Rect {
@@ -1694,6 +1816,24 @@ mod tests {
         );
     }
 
+    /// 左にセッション一覧を出しているあいだはタブバーが 0 行で、その 1 行は
+    /// ペインに回る (ペインの枠が一番上の行から始まる)。
+    #[test]
+    fn main_layout_without_tabbar_gives_the_row_to_the_panes() {
+        let area = Rect {
+            x: 28,
+            y: 0,
+            width: 100,
+            height: 30,
+        };
+        let (tabbar, panes, status) = main_layout(area, false);
+        assert_eq!(tabbar.height, 0);
+        assert_eq!((panes.y, panes.height), (0, 28));
+        assert_eq!((status.y, status.height), (28, 2));
+        let (_, with_bar, _) = main_layout(area, true);
+        assert_eq!(panes.height, with_bar.height + 1);
+    }
+
     /// 領域は重ならず、上から順に隙間なく並ぶ (空き行なし)。
     #[test]
     fn main_layout_rows_are_contiguous_at_various_heights() {
@@ -1704,10 +1844,12 @@ mod tests {
                 width: 80,
                 height: h,
             };
-            let (tabbar, panes, status) = main_layout(area);
-            assert_eq!(panes.y, tabbar.y + tabbar.height, "h={h}");
-            assert_eq!(status.y, panes.y + panes.height, "h={h}");
-            assert_eq!(status.y + status.height, h, "h={h}");
+            for bar in [true, false] {
+                let (tabbar, panes, status) = main_layout(area, bar);
+                assert_eq!(panes.y, tabbar.y + tabbar.height, "h={h}");
+                assert_eq!(status.y, panes.y + panes.height, "h={h}");
+                assert_eq!(status.y + status.height, h, "h={h}");
+            }
         }
     }
 

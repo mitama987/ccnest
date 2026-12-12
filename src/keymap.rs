@@ -79,6 +79,7 @@ pub fn resolve(ev: &KeyEvent, sidebar_focused: bool) -> Action {
             KeyCode::Char('2') => return Action::SidebarSection(1),
             KeyCode::Char('3') => return Action::SidebarSection(2),
             KeyCode::Char('4') => return Action::SidebarSection(3),
+            KeyCode::Char('5') => return Action::SidebarSection(4),
             // Pane focus on Ctrl+arrow.
             KeyCode::Left => return Action::FocusLeft,
             KeyCode::Right => return Action::FocusRight,
@@ -162,6 +163,32 @@ mod tests {
         // Alt+V はそのまま子へ通す (Claude Code の画像ペースト)。
         assert_eq!(
             resolve(&KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT), false),
+            Action::PassThrough
+        );
+    }
+
+    /// Ctrl+1..Ctrl+5 = サイドバーの節 (Sessions / Files / Claude / Git / Panes)。
+    #[test]
+    fn ctrl_digits_jump_to_the_five_sidebar_sections() {
+        for (c, idx) in [('1', 0), ('2', 1), ('3', 2), ('4', 3), ('5', 4)] {
+            assert_eq!(
+                resolve(
+                    &KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL),
+                    false
+                ),
+                Action::SidebarSection(idx)
+            );
+            assert_eq!(
+                crate::sidebar::Section::all()[idx as usize] as u8,
+                idx,
+                "{c}"
+            );
+        }
+        assert_eq!(
+            resolve(
+                &KeyEvent::new(KeyCode::Char('6'), KeyModifiers::CONTROL),
+                false
+            ),
             Action::PassThrough
         );
     }
@@ -368,3 +395,6 @@ mod tests {
 // ver0.2 - 2026-11-21 - Alt+C (c or C, without Ctrl) resolves to
 //                       Action::ToggleHoldTab: put the front tab on hold / take
 //                       it off hold.
+// ver0.3 - 2026-12-12 - Ctrl+5 resolves to Action::SidebarSection(4): the
+//                       sidebar gained Sessions as its first section (v0.1.63),
+//                       so Ctrl+1..Ctrl+5 = Sessions / Files / Claude / Git / Panes.
