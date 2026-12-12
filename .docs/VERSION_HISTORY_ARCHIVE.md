@@ -5,6 +5,29 @@
 
 ---
 
+## 2026-12-13 — 見出しの 🟨 の数を消す・Alt+↑↓／Alt+←→ の役割分け（P1・v0.1.67）
+
+ブランチ: `feature/alt-arrow-nav`（main `639212d`＝v0.1.66 から）
+
+### 背景
+ユーザーのスクショ（左のセッション一覧・v0.1.66）から。①グループの見出しの右端の「🟨1」が変な所にある → 見出しから消す（ユーザー決定）。②タブの切り替えを Alt+↑↓ に、Alt+←→ は 🟨（対応が必要）のタブだけに飛ぶ（🟢 には止まらない）。左メニューの幅のドラッグ（P2・v0.1.68）は別の担当。
+
+### 変更
+- `src/sidebar/sessions.rs`: `header_label` を `▾ Spike`／たたむと `▸ 雑務 (3)` だけに（右寄せの `🟨N` と `HEADER_RIGHT_PAD` を削除・幅に入らない名前は今までどおり末尾 `…`・たたんだときの件数は残す）。`Entry::Header`・`Row::Header`・`entries()` から `attention` を外した
+- `src/app.rs`: `session_entries` から 🟨 の数え上げを外した。純粋関数 `neighbor_matching(order, active, dir, pred)`（`active` から `dir` の向きに進み、端で回り、自分以外で `pred` が真の最初のタブ・無ければ None）と `App::next_attention_tab(dir)`（`pred` = `tab_needs_attention`＝保留と claude なしは対象外）
+- `src/keymap.rs`: `Alt+↑/↓` = `PrevTab`/`NextTab`、`Alt+←/→` = 新しい `PrevAttentionTab`/`NextAttentionTab`。`Ctrl+Tab`／`Ctrl+Shift+Tab` はそのまま。サイドバーのフォーカス中も同じ
+- `src/event.rs`: 新しい 2 つの Action を `next_attention_tab` へ。動けなければ「ほかに対応が必要なタブはありません」を 2 秒（`set_notice_until`）。Alt 付きの ↑↓ はホイールの偽矢印の判定（`is_plain_updown_press` は修飾なしだけ）に入らないことをテストで確認（直す所は無し）。`NextTab`／`PrevTab` を特別扱いしている所はほかに無かった（名前の入力中・メニュー表示中は全部のキーを先に取る）
+- `src/ui/mod.rs`: ステータスバーのキー案内を `STATUS_HINT` に出し、`Alt+↑↓:tab  Alt+←→:🟨` を `Alt+F:rename` の前に足した（幅が足りなければ右端で切れる＝今までどおり）
+- `README.md`・`docs/index.html`: キーの表・説明・Windows Terminal の注意書き（WT の Alt+矢印は 4 つとも「ペイン間の移動」）
+- E2E: `dblclick-rename-tab.ps1` の内側に `altup`／`altdown`（VK_UP 0x26／VK_DOWN 0x28・LEFT_ALT|ENHANCED_KEY）。タブの切り替えに Alt+←→ を使っていた `session-sidebar.ps1`・`hold-sleep.ps1`・`park-working-tabs.ps1`・`pane-size-resync.ps1`（トレースの `Key\(Left` も `Key\(Up` に）・`unseen-turn-end.ps1` を Alt+↑↓ に。`session-sidebar.ps1` の P3／P4／P5 は「見出しは名前だけ（🟨 が無い）」に。新しい `scripts/e2e/alt-arrow-nav.ps1`
+
+### テスト
+- 単体: `alt_up_down_switch_tabs_and_alt_left_right_jump_to_attention_tabs`・`neighbor_matching_skips_tabs_that_do_not_match_and_wraps`・`neighbor_matching_is_none_without_another_match`・`alt_updown_skips_the_wheel_phantom_check_and_switches_tabs`・`status_hint_shows_alt_arrows_before_rename`・`header_label_open_is_the_name_only`・`header_label_folded_shows_the_count_only`（既存の見出しのテストは新しい形に）
+- E2E: `alt-arrow-nav.ps1` 19 項目 PASS。回帰: `session-sidebar` 50・`hold-tab` 28・`park-working-tabs` 21・`drag-reorder-tab` 18・`dblclick-rename-tab` 29・`tab-shrink` 15・`pane-size-resync` 19・`unseen-turn-end` 11・`hold-sleep` 38、すべて PASS（FAIL 0）
+- `cargo test` 705 + 9 件 ok（1 件 ignored）・`cargo clippy --all-targets` は ccnest のコードの警告 0（vendor の vt100 と Cargo.toml の未使用依存の警告は前から）
+
+---
+
 ## 2026-12-12 — セッション一覧: 見出しの上に 1 行あける（v0.1.66）
 
 ブランチ: `feature/session-list-gap`
