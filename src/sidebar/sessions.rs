@@ -1,8 +1,183 @@
 //! 左のサイドバーの「Sessions」節: この窓のタブ (セッション) を 1 本 1 行で
 //! 縦に並べる。ここは行の文字と並べ方だけを決める純粋関数 (描画・クリックの
 //! 当たり判定は `ui::draw_sidebar` / `event.rs`)。
+//!
+//! v0.1.64 (P2): タブをグループ (`Tab::topic`・`tab_groups`) ごとにまとめ、
+//! グループの頭に見出しの行 (`▾ Spike  🟨2` / たたむと `▸ 雑務 (4)  🟨3`) を置く。
+//! グループが 1 つも無い (全部が未分類で保留も無い) ときは見出しを出さない。
 
+use crate::app::TabGroup;
 use crate::ui::{ellipsize_left, ellipsize_right, width_of};
+
+/// 単発の用事をまとめるグループ。名前の付いたグループより下に置く。
+pub const MISC_GROUP: &str = "雑務";
+/// グループの無いタブの見出し。
+pub const UNGROUPED: &str = "未分類";
+/// 保留 (Alt+C) のタブの見出し。グループに関係なくいちばん下。
+pub const HELD_GROUP: &str = "保留";
+
+/// 一覧でタブが入る所 (グループ)。並べる順は Named (最初に出た順) → Misc →
+/// Ungrouped → Held。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Bucket {
+    /// 名前の付いたグループ (案件・製品)。
+    Named(String),
+    /// 「雑務」。
+    Misc,
+    /// グループが無い。
+    Ungrouped,
+    /// 保留のタブ (グループに関係なく)。
+    Held,
+}
+
+impl Bucket {
+    /// 見出しに出す名前。たたんだ状態を覚えるときの鍵にも使う。
+    pub fn name(&self) -> &str {
+        match self {
+            Bucket::Named(n) => n,
+            Bucket::Misc => MISC_GROUP,
+            Bucket::Ungrouped => UNGROUPED,
+            Bucket::Held => HELD_GROUP,
+        }
+    }
+
+    /// 並べる順の段 (Named は同じ段の中で最初に出た順)。
+    fn rank(&self) -> u8 {
+        match self {
+            Bucket::Named(_) => 0,
+            Bucket::Misc => 1,
+            Bucket::Ungrouped => 2,
+            Bucket::Held => 3,
+        }
+    }
+}
+
+/// 純粋関数: タブの入るグループ。保留はグループより優先 (保留を外せば元の
+/// グループへ戻る)。空・「未分類」はグループなし、「雑務」は雑務。
+pub fn bucket_of(topic: Option<&str>, held: bool) -> Bucket {
+    if held {
+        return Bucket::Held;
+    }
+    match topic.map(str::trim).filter(|t| !t.is_empty()) {
+        None => Bucket::Ungrouped,
+        Some(t) if t == UNGROUPED => Bucket::Ungrouped,
+        Some(t) if t == MISC_GROUP => Bucket::Misc,
+        Some(t) => Bucket::Named(t.to_string()),
+    }
+}
+
+/// 純粋関数: グループごとのタブ (グループを並べる順・グループの中を並べる順)。
+/// `slots[i]` = タブ i の (グループ, 組)。グループは名前の付いたものが最初に
+/// 出た順 (タブ番号の順で最初に出た所) → 雑務 → 未分類 → 保留。グループの中は
+/// 🟨 (`TabGroup::Left`) が上、🟢 (`TabGroup::Working`) が下、同じ組の中は
+/// タブ番号の順。タブの無いグループは出さない。
+pub fn grouped(slots: &[(Bucket, TabGroup)]) -> Vec<(Bucket, Vec<usize>)> {
+    let mut groups: Vec<(Bucket, Vec<usize>)> = Vec::new();
+    for (i, (bucket, _)) in slots.iter().enumerate() {
+        match groups.iter_mut().find(|(b, _)| b == bucket) {
+            Some((_, tabs)) => tabs.push(i),
+            None => groups.push((bucket.clone(), vec![i])),
+        }
+    }
+    // sort_by_key は安定 = 名前の付いたグループは最初に出た順のまま。
+    groups.sort_by_key(|(b, _)| b.rank());
+    for (_, tabs) in &mut groups {
+        tabs.sort_by_key(|i| slots[*i].1);
+    }
+    groups
+}
+
+/// 純粋関数: 見出しを出すか。全部が未分類 (保留も無い) なら出さない (P1 と同じ見た目)。
+pub fn has_groups(groups: &[(Bucket, Vec<usize>)]) -> bool {
+    groups.iter().any(|(b, _)| *b != Bucket::Ungrouped)
+}
+
+/// 純粋関数: [`grouped`] をタブ番号の 1 列にする (`App::tab_order`・Alt+←→ の順)。
+pub fn flatten(groups: &[(Bucket, Vec<usize>)]) -> Vec<usize> {
+    groups.iter().flat_map(|(_, t)| t.iter().copied()).collect()
+}
+
+/// 一覧の 1 行の中身 (文字はまだ作らない。キー操作と描画で共用)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entry {
+    /// グループの見出し。`count` = タブの数、`attention` = そのうち 🟨 の数。
+    Header {
+        bucket: Bucket,
+        count: usize,
+        attention: usize,
+        folded: bool,
+    },
+    /// タブの行 (タブ番号)。
+    Tab(usize),
+}
+
+/// 純粋関数: 一覧の行の並び。見出しを出さないとき ([`has_groups`] が偽) は
+/// タブの行だけ。たたんだグループ (`folded(bucket)`) は見出しだけ。
+/// `attention(i)` = タブ i が 🟨 か。
+pub fn entries(
+    groups: &[(Bucket, Vec<usize>)],
+    attention: impl Fn(usize) -> bool,
+    folded: impl Fn(&Bucket) -> bool,
+) -> Vec<Entry> {
+    if !has_groups(groups) {
+        return flatten(groups).into_iter().map(Entry::Tab).collect();
+    }
+    let mut out = Vec::new();
+    for (bucket, tabs) in groups {
+        let is_folded = folded(bucket);
+        out.push(Entry::Header {
+            bucket: bucket.clone(),
+            count: tabs.len(),
+            attention: tabs.iter().filter(|i| attention(**i)).count(),
+            folded: is_folded,
+        });
+        if !is_folded {
+            out.extend(tabs.iter().map(|i| Entry::Tab(*i)));
+        }
+    }
+    out
+}
+
+/// 見出しの開閉の印 (ファイルの木と同じ字・1 桁)。
+const OPEN_MARK: &str = "\u{25be}";
+const FOLDED_MARK: &str = "\u{25b8}";
+/// 🟨 の件数の右に空ける桁 (行の端にくっつけない)。
+const HEADER_RIGHT_PAD: usize = 1;
+
+/// 純粋関数: 見出しの行の文字 (幅 `width` にちょうど収める)。開いていると
+/// `▾ Spike` + 右寄せの `🟨2`、たたむと `▸ 雑務 (4)` + 右寄せの `🟨3`。
+/// 🟨 が 0 なら右の件数は出さない。名前は幅に入らなければ末尾を `…` にする
+/// (たたんだときの件数 `(4)` は残す)。
+pub fn header_label(
+    name: &str,
+    count: usize,
+    attention: usize,
+    folded: bool,
+    width: usize,
+) -> String {
+    let mark = if folded { FOLDED_MARK } else { OPEN_MARK };
+    let right = if attention > 0 {
+        format!("\u{1f7e8}{attention}{}", " ".repeat(HEADER_RIGHT_PAD))
+    } else {
+        String::new()
+    };
+    let suffix = if folded {
+        format!(" ({count})")
+    } else {
+        String::new()
+    };
+    let head = format!("{mark} ");
+    // 名前と右の件数の間は 1 桁以上空ける。
+    let gap = usize::from(!right.is_empty());
+    let room = width.saturating_sub(width_of(&head) + width_of(&suffix) + width_of(&right) + gap);
+    let left = format!("{head}{}{suffix}", ellipsize_right(name, room));
+    let pad = width.saturating_sub(width_of(&left) + width_of(&right));
+    let mut label = format!("{left}{}{right}", " ".repeat(pad));
+    if width_of(&label) > width {
+        label = ellipsize_right(&label, width);
+    }
+    label
+}
 
 /// 一覧に並べる 1 本ぶんの材料 (`ui::draw_sidebar` が App から集める)。
 /// 並べる順 (`App::tab_order`) のまま渡す。
@@ -18,10 +193,47 @@ pub struct SessionSpec<'a> {
     pub renaming: Option<&'a str>,
 }
 
-/// 一覧の 1 行。P1 はタブの行だけ (P2 でグループの見出しを足す)。
+/// 一覧の 1 行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
-    Tab { tab_idx: usize, label: String },
+    Tab {
+        tab_idx: usize,
+        label: String,
+    },
+    /// グループの見出し (v0.1.64)。押すと開閉する。
+    Header {
+        bucket: Bucket,
+        count: usize,
+        attention: usize,
+        folded: bool,
+        label: String,
+    },
+}
+
+/// 純粋関数: [`entries`] の並びどおりに行を作る。タブの行の材料は `specs`
+/// (タブ番号で引く。無いタブの行は出さない)。
+pub fn build_list(entries: &[Entry], specs: &[SessionSpec], width: usize) -> Vec<Row> {
+    entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Header {
+                bucket,
+                count,
+                attention,
+                folded,
+            } => Some(Row::Header {
+                bucket: bucket.clone(),
+                count: *count,
+                attention: *attention,
+                folded: *folded,
+                label: header_label(bucket.name(), *count, *attention, *folded, width),
+            }),
+            Entry::Tab(i) => {
+                let s = specs.iter().find(|s| s.tab_idx == *i)?;
+                build_rows(std::slice::from_ref(s), width).pop()
+            }
+        })
+        .collect()
 }
 
 /// マーカーの桁 (絵文字 2 桁にそろえる。保留の ● は 1 桁なので空白で埋める)。
@@ -107,8 +319,207 @@ mod tests {
 
     fn label(r: &Row) -> &str {
         match r {
-            Row::Tab { label, .. } => label,
+            Row::Tab { label, .. } | Row::Header { label, .. } => label,
         }
+    }
+
+    use TabGroup::{Held as H, Left as L, Working as W};
+
+    fn named(n: &str) -> Bucket {
+        Bucket::Named(n.to_string())
+    }
+
+    #[test]
+    fn bucket_of_puts_held_first_then_the_topic() {
+        assert_eq!(bucket_of(Some("Spike"), false), named("Spike"));
+        assert_eq!(bucket_of(Some("Spike"), true), Bucket::Held);
+        assert_eq!(bucket_of(None, true), Bucket::Held);
+        assert_eq!(bucket_of(None, false), Bucket::Ungrouped);
+        assert_eq!(bucket_of(Some("  "), false), Bucket::Ungrouped);
+        assert_eq!(bucket_of(Some("未分類"), false), Bucket::Ungrouped);
+        assert_eq!(bucket_of(Some("雑務"), false), Bucket::Misc);
+        assert_eq!(bucket_of(Some(" Spike "), false), named("Spike"));
+    }
+
+    /// グループの順: 名前の付いたものは最初に出た順 → 雑務 → 未分類 → 保留。
+    #[test]
+    fn groups_are_in_first_seen_order_then_misc_ungrouped_held() {
+        let slots = vec![
+            (Bucket::Misc, L),      // 0
+            (named("ダンス"), L),   // 1
+            (Bucket::Ungrouped, L), // 2
+            (named("Spike"), L),    // 3
+            (Bucket::Held, H),      // 4
+            (named("ダンス"), L),   // 5
+            (Bucket::Misc, L),      // 6
+        ];
+        let g = grouped(&slots);
+        let names: Vec<&str> = g.iter().map(|(b, _)| b.name()).collect();
+        assert_eq!(names, ["ダンス", "Spike", "雑務", "未分類", "保留"]);
+        assert_eq!(g[0].1, vec![1, 5]);
+        assert_eq!(g[2].1, vec![0, 6]);
+        assert_eq!(flatten(&g), vec![1, 5, 3, 0, 6, 2, 4]);
+    }
+
+    /// グループの中は 🟨 (Left) が上、🟢 (Working) が下。同じ組はタブ番号の順。
+    #[test]
+    fn inside_a_group_attention_comes_before_working() {
+        let slots = vec![
+            (named("Spike"), W), // 0
+            (named("Spike"), L), // 1
+            (named("Spike"), W), // 2
+            (named("Spike"), L), // 3
+        ];
+        assert_eq!(flatten(&grouped(&slots)), vec![1, 3, 0, 2]);
+    }
+
+    /// グループが無い (全部未分類) ときは P1 と同じ順 (🟨 → 🟢)。
+    #[test]
+    fn without_groups_the_order_is_the_p1_order() {
+        let slots = vec![
+            (Bucket::Ungrouped, W),
+            (Bucket::Ungrouped, L),
+            (Bucket::Ungrouped, L),
+        ];
+        let g = grouped(&slots);
+        assert!(!has_groups(&g));
+        assert_eq!(flatten(&g), vec![1, 2, 0]);
+        assert_eq!(flatten(&g), crate::app::display_order(&[W, L, L]));
+    }
+
+    #[test]
+    fn has_groups_is_true_with_a_named_group_misc_or_a_held_tab() {
+        let g = |b: Bucket| grouped(&[(Bucket::Ungrouped, L), (b, L)]);
+        assert!(!has_groups(&g(Bucket::Ungrouped)));
+        assert!(has_groups(&g(named("x"))));
+        assert!(has_groups(&g(Bucket::Misc)));
+        assert!(has_groups(&g(Bucket::Held)));
+        assert!(!has_groups(&[]));
+    }
+
+    #[test]
+    fn entries_without_groups_are_tab_rows_only() {
+        let g = grouped(&[(Bucket::Ungrouped, L), (Bucket::Ungrouped, L)]);
+        assert_eq!(
+            entries(&g, |_| true, |_| false),
+            vec![Entry::Tab(0), Entry::Tab(1)]
+        );
+    }
+
+    #[test]
+    fn entries_put_a_header_on_top_of_each_group_and_fold_hides_its_tabs() {
+        let slots = vec![
+            (named("Spike"), L), // 0 🟨
+            (Bucket::Misc, L),   // 1 🟨
+            (named("Spike"), W), // 2 🟢
+            (Bucket::Misc, L),   // 3 🟨
+            (Bucket::Held, H),   // 4
+        ];
+        let g = grouped(&slots);
+        let attention = |i: usize| matches!(i, 0 | 1 | 3);
+        let e = entries(&g, attention, |b| *b == Bucket::Misc);
+        assert_eq!(
+            e,
+            vec![
+                Entry::Header {
+                    bucket: named("Spike"),
+                    count: 2,
+                    attention: 1,
+                    folded: false
+                },
+                Entry::Tab(0),
+                Entry::Tab(2),
+                Entry::Header {
+                    bucket: Bucket::Misc,
+                    count: 2,
+                    attention: 2,
+                    folded: true
+                },
+                Entry::Header {
+                    bucket: Bucket::Held,
+                    count: 1,
+                    attention: 0,
+                    folded: false
+                },
+                Entry::Tab(4),
+            ]
+        );
+    }
+
+    #[test]
+    fn header_label_open_shows_the_attention_count_on_the_right() {
+        let l = header_label("Spike", 2, 2, false, 26);
+        assert_eq!(width_of(&l), 26, "{l:?}");
+        assert!(l.starts_with("\u{25be} Spike "), "{l:?}");
+        assert!(l.ends_with("\u{1f7e8}2 "), "{l:?}");
+    }
+
+    #[test]
+    fn header_label_without_attention_has_no_count() {
+        let l = header_label("ダンススクール", 1, 0, false, 26);
+        assert_eq!(l.trim_end(), "\u{25be} ダンススクール");
+        assert!(!l.contains('\u{1f7e8}'));
+        assert!(!l.contains("(1)"), "開いているときは件数を出さない");
+    }
+
+    #[test]
+    fn header_label_folded_shows_the_count_and_keeps_attention() {
+        let l = header_label("雑務", 4, 3, true, 26);
+        assert!(l.starts_with("\u{25b8} 雑務 (4) "), "{l:?}");
+        assert!(l.ends_with("\u{1f7e8}3 "), "{l:?}");
+        assert_eq!(width_of(&l), 26);
+        let l = header_label("保留", 1, 0, true, 26);
+        assert_eq!(l.trim_end(), "\u{25b8} 保留 (1)");
+    }
+
+    /// 右の件数は桁の多さにかかわらず右端にそろう。
+    #[test]
+    fn header_attention_counts_line_up_on_the_right() {
+        let a = header_label("Spike", 9, 2, false, 26);
+        let b = header_label("ダンススクール", 20, 12, true, 26);
+        assert_eq!(width_of(&a), width_of(&b));
+        assert!(a.ends_with("2 ") && b.ends_with("12 "));
+    }
+
+    #[test]
+    fn long_group_names_are_cut_but_keep_the_folded_count() {
+        let name = "とても長いグループの名前がここに入ります";
+        let l = header_label(name, 4, 3, true, 26);
+        assert!(width_of(&l) <= 26, "{l:?}");
+        assert!(
+            l.contains('…') && l.contains("(4)") && l.contains("\u{1f7e8}3"),
+            "{l:?}"
+        );
+        for w in 0..40 {
+            for folded in [false, true] {
+                let l = header_label(name, 12, 10, folded, w);
+                assert!(width_of(&l) <= w, "w={w} {l:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn build_list_makes_headers_and_tab_rows_in_entry_order() {
+        let specs = vec![
+            spec(0, Some("🟨"), "note記事"),
+            spec(2, Some("🟢"), "テスト"),
+        ];
+        let e = vec![
+            Entry::Header {
+                bucket: named("Spike"),
+                count: 2,
+                attention: 1,
+                folded: false,
+            },
+            Entry::Tab(2),
+            Entry::Tab(0),
+            Entry::Tab(9), // 材料の無いタブは出さない
+        ];
+        let rows = build_list(&e, &specs, 26);
+        assert_eq!(rows.len(), 3);
+        assert!(label(&rows[0]).starts_with("\u{25be} Spike"));
+        assert_eq!(label(&rows[1]), " 🟢 3 テスト");
+        assert_eq!(label(&rows[2]), " 🟨 1 note記事");
     }
 
     #[test]
@@ -121,8 +532,9 @@ mod tests {
         let rows = build_rows(&specs, 26);
         let idx: Vec<usize> = rows
             .iter()
-            .map(|r| match r {
-                Row::Tab { tab_idx, .. } => *tab_idx,
+            .filter_map(|r| match r {
+                Row::Tab { tab_idx, .. } => Some(*tab_idx),
+                Row::Header { .. } => None,
             })
             .collect();
         assert_eq!(idx, vec![2, 0, 1]);
@@ -245,6 +657,12 @@ mod tests {
 }
 
 // Version History
+// ver0.2 - 2026-12-12 - v0.1.64 P2: グループ。Bucket (名前付き → 雑務 → 未分類 →
+//                       保留) と bucket_of・grouped (グループは最初に出た順・中は
+//                       🟨 → 🟢)・has_groups (全部未分類なら見出しなし)・flatten・
+//                       entries (見出し + タブ・たたむと見出しだけ)・header_label
+//                       (`▾ Spike  🟨2` / `▸ 雑務 (4)  🟨3`・件数は右端にそろえる)・
+//                       Row::Header・build_list。
 // ver0.1 - 2026-12-12 - 新規 (v0.1.63 P1): 左のサイドバーのセッション一覧の行
 //                       `build_rows` (Row::Tab・「マーカー 番号 名前」・幅で `…`・
 //                       入力中は入力の末尾を見せる) とスクロール位置

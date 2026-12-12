@@ -9,6 +9,7 @@ pub mod pane;
 pub mod remote;
 pub mod restore;
 pub mod sidebar;
+pub mod tab_groups;
 pub mod tab_holds;
 pub mod tab_names;
 pub mod ui;

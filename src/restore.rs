@@ -388,9 +388,9 @@ pub fn prepare_add(target: u32, file: Option<&Path>, prompt: Option<&str>) -> Re
     })
 }
 
-/// id が変わったセッションへ保留と手で付けた名前を写し、保留のタブにあった
-/// セッションを保留にする (眠ったまま・保留のまま戻す)。ストアのパスは
-/// `CCNEST_TAB_HOLDS` / `CCNEST_TAB_NAMES` に従う。
+/// id が変わったセッションへ保留・手で付けた名前・グループを写し、保留のタブに
+/// あったセッションを保留にする (眠ったまま・保留のまま戻す)。ストアのパスは
+/// `CCNEST_TAB_HOLDS` / `CCNEST_TAB_NAMES` / `CCNEST_TAB_GROUPS` に従う。
 pub fn carry_marks(plan: &Plan, now: i64) {
     carry_marks_at(
         crate::tab_holds::store_path().as_deref(),
@@ -398,6 +398,24 @@ pub fn carry_marks(plan: &Plan, now: i64) {
         plan,
         now,
     );
+    carry_groups_at(crate::tab_groups::store_path().as_deref(), plan, now);
+}
+
+/// id が変わったセッションへグループを写す (付けた人 `by` もそのまま)。新しい id に
+/// もうグループ (手で外したものも含む) があれば上書きしない。
+pub fn carry_groups_at(groups: Option<&Path>, plan: &Plan, now: i64) {
+    let Some(path) = groups else {
+        return;
+    };
+    for (old, new) in &plan.moved {
+        let new = new.to_string();
+        if crate::tab_groups::lookup(path, &new).is_some() {
+            continue;
+        }
+        if let Some(e) = crate::tab_groups::lookup(path, &old.to_string()) {
+            crate::tab_groups::set(path, std::slice::from_ref(&new), &e.group, e.by, now);
+        }
+    }
 }
 
 /// [`carry_marks`] の本体 (ストアのパスを注入)。
@@ -778,6 +796,43 @@ mod tests {
         );
     }
 
+    /// id が変わったらグループも写す (付けた人もそのまま)。新しい id にあれば上書きしない。
+    #[test]
+    fn carry_groups_copies_the_group_to_the_new_id() {
+        use crate::tab_groups::{lookup, set, By};
+        let dir = tempfile::tempdir().unwrap();
+        let groups = dir.path().join("groups.json");
+        set(&groups, &[id(1).to_string()], "Spike", By::User, 10);
+        set(&groups, &[id(3).to_string()], "雑務", By::Ai, 10);
+        set(&groups, &[id(4).to_string()], "新しい方", By::User, 10);
+        set(&groups, &[id(6).to_string()], "", By::User, 10);
+        let p = Plan {
+            moved: vec![
+                (id(1), id(2)),
+                (id(3), id(4)),
+                (id(6), id(7)),
+                (id(8), id(9)),
+            ],
+            ..Plan::default()
+        };
+        carry_groups_at(Some(&groups), &p, 20);
+        let e = lookup(&groups, &id(2).to_string()).unwrap();
+        assert_eq!((e.group.as_str(), e.by, e.at), ("Spike", By::User, 20));
+        assert_eq!(
+            lookup(&groups, &id(4).to_string()).unwrap().group,
+            "新しい方",
+            "新しい id にグループがあれば上書きしない"
+        );
+        let e = lookup(&groups, &id(7).to_string()).expect("手で外したことも写す");
+        assert_eq!((e.group.as_str(), e.by), ("", By::User));
+        assert_eq!(
+            lookup(&groups, &id(9).to_string()),
+            None,
+            "元に無ければ何もしない"
+        );
+        carry_groups_at(None, &p, 30);
+    }
+
     #[test]
     fn mark_restored_moves_into_restored_and_keeps_both_on_a_clash() {
         let dir = tempfile::tempdir().unwrap();
@@ -887,3 +942,6 @@ mod tests {
 //                       follow a changed id. Restored lists move to
 //                       windows/restored/. `--closed-windows` prints the list as
 //                       ASCII-only JSON.
+// ver0.2 - 2026-12-12 - v0.1.64: the group of a session (tab_groups) follows a
+//                       changed id too (carry_groups_at, keeps who set it;
+//                       never overwrites a group the new id already has).

@@ -20,6 +20,8 @@ pub struct Theme {
     pub tab_rename_selected: Style,
     pub section_active: Style,
     pub section_inactive: Style,
+    /// 左のセッション一覧のグループの見出し (`▾ Spike  🟨2`)。白の太字。
+    pub session_header: Style,
     pub hint: Style,
     /// ステータスバーのモデル名 (border_claude と同系のオレンジ)。
     pub status_model: Style,
@@ -79,6 +81,9 @@ pub fn default_theme() -> Theme {
             .bg(Color::White)
             .add_modifier(Modifier::BOLD),
         section_inactive: Style::default().fg(Color::DarkGray),
+        session_header: Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
         hint: Style::default().fg(Color::DarkGray),
         status_model: Style::default().fg(Color::Rgb(255, 140, 0)),
         status_branch: Style::default().fg(Color::Rgb(148, 163, 184)),
@@ -139,3 +144,5 @@ pub fn default_theme() -> Theme {
 //                       drawn as white on a blue band, like selected text.
 // ver0.9 - 2026-11-21 - Added tab_held: a tab put on hold with Alt+C is drawn
 //                       in dark grey (marker dot and number).
+// ver0.10 - 2026-12-12 - Added session_header (bold white) for the group headers
+//                        of the sessions list (v0.1.64).

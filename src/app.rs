@@ -60,6 +60,9 @@ pub struct Tab {
     /// `tab_holds` にセッション id ごとに保存する。`parked` は裏で更新し続ける
     /// (保留を外した瞬間に正しい組へ入るように)。
     pub held: bool,
+    /// 左のセッション一覧のグループ (案件・製品の名前・「雑務」)。None = 未分類。
+    /// `tab_groups` にセッション id ごとに保存する (右クリックのメニューで付ける)。
+    pub topic: Option<String>,
     pub layout: Layout,
     pub focused: PaneId,
     /// タブバーでの「すべり」の途中 (ドラッグで押しのけられた／離されて収まる)。
@@ -351,6 +354,8 @@ pub struct ClosedTab {
     pub user_title: Option<String>,
     /// 保留だったか (開き直したタブも保留のまま)。
     pub held: bool,
+    /// グループ (開き直したタブも同じグループ)。
+    pub topic: Option<String>,
     /// 閉じる前のタブの位置。
     pub index: usize,
     /// 閉じる前のペイン ID のままの分割の形。
@@ -391,6 +396,9 @@ pub struct App {
     /// いる状態。Explorer の名前変更と同じ)。最初の 1 文字・貼り付けは丸ごと
     /// 置き換え、Backspace は全部消す。そのまま Enter なら何も変えない。
     pub rename_fresh: bool,
+    /// `renaming_tab` の入力が「新しいグループの名前」(右クリックの「新しいグループ…」)。
+    /// 確定すると前面のタブをその名前のグループへ移す (タブの名前は変えない)。
+    pub naming_group: bool,
     /// 直近にタブを左クリックした (時刻, タブ番号)。500ms 以内に同じタブを
     /// もう一度押したらダブルクリック = 名前の入力を始める。タブの並びが
     /// 変わったら (並べ替え・閉じる・開き直し) 捨てる。
@@ -554,9 +562,9 @@ pub struct ClickAnchor {
 /// 右クリックで開くコンテキストメニュー。
 #[derive(Debug, Clone)]
 pub struct ContextMenu {
-    /// 右クリックされたペイン。コピー/貼り付けはこのペインを対象にする
-    /// (フォーカス中ペインではない点に注意)。
-    pub pane_id: PaneId,
+    /// 右クリックされた物 (ペイン / 左の一覧のタブの行)。コピー/貼り付けは
+    /// 右クリックされたペインを対象にする (フォーカス中ペインではない点に注意)。
+    pub target: MenuTarget,
     /// 右クリックされたスクリーンセル (端末絶対座標)。描画時にここを基準に
     /// 端末内へクランプしたメニュー矩形を組み立てる。
     pub anchor: (u16, u16),
@@ -565,18 +573,60 @@ pub struct ContextMenu {
     pub highlighted: usize,
 }
 
+/// メニューを開いた相手。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuTarget {
+    /// ペイン (コピー / 貼り付け)。
+    Pane(PaneId),
+    /// 左のセッション一覧のタブの行 (グループへ移す)。値はタブ番号。
+    Tab(usize),
+}
+
 #[derive(Debug, Clone)]
 pub struct MenuItem {
-    pub label: &'static str,
+    pub label: std::borrow::Cow<'static, str>,
     pub action: MenuAction,
     /// false = 淡色表示・実行不可 (例: 選択が無いペインでのコピー)。
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuAction {
     Copy,
     Paste,
+    /// タブを今あるグループ (名前) へ移す。
+    MoveToGroup(String),
+    /// 新しいグループの名前を入れて、タブをそこへ移す。
+    NewGroup,
+    /// グループから外す (未分類へ)。
+    Ungroup,
+}
+
+/// 純粋関数: 左の一覧のタブの行を右クリックしたときのメニュー。`groups` = 今ある
+/// グループの名前 (一覧の順・未分類と保留は含めない)、`current` = そのタブの
+/// グループ。今いるグループへの「移す」は出さない。「グループから外す」は
+/// グループに入っているときだけ押せる。
+pub fn tab_menu_items(groups: &[String], current: Option<&str>) -> Vec<MenuItem> {
+    let mut items: Vec<MenuItem> = groups
+        .iter()
+        .filter(|g| Some(g.as_str()) != current)
+        .map(|g| MenuItem {
+            label: format!("{g} へ移す").into(),
+            action: MenuAction::MoveToGroup(g.clone()),
+            enabled: true,
+        })
+        .collect();
+    items.push(MenuItem {
+        label: "新しいグループ…".into(),
+        action: MenuAction::NewGroup,
+        enabled: true,
+    });
+    items.push(MenuItem {
+        label: "グループから外す".into(),
+        action: MenuAction::Ungroup,
+        enabled: current.is_some(),
+    });
+    items
 }
 
 /// タブに出す名前 (番号・マーカー抜き): 手で付けた名前があればそれ、無ければ
@@ -590,6 +640,12 @@ pub fn shown_tab_name<'a>(user_title: Option<&'a str>, task: Option<&'a str>) ->
 fn saved_tab_name(session_id: &Uuid) -> Option<String> {
     let path = crate::tab_names::store_path()?;
     crate::tab_names::lookup(&path, &session_id.to_string())
+}
+
+/// セッション `id` のグループ (`tab_groups`)。無い・手で外した = None。
+fn saved_tab_topic(session_id: &Uuid) -> Option<String> {
+    let path = crate::tab_groups::store_path()?;
+    crate::tab_groups::topic_of(&path, &session_id.to_string())
 }
 
 /// セッション `id` が保留として保存してあるか (`tab_holds`)。
@@ -650,6 +706,7 @@ impl App {
             parked: false,
             working_since: None,
             held,
+            topic: saved_tab_topic(&session_id),
             layout: Layout::Leaf(first_id),
             focused: first_id,
             slide: None,
@@ -669,6 +726,7 @@ impl App {
             notice: None,
             renaming_tab: None,
             rename_fresh: false,
+            naming_group: false,
             last_tab_click: None,
             last_ctrl_c: None,
             last_quit_press: None,
@@ -732,6 +790,7 @@ impl App {
             parked: false,
             working_since: None,
             held,
+            topic: saved_tab_topic(&spec.session_id),
             layout: Layout::Leaf(new_id),
             focused: new_id,
             slide: None,
@@ -1089,6 +1148,7 @@ impl App {
             parked: false,
             working_since: None,
             held: false,
+            topic: None,
             layout: Layout::Leaf(new_id),
             focused: new_id,
             slide: None,
@@ -1162,6 +1222,7 @@ impl App {
             title: tab.title.clone(),
             user_title: tab.user_title.clone(),
             held: tab.held,
+            topic: tab.topic.clone(),
             index: idx,
             layout: tab.layout.clone(),
             focused: tab.focused,
@@ -1220,6 +1281,7 @@ impl App {
                 parked: false,
                 working_since: None,
                 held: closed.held,
+                topic: closed.topic,
                 layout,
                 focused,
                 slide: None,
@@ -1242,6 +1304,7 @@ impl App {
         // 名前が付きかねないので、入力は取り消す。ダブルクリックの 1 回目も捨てる。
         self.renaming_tab = None;
         self.rename_fresh = false;
+        self.naming_group = false;
         self.last_tab_click = None;
         match active_after_close(self.active_tab, idx, self.tabs.len()) {
             Some(active) => self.active_tab = active,
@@ -1318,12 +1381,73 @@ impl App {
     pub fn begin_rename_tab(&mut self) {
         self.renaming_tab = Some(self.tab_display_name(self.active_tab));
         self.rename_fresh = true;
+        self.naming_group = false;
+    }
+
+    /// タブ `idx` を前面にして、新しいグループの名前の入力を始める (右クリックの
+    /// 「新しいグループ…」)。入力は名前の入力と同じ仕組み (`renaming_tab`) で、
+    /// 空から始める。確定すると [`App::set_tab_topic`] で前面のタブを移す。
+    pub fn begin_new_group(&mut self, idx: usize) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        self.active_tab = idx;
+        self.renaming_tab = Some(String::new());
+        self.rename_fresh = false;
+        self.naming_group = true;
+        self.set_notice("新しいグループの名前 (Enter で決定・Esc でやめる)".to_string());
     }
 
     /// 名前の入力をやめる (確定・取り消しのどちらでも呼ぶ)。
     pub fn end_rename_tab(&mut self) {
         self.renaming_tab = None;
         self.rename_fresh = false;
+        if self.naming_group {
+            self.naming_group = false;
+            self.notice = None;
+        }
+    }
+
+    /// タブ `idx` をグループ `topic` へ移す (`None` = グループから外す = 未分類)。
+    /// 手で移したものとして (`by: "user"`)、そのタブの全ペインのセッション id に
+    /// 保存する。外したときも「外した」ことを保存する (自動で付け直さないため)。
+    /// 移した先のグループがたたんであれば開く (どこへ行ったか見えるように)。
+    pub fn set_tab_topic(&mut self, idx: usize, topic: Option<&str>) {
+        let topic = topic.map(str::trim).filter(|t| !t.is_empty());
+        let Some(tab) = self.tabs.get_mut(idx) else {
+            return;
+        };
+        tab.topic = topic.map(str::to_string);
+        // 並びが変わるので、引いている最中の並べ替えとダブルクリックの 1 回目は捨てる。
+        self.tab_drag = None;
+        self.last_tab_click = None;
+        let bucket = crate::sidebar::sessions::bucket_of(topic, self.tabs[idx].held);
+        self.sidebar.unfold(bucket.name());
+        let ids = self.tab_session_ids(idx);
+        if let Some(path) = crate::tab_groups::store_path() {
+            crate::tab_groups::set(
+                &path,
+                &ids,
+                topic.unwrap_or(""),
+                crate::tab_groups::By::User,
+                chrono::Utc::now().timestamp(),
+            );
+        }
+    }
+
+    /// タブ `idx` の全ペインのセッション id。
+    fn tab_session_ids(&self, idx: usize) -> Vec<String> {
+        self.tabs
+            .get(idx)
+            .map(|tab| {
+                tab.layout
+                    .leaves()
+                    .into_iter()
+                    .filter_map(|pid| self.panes.get(&pid))
+                    .map(|p| p.session_id.to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// タブ `idx` に手で名前を付ける (`None` = 外して自動の名前に戻す)。
@@ -1417,13 +1541,68 @@ impl App {
         )
     }
 
-    /// タブバーに並べる順 (タブ番号の列)。[`display_order`] 参照。
-    /// `CCNEST_TAB_GROUP=off` なら並び順どおり。
+    /// タブバー・左の一覧に並べる順 (タブ番号の列)。Alt+←→・Ctrl+Tab もこの順。
+    /// 左にセッション一覧を出しているあいだはグループの順 → グループの中は
+    /// 🟨 → 🟢 ([`crate::sidebar::sessions::grouped`])。タブバーのときは
+    /// [`display_order`] (`CCNEST_TAB_GROUP=off` なら並び順どおり)。
     pub fn tab_order(&self) -> Vec<usize> {
+        if self.sidebar.sessions_list_shown() {
+            return crate::sidebar::sessions::flatten(&self.session_groups());
+        }
         if !tab_group_enabled() {
             return (0..self.tabs.len()).collect();
         }
         display_order(&self.tab_groups())
+    }
+
+    /// 左の一覧のグループごとのタブ ([`crate::sidebar::sessions::grouped`])。
+    /// `CCNEST_TAB_GROUP=off` なら緑のタブも下げない (`parked` が立たないので同じ)。
+    pub fn session_groups(&self) -> Vec<(crate::sidebar::sessions::Bucket, Vec<usize>)> {
+        let slots: Vec<_> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                (
+                    crate::sidebar::sessions::bucket_of(t.topic.as_deref(), t.held),
+                    t.group(),
+                )
+            })
+            .collect();
+        crate::sidebar::sessions::grouped(&slots)
+    }
+
+    /// 左の一覧の行の並び (見出し + タブ)。たたんだグループは見出しだけ。
+    pub fn session_entries(&self) -> Vec<crate::sidebar::sessions::Entry> {
+        crate::sidebar::sessions::entries(
+            &self.session_groups(),
+            |i| self.tab_needs_attention(i),
+            |b| self.sidebar.is_folded(b.name()),
+        )
+    }
+
+    /// タブ `idx` が 🟨 (対応が必要) か。保留のタブは数えない (灰色の ●)。
+    pub fn tab_needs_attention(&self, idx: usize) -> bool {
+        self.tabs.get(idx).is_some_and(|t| {
+            let (has_claude, status) = self.tab_status(t);
+            !t.held && has_claude && status == ClaudeStatus::NeedsAttention
+        })
+    }
+
+    /// 今ある (名前の付いた) グループの名前 (一覧の順・「雑務」を含む・未分類と
+    /// 保留は含めない)。右クリックの「<グループ名> へ移す」に使う。保留のタブの
+    /// グループも含める (保留を外せば戻る所)。
+    pub fn group_names(&self) -> Vec<String> {
+        use crate::sidebar::sessions::{bucket_of, Bucket};
+        let mut seen: Vec<Bucket> = Vec::new();
+        for t in &self.tabs {
+            let b = bucket_of(t.topic.as_deref(), false);
+            if b != Bucket::Ungrouped && !seen.contains(&b) {
+                seen.push(b);
+            }
+        }
+        // 一覧と同じ順 (名前の付いたものは最初に出た順 → 雑務)。
+        seen.sort_by_key(|b| matches!(b, Bucket::Misc));
+        seen.iter().map(|b| b.name().to_string()).collect()
     }
 
     /// 各タブの組 (タブ番号の順)。
@@ -1978,11 +2157,58 @@ mod tests {
         assert!(notice_expired(deadline, deadline + Duration::from_secs(1)));
     }
 
+    fn menu_labels(items: &[MenuItem]) -> Vec<(String, bool)> {
+        items
+            .iter()
+            .map(|i| (i.label.to_string(), i.enabled))
+            .collect()
+    }
+
+    /// 右クリックのメニュー: 今あるグループへ移す (今いるグループは出さない)・
+    /// 新しいグループ…・グループから外す (グループに入っているときだけ押せる)。
+    #[test]
+    fn tab_menu_lists_other_groups_new_and_ungroup() {
+        let groups = vec![
+            "Spike".to_string(),
+            "ダンス".to_string(),
+            "雑務".to_string(),
+        ];
+        let items = tab_menu_items(&groups, Some("ダンス"));
+        assert_eq!(
+            menu_labels(&items),
+            vec![
+                ("Spike へ移す".to_string(), true),
+                ("雑務 へ移す".to_string(), true),
+                ("新しいグループ…".to_string(), true),
+                ("グループから外す".to_string(), true),
+            ]
+        );
+        assert_eq!(
+            items[0].action,
+            MenuAction::MoveToGroup("Spike".to_string())
+        );
+        assert_eq!(items[2].action, MenuAction::NewGroup);
+        assert_eq!(items[3].action, MenuAction::Ungroup);
+    }
+
+    #[test]
+    fn tab_menu_without_groups_offers_new_and_a_disabled_ungroup() {
+        let items = tab_menu_items(&[], None);
+        assert_eq!(
+            menu_labels(&items),
+            vec![
+                ("新しいグループ…".to_string(), true),
+                ("グループから外す".to_string(), false),
+            ]
+        );
+    }
+
     fn closed(title: &str) -> ClosedTab {
         ClosedTab {
             title: title.to_string(),
             user_title: None,
             held: false,
+            topic: None,
             index: 0,
             layout: Layout::Leaf(1),
             focused: 1,
@@ -2598,3 +2824,11 @@ mod tests {
 //                        quit_confirm_enabled() (CCNEST_QUIT_CONFIRM=off), App::press_quit()
 //                        and last_quit_press. A notice now stores its deadline
 //                        (set_notice = now + NOTICE_TTL, set_notice_until, notice_expired).
+// ver0.29 - 2026-12-12 - Session groups (v0.1.64 P2): Tab.topic / ClosedTab.topic (read from
+//                        tab_groups on open, --resume, --add, carried by Ctrl+Shift+T);
+//                        tab_order() follows the grouped order (sidebar::sessions::grouped)
+//                        while the sessions list is shown; session_groups / session_entries /
+//                        tab_needs_attention / group_names; set_tab_topic (saves by "user");
+//                        begin_new_group + naming_group; ContextMenu.target (MenuTarget::Pane /
+//                        Tab), MenuItem.label Cow, MenuAction MoveToGroup / NewGroup / Ungroup
+//                        and tab_menu_items().

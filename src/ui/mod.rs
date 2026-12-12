@@ -25,6 +25,7 @@ use crate::sidebar::{claude_ctx, filetree, panelist, sessions_shown, sidebar_sho
 /// 左のサイドバーの幅 (枠込み)。v0.1.63 でセッション一覧のため 21 → 28。
 const SIDEBAR_W: u16 = 28;
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     app: &App,
     frame: &mut Frame<'_>,
@@ -33,9 +34,12 @@ pub fn draw(
     tab_rects: &mut Vec<(AppRect, usize)>,
     menu_rect: &mut Option<AppRect>,
     sessions_rect: &mut Option<AppRect>,
+    group_rects: &mut Vec<(AppRect, String)>,
 ) {
     let size = frame.area();
     let theme = theme::default_theme();
+    // 一覧を出しているか (= 並び順) を描画の外でも同じに決めるため、幅を覚える。
+    app.sidebar.term_w.set(size.width);
 
     // セッション一覧 (Sessions の節) は窓が狭いと閉じた扱い (タブバーに戻す)。
     let shown = sidebar_shown(app.sidebar.visible, app.sidebar.active, size.width);
@@ -58,6 +62,7 @@ pub fn draw(
 
     // タブの当たり判定は、タブバーかセッション一覧のどちらか描いた方が入れる。
     tab_rects.clear();
+    group_rects.clear();
     *sidebar_file_rect = None;
     *sessions_rect = None;
     if let Some(area) = sidebar_area {
@@ -69,6 +74,7 @@ pub fn draw(
             sidebar_file_rect,
             tab_rects,
             sessions_rect,
+            group_rects,
         );
     }
 
@@ -157,7 +163,7 @@ fn draw_context_menu(
     let max_label_w = menu
         .items
         .iter()
-        .map(|i| Span::raw(i.label).width() as u16)
+        .map(|i| Span::raw(i.label.as_ref()).width() as u16)
         .max()
         .unwrap_or(0);
     let rect = context_menu_rect(
@@ -836,6 +842,7 @@ fn draw_statusbar(app: &App, frame: &mut Frame<'_>, area: Rect, theme: &theme::T
     frame.render_widget(Paragraph::new(lines), area);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_sidebar(
     app: &App,
     frame: &mut Frame<'_>,
@@ -844,6 +851,7 @@ fn draw_sidebar(
     sidebar_file_rect: &mut Option<AppRect>,
     tab_rects: &mut Vec<(AppRect, usize)>,
     sessions_rect: &mut Option<AppRect>,
+    group_rects: &mut Vec<(AppRect, String)>,
 ) {
     let border_style = if app.sidebar_focused {
         theme.border_focused
@@ -884,7 +892,7 @@ fn draw_sidebar(
             w: v[1].width as i32,
             h: v[1].height as i32,
         });
-        draw_sessions(app, frame, v[1], theme, tab_rects);
+        draw_sessions(app, frame, v[1], theme, tab_rects, group_rects);
         return;
     }
 
@@ -949,11 +957,17 @@ fn draw_sessions(
     area: Rect,
     theme: &theme::Theme,
     tab_rects: &mut Vec<(AppRect, usize)>,
+    group_rects: &mut Vec<(AppRect, String)>,
 ) {
-    let order = app.tab_order();
-    let specs: Vec<SessionSpec> = order
-        .iter()
-        .map(|&i| {
+    // 前面が替わったら、そのタブのグループを開く (たたんであっても)。
+    if let Some(tab) = app.tabs.get(app.active_tab) {
+        let bucket = sessions::bucket_of(tab.topic.as_deref(), tab.held);
+        app.sidebar
+            .open_group_of_new_front(app.active_tab, bucket.name());
+    }
+    let entries = app.session_entries();
+    let specs: Vec<SessionSpec> = (0..app.tabs.len())
+        .map(|i| {
             let tab = &app.tabs[i];
             let (has_claude, status) = app.tab_status(tab);
             SessionSpec {
@@ -973,14 +987,49 @@ fn draw_sessions(
         })
         .collect();
     let width = area.width as usize;
-    let rows = sessions::build_rows(&specs, width);
+    let rows = sessions::build_list(&entries, &specs, width);
     let height = area.height as usize;
-    let active_row = order.iter().position(|&i| i == app.active_tab);
+    let active_row = rows
+        .iter()
+        .position(|r| matches!(r, SessionRow::Tab { tab_idx, .. } if *tab_idx == app.active_tab));
     let offset = app.sidebar.sessions_offset(active_row, rows.len(), height);
     let cursor_row = (app.sidebar_focused).then(|| app.sidebar.cursor());
 
     for (k, row) in rows.iter().enumerate().skip(offset).take(height) {
-        let SessionRow::Tab { tab_idx, label } = row;
+        let y = area.y + (k - offset) as u16;
+        let rect = Rect {
+            x: area.x,
+            y,
+            width: area.width,
+            height: 1,
+        };
+        let hit = AppRect {
+            x: area.x as i32,
+            y: y as i32,
+            w: area.width as i32,
+            h: 1,
+        };
+        let (tab_idx, label) = match row {
+            SessionRow::Tab { tab_idx, label } => (tab_idx, label),
+            SessionRow::Header { bucket, label, .. } => {
+                // 見出し: 白の太字 (保留は灰色)。押すと開閉する。
+                let style = if *bucket == sessions::Bucket::Held {
+                    theme.tab_held.add_modifier(Modifier::BOLD)
+                } else {
+                    theme.session_header
+                };
+                let pad = width.saturating_sub(width_of(label));
+                let line = Line::from(Span::styled(format!("{label}{}", " ".repeat(pad)), style));
+                let line = if cursor_row == Some(k) {
+                    cursor::highlight(line, theme)
+                } else {
+                    line
+                };
+                frame.render_widget(Paragraph::new(line), rect);
+                group_rects.push((hit, bucket.name().to_string()));
+                continue;
+            }
+        };
         let tab = &app.tabs[*tab_idx];
         let active = *tab_idx == app.active_tab;
         // 色はタブバーに合わせる (前面 = 白の帯・保留 = 灰色)。前面の帯は行の
@@ -1001,23 +1050,8 @@ fn draw_sessions(
         } else {
             line
         };
-        let y = area.y + (k - offset) as u16;
-        let rect = Rect {
-            x: area.x,
-            y,
-            width: area.width,
-            height: 1,
-        };
         frame.render_widget(Paragraph::new(line), rect);
-        tab_rects.push((
-            AppRect {
-                x: area.x as i32,
-                y: y as i32,
-                w: area.width as i32,
-                h: 1,
-            },
-            *tab_idx,
-        ));
+        tab_rects.push((hit, *tab_idx));
     }
 }
 
@@ -2687,3 +2721,9 @@ mod tests {
 //                        draw() returns the list's rect (sessions_rect).
 //                        width_of / ellipsize_left / ellipsize_right are
 //                        pub(crate) for sidebar::sessions.
+// ver0.27 - 2026-12-12 - Session groups (v0.1.64 P2): draw() records the terminal width
+//                        (SidebarState::term_w) and returns the group headers' rects
+//                        (group_rects); draw_sessions draws session_entries() through
+//                        sessions::build_list (header rows in theme.session_header, the held
+//                        header grey) and opens the front tab's group when the front changes.
+//                        Context-menu labels are Cow.

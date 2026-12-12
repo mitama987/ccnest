@@ -35,6 +35,7 @@ param(
   [switch]$RowAttrs
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '_nowindow.ps1')
 
 if ($Inner) {
   trap { ("inner error: " + $_ + "`n" + $_.InvocationInfo.PositionMessage) | Set-Content $Out -Encoding UTF8; exit 1 }
@@ -107,7 +108,7 @@ public static class K {
     if (enter) Pair(l, 0x0D, '\r', 0);
     uint n; WriteKeys(inH, l.ToArray(), (uint)l.Count, out n);
   }
-  // buttons: 1 = left held, 4 = middle held. flags: 0 = press / release, 1 = moved.
+  // buttons: 1 = left held, 2 = right held, 4 = middle held. flags: 0 = press / release, 1 = moved.
   public static void Mouse(int col, int row, uint buttons, uint flags) {
     var p = new COORD { X = (short)col, Y = (short)(info.Win.T + row) };
     var recs = new MOUSE_REC[] { new MOUSE_REC { EventType = 2, Pos = p, Buttons = buttons, Ctrl = 0, Flags = flags } };
@@ -122,12 +123,14 @@ public static class K {
   foreach ($op in @($Ops -split '\|' | Where-Object { $_ })) {
     $name, $arg = $op -split ':', 2
     $n = @()
-    if ($arg -and $name -notin 'type', 'typeu', 'burstu', 'pasteu', 'ctrl', 'ctrlshift', 'alt') { $n = @($arg -split ',' | ForEach-Object { [int]$_ }) }
+    if ($arg -and $name -notin 'type', 'typeu', 'burstu', 'pasteu', 'ctrl', 'ctrlshift', 'ctrldigit', 'alt') { $n = @($arg -split ',' | ForEach-Object { [int]$_ }) }
     switch ($name) {
       'click' { Click $n[0] $n[1] }
       'dbl' { Click $n[0] $n[1]; Start-Sleep -Milliseconds 120; Click $n[0] $n[1] }
       'slowdbl' { Click $n[0] $n[1]; Start-Sleep -Milliseconds 700; Click $n[0] $n[1] }
       'mclick' { [K]::Mouse($n[0], $n[1], 4, 0); Start-Sleep -Milliseconds 40; [K]::Mouse($n[0], $n[1], 0, 0) }
+      # Right click (2 = RIGHTMOST_BUTTON_PRESSED) - session-sidebar.ps1 (the group menu).
+      'rclick' { [K]::Mouse($n[0], $n[1], 2, 0); Start-Sleep -Milliseconds 40; [K]::Mouse($n[0], $n[1], 0, 0) }
       # drag:c0,r0,c1,r1 = press at c0, pull one column at a time to c1, release.
       'drag' {
         [K]::Mouse($n[0], $n[1], 1, 0); Start-Sleep -Milliseconds 120
@@ -144,6 +147,10 @@ public static class K {
       # Ctrl+<letter>: uChar is the control char (Ctrl+T = 0x14). 0x8 = LEFT_CTRL, 0x10 = SHIFT.
       'ctrl' { $u = [char]::ToUpper($arg[0]); [K]::Key([int16]$u, [char]([int]$u - 64), 0x8) }
       'ctrlshift' { $u = [char]::ToUpper($arg[0]); [K]::Key([int16]$u, [char]([int]$u - 64), 0x18) }
+      # Ctrl+<digit> (Ctrl+1 = the sessions list): uChar is the digit itself.
+      'ctrldigit' { [K]::Key([int16]$arg[0], $arg[0], 0x8) }
+      # Plain Up arrow (0x100 = ENHANCED_KEY).
+      'up' { [K]::Key(0x26, [char]0, 0x100) }
       # Alt+<letter> (Alt+C = hold): uChar is the plain letter, 0x2 = LEFT_ALT.
       'alt' { $u = [char]::ToUpper($arg[0]); [K]::Key([int16]$u, [char]::ToLower($arg[0]), 0x2) }
       # Alt+Right / Alt+Left (next / previous tab). 0x2 = LEFT_ALT, 0x100 = ENHANCED_KEY.
@@ -226,7 +233,7 @@ function Kill-Tree($id) { Get-CimInstance Win32_Process | Where-Object { $_.Pare
 function Send($ccId, $ops) {
   if (-not $ops) { $ops = 'sleep:1' }
   $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Inner', 'run', '-ProcId', $ccId, '-Out', "`"$screenFile`"", '-Ops', "`"$ops`"")
-  Start-Process powershell.exe -ArgumentList $a -WindowStyle Hidden -Wait
+  [void](Start-NoWindow powershell.exe ($a))
   $l = @(Get-Content $screenFile -Encoding UTF8)
   if ($l.Count -lt 2) { throw "inner failed: $($l -join ' ')" }
   @{ Row = $l[0]; Attrs = @($l[1] -split ' '); Text = ($l[0] -replace "`0", '').TrimEnd() }

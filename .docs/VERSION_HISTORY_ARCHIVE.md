@@ -5,6 +5,41 @@
 
 ---
 
+## 2026-12-12 — セッション一覧のグループ（P2・v0.1.64）
+
+ブランチ: `feature/session-groups`（`feature/session-sidebar` から）
+
+### 背景
+P1 の縦の一覧で名前は読めるようになったが、13 本が 1 列に並ぶと「どの仕事のタブか」が追えない。ゆうさんの決定（2026-12-12）: 一覧をグループ（見出し＋たたむ）で分け、手で移せるようにする。AI の自動振り分け（P3）は別パッケージ。
+
+### 変更
+- `src/tab_groups.rs`（新規）: `%APPDATA%\ccnest\tab-groups.json`（`CCNEST_TAB_GROUPS`）。セッション id → `{ group, by: "ai" | "user", at }`。読み直してから足す・一時ファイル → rename・500 件まで。`グループから外す` は空のグループを `by: "user"` で残す（P3 が振り直さないため）
+- `src/sidebar/sessions.rs`: `Bucket`（名前つき／雑務／未分類／保留）・`bucket_of`・`grouped`（グループは最初に出た順 → 雑務 → 未分類 → 保留。中は 🟨 → 🟢）・`has_groups`・`flatten`・`Entry`（見出し／タブ）・`entries`・`header_label`（`▾ Spike  🟨2`／`▸ 雑務 (4)  🟨3`・🟨 が 0 なら数なし）・`build_list`・`Row::Header`
+- `src/sidebar/mod.rs`: `term_w`（一覧が出ているか）・たたみの状態（窓ごと）・`open_group_of_new_front`（前面のタブが替わったら、そのグループを開く）
+- `src/app.rs`: `Tab.topic`（開く・`--resume`・`--add`・Ctrl+Shift+T で読む）・一覧のあいだ `tab_order()` はグループの順（Alt+←→／Ctrl+Tab も同じ）・`set_tab_topic`（`by: "user"` で保存）・`begin_new_group`・右クリックのメニュー（`MenuTarget::Pane/Tab`・`MenuItem.label` は `Cow`・`MoveToGroup/NewGroup/Ungroup`）
+- `src/event.rs`: 一覧の行の右クリック → グループのメニュー・見出しのクリック → たたむ／開く・新しいグループの名前は名前の入力の仕組みで受ける・Sessions の節のカーソルと Enter は見出しも含めて動く・**P1 の直し**: 90 桁未満で一覧が出ていないとき Ctrl+1 で見えない一覧へフォーカスを移さない
+- `src/ui/mod.rs`・`theme.rs`: 見出しの行（白太字・保留は灰色太字）・見出しの矩形 `group_rects`
+- `src/restore.rs`: `--restore` で id が替わったセッションへグループを写す（`carry_groups_at`）
+- E2E: `session-sidebar.ps1` に P1〜P8（グループ）と H の Ctrl+1（効く・効かないの対）。`session-groups-wt.ps1`（新規・WT の窓で撮る）。`_nowindow.ps1`（新規・`CreateNoWindow` で起こす）を作り、回帰の 7 本（tab-shrink／hold-tab／park-working-tabs／drag-reorder-tab／dblclick-rename-tab／reopen-tab／restore-window）の `Start-Process -WindowStyle Hidden` を置き換え（ゆうさんのキー入力を吸わないため）。`dblclick-rename-tab.ps1` の内側に `rclick`・`ctrldigit`・`up`
+
+### 計画と違えた点
+- `MenuAction::MoveToGroup` はグループの名前（String）を持つ（番号ではない）ので `MenuAction` は Copy でなく Clone
+- 「グループから外す」は消さずに空のグループを `by: "user"` で残す
+- Ctrl+Shift+T はファイルを読み直さず、閉じたタブが覚えていたグループを戻す（名前と同じ）
+- 前面のタブのグループは「前面が替わったとき」に開く。前面のグループの見出しを押せば、前面が替わるまではたたんだまま
+- たたんだグループへ移したら、そのグループを開く
+- メニューに「今いるグループへ移す」は出さない
+- 一覧が出ているかは `SidebarState.term_w`（描くときに入れる）で見る
+- 分割したペインの新しいセッションにはグループが付かない（名前と同じ制約）
+
+### テスト
+- 単体: `cargo test` 計 685 件（lib 676（ほか 1 件 ignored）＋ 結合 9）
+- 単体の追加: `tab_groups` 9 件・`sessions`（バケツ・並び・見出しの文字・`build_list`）・たたみの状態・`tab_menu_items` 2 件・`group_at`・Ctrl+1 の対・`carry_groups_at`
+- E2E（release の exe・窓なし）: `session-sidebar.ps1` 50 項目 PASS（P1 の A〜H・G に加え、P1 グループなしは見出しなし／P2 新しいグループ／P3 移す・🟨 が 🟢 より上・見出しの 🟨2／P4 2 つ目のグループ／P5 たたむと `▸ spike (3)` で 🟨 の数は残る・Alt+← で前面のグループが開く／P6 json は全部 by user／P7 外すと group "" by user／P8 `--resume` で同じグループ）、`-Off` 3 項目 PASS。回帰: `tab-shrink.ps1` 15・`hold-tab.ps1` 28・`park-working-tabs.ps1` 21・`drag-reorder-tab.ps1` 18・`dblclick-rename-tab.ps1` 29・`reopen-tab.ps1` 6・`restore-window.ps1` 32 すべて PASS
+- 見た目: WT 120 x 24・10 セッション（Spike 2／ダンススクール 2（🟢 1）／雑務 3（たたむ・🟢 1）／未分類 2／保留 1）で撮影（`10_ClaudeCompany\outputs\99_ops\ccnest_session_sidebar_p2.png`）。行の桁ずれ・絵文字の欠けなし・見出しの 🟨 の数は同じ桁にそろう
+
+---
+
 ## 2026-12-12 — 左にセッション一覧（P1・グループなし・v0.1.63）
 
 ブランチ: `feature/session-sidebar`

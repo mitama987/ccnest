@@ -4,7 +4,8 @@ pub mod git;
 pub mod panelist;
 pub mod sessions;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +84,15 @@ pub struct SidebarState {
     /// 最後にスクロール位置を前面のタブへ合わせたときの (前面のタブ, 行の数)。
     /// 変わったときだけ合わせ直す (ホイールで動かした位置を毎回戻さない)。
     pub sessions_follow: Cell<Option<(usize, usize)>>,
+    /// 最後に描いた窓の幅 (桁)。一覧を出しているか ([`sessions_shown`]) を描画の
+    /// 外 (並び順・キー操作) でも同じに決めるため、描画が毎回入れる。描く前は 0
+    /// (= 一覧は出ていない扱い)。
+    pub term_w: Cell<u16>,
+    /// たたんだグループ (見出しの名前)。窓ごとに覚える (保存しない)。描画が
+    /// 「前面のタブのグループを開く」ために書き換えるので `RefCell`。
+    pub folded: RefCell<HashSet<String>>,
+    /// 最後に見た前面のタブ (前面が替わったら、そのタブのグループを開く)。
+    pub fold_seen_active: Cell<Option<usize>>,
 }
 
 impl SidebarState {
@@ -99,6 +109,45 @@ impl SidebarState {
             files_from_sessions: false,
             sessions_scroll: Cell::new(0),
             sessions_follow: Cell::new(None),
+            term_w: Cell::new(0),
+            folded: RefCell::new(HashSet::new()),
+            fold_seen_active: Cell::new(None),
+        }
+    }
+
+    /// 左にセッション一覧を出しているか (最後に描いた窓の幅で決める)。
+    pub fn sessions_list_shown(&self) -> bool {
+        sessions_shown(self.visible, self.active, self.term_w.get())
+    }
+
+    /// グループ `name` がたたんであるか。
+    pub fn is_folded(&self, name: &str) -> bool {
+        self.folded.borrow().contains(name)
+    }
+
+    /// グループ `name` の開閉を切り替える (見出しのクリック)。たたんだら true。
+    pub fn toggle_fold(&self, name: &str) -> bool {
+        let mut f = self.folded.borrow_mut();
+        if f.remove(name) {
+            false
+        } else {
+            f.insert(name.to_string());
+            true
+        }
+    }
+
+    /// グループ `name` を開く (たたんでいなければ何もしない)。
+    pub fn unfold(&self, name: &str) {
+        self.folded.borrow_mut().remove(name);
+    }
+
+    /// 前面のタブ `active` (そのグループ `name`) が前に見たときから替わっていたら、
+    /// そのグループを開く (切り替えで前面になったら開く)。見出しを押して前面の
+    /// タブのグループをたたんだときは、前面が替わるまでたたんだまま。
+    pub fn open_group_of_new_front(&self, active: usize, name: &str) {
+        if self.fold_seen_active.get() != Some(active) {
+            self.unfold(name);
+            self.fold_seen_active.set(Some(active));
         }
     }
 
@@ -184,7 +233,47 @@ mod tests {
             files_from_sessions: false,
             sessions_scroll: Cell::new(0),
             sessions_follow: Cell::new(None),
+            term_w: Cell::new(0),
+            folded: RefCell::new(HashSet::new()),
+            fold_seen_active: Cell::new(None),
         }
+    }
+
+    #[test]
+    fn sessions_list_is_shown_only_after_a_wide_enough_draw() {
+        let s = state();
+        assert!(!s.sessions_list_shown(), "描く前 (幅 0) は出ていない扱い");
+        s.term_w.set(120);
+        assert!(s.sessions_list_shown());
+        s.term_w.set(80);
+        assert!(!s.sessions_list_shown(), "90 桁未満");
+    }
+
+    #[test]
+    fn toggle_fold_folds_and_opens() {
+        let s = state();
+        assert!(!s.is_folded("雑務"));
+        assert!(s.toggle_fold("雑務"));
+        assert!(s.is_folded("雑務"));
+        assert!(!s.toggle_fold("雑務"));
+        assert!(!s.is_folded("雑務"));
+    }
+
+    /// 前面が替わったら、そのタブのグループを開く。替わらないあいだは、
+    /// 前面のタブのグループを手でたたんでもそのまま。
+    #[test]
+    fn a_new_front_tab_opens_its_group_once() {
+        let s = state();
+        s.toggle_fold("Spike");
+        s.open_group_of_new_front(3, "Spike");
+        assert!(!s.is_folded("Spike"), "前面になったら開く");
+        s.toggle_fold("Spike");
+        s.open_group_of_new_front(3, "Spike");
+        assert!(s.is_folded("Spike"), "前面が同じなら手でたたんだまま");
+        s.open_group_of_new_front(5, "雑務");
+        assert!(s.is_folded("Spike"), "ほかのグループはそのまま");
+        s.open_group_of_new_front(3, "Spike");
+        assert!(!s.is_folded("Spike"), "また前面になったら開く");
     }
 
     #[test]
@@ -297,6 +386,9 @@ mod tests {
 }
 
 // Version History
+// ver0.3 - 2026-12-12 - v0.1.64 P2: term_w (最後に描いた窓の幅・sessions_list_shown)・
+//                       たたんだグループ (folded・窓ごと・保存しない)・toggle_fold /
+//                       unfold・open_group_of_new_front (前面が替わったらそのグループを開く)。
 // ver0.2 - 2026-12-12 - v0.1.63 P1: Section::Sessions を先頭 (既定の節) に足した
 //                       (Files 1 → 2 …・cursors は 5 個)。sidebar_shown /
 //                       sessions_shown (一覧は窓の幅 90 桁未満で閉じた扱い)・

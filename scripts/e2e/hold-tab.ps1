@@ -28,6 +28,7 @@ param(
   [string]$OutDir = (Join-Path $env:TEMP 'ccnest-e2e-hold-tab-shots')
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '_nowindow.ps1')
 
 Get-ChildItem env: | Where-Object { ($_.Name -like 'CLAUDE*' -or $_.Name -like 'AI_AGENT*' -or $_.Name -like 'CCNEST*') -and $_.Name -ne 'CLAUDE_CONFIG_DIR' } | ForEach-Object { Remove-Item "env:$($_.Name)" }
 # v0.1.58: the throw-away window must not write the real %APPDATA%\ccnest\windows.
@@ -89,7 +90,7 @@ $DOT = [string][char]0x25CF   # the marker of a tab on hold
 function Kill-Tree($id) { Get-CimInstance Win32_Process | Where-Object { $_.ParentProcessId -eq $id } | ForEach-Object { Kill-Tree $_.ProcessId }; Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
 function Send($ccId, $ops) {
   if (-not $ops) { $ops = 'sleep:1' }
-  Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$inner`"", '-Inner', 'run', '-ProcId', $ccId, '-Out', "`"$screenFile`"", '-Ops', "`"$ops`"") -WindowStyle Hidden -Wait
+  [void](Start-NoWindow powershell.exe (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$inner`"", '-Inner', 'run', '-ProcId', $ccId, '-Out', "`"$screenFile`"", '-Ops', "`"$ops`"")))
   $l = @(Get-Content $screenFile -Encoding UTF8)
   if ($l.Count -lt 2) { throw "inner failed: $($l -join ' ')" }
   @{ Row = $l[0]; Attrs = @($l[1] -split ' '); Text = ($l[0] -replace "`0", '').TrimEnd() }

@@ -1,0 +1,18 @@
+# Dot-source helper for the E2E scripts: start a process with no console window at all
+# (CREATE_NO_WINDOW) and wait for it. `Start-Process -WindowStyle Hidden` still creates a
+# (hidden) console window that can become the foreground window and take the user's keyboard
+# input; ProcessStartInfo.CreateNoWindow does not. Returns the process id.
+function Start-NoWindow([string]$File, [string[]]$ArgList, [int]$TimeoutMs = 120000) {
+  $si = New-Object Diagnostics.ProcessStartInfo $File, ($ArgList -join ' ')
+  $si.UseShellExecute = $false; $si.CreateNoWindow = $true
+  $p = [Diagnostics.Process]::Start($si)
+  if (-not $p.WaitForExit($TimeoutMs)) {
+    Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    throw "$File timed out"
+  }
+  $p.Id
+}
+
+# Version History
+# ver0.1 - 2026-12-12 - New (v0.1.64): Start-NoWindow, used instead of Start-Process
+#                       -WindowStyle Hidden by the scripts the session-groups work re-ran.
