@@ -114,7 +114,8 @@ fn border_column(area: Rect) -> AppRect {
     }
 }
 
-/// サイドバーの幅を変えるガイドの縦線 (`theme.border_focused` の `│`) を、桁
+/// サイドバーの幅を変えるガイドの縦線 (オレンジ = Claude のペインの枠と同じ
+/// `theme.border_claude` の `│`) を、桁
 /// `pointer_x` (窓の中に収める) に `border` と同じ上下の範囲で重ねる。左隣が
 /// 2 桁の文字なら、縦線が隠れないようにその文字を空白に替える。
 fn draw_resize_guide(buf: &mut Buffer, pointer_x: i32, border: AppRect, theme: &theme::Theme) {
@@ -137,7 +138,7 @@ fn draw_resize_guide(buf: &mut Buffer, pointer_x: i32, border: AppRect, theme: &
             }
         }
         if let Some(cell) = buf.cell_mut((x, y)) {
-            cell.set_symbol("│").set_style(theme.border_focused);
+            cell.set_symbol("│").set_style(theme.border_claude);
         }
     }
 }
@@ -1551,8 +1552,10 @@ mod tests {
         }
         assert_eq!(
             buf[(60, 5)].fg,
-            theme::default_theme().border_focused.fg.unwrap()
+            theme::default_theme().border_claude.fg.unwrap()
         );
+        // オレンジ (Claude のペインの枠と同じ色)。
+        assert_eq!(buf[(60, 5)].fg, Color::Rgb(255, 140, 0));
 
         // 窓を狭めたら描く幅だけ詰める (覚えた幅はそのまま)。90 桁未満でも
         // Files の節なら出る (一覧はタブバーに戻る決まりのまま)。
@@ -2886,3 +2889,9 @@ mod tests {
 // ver0.30 - 2026-12-13 - v0.1.68: `Alt+↑↓:tab  Alt+←→:🟨` moved to the end of
 //                        STATUS_HINT (after `Ctrl+Q:quit`) so a narrow window still
 //                        shows the older hints.
+// ver0.31 - 2026-12-13 - v0.1.68: the sidebar is drawn at effective_width(app.sidebar.width,
+//                        term width) (SIDEBAR_W moved to sidebar::SIDEBAR_DEFAULT_W); draw()
+//                        returns the sidebar's right border column (sidebar_border, 1 cell
+//                        wide, full height). While app.sidebar_resize is set, an orange
+//                        guide line (theme.border_claude `│`) is drawn at the pointer's column
+//                        over the sidebar's height, below the context menu.
