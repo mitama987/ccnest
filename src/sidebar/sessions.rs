@@ -3,8 +3,9 @@
 //! 当たり判定は `ui::draw_sidebar` / `event.rs`)。
 //!
 //! v0.1.64 (P2): タブをグループ (`Tab::topic`・`tab_groups`) ごとにまとめ、
-//! グループの頭に見出しの行 (`▾ Spike  🟨2` / たたむと `▸ 雑務 (4)  🟨3`) を置く。
+//! グループの頭に見出しの行 (`▾ Spike` / たたむと `▸ 雑務 (4)`) を置く。
 //! グループが 1 つも無い (全部が未分類で保留も無い) ときは見出しを出さない。
+//! v0.1.67: 見出しから 🟨 の数を消した (🟨 のタブへは Alt+←→ で飛ぶ)。
 
 use crate::app::TabGroup;
 use crate::ui::{ellipsize_left, ellipsize_right, width_of};
@@ -100,11 +101,10 @@ pub fn flatten(groups: &[(Bucket, Vec<usize>)]) -> Vec<usize> {
 /// 一覧の 1 行の中身 (文字はまだ作らない。キー操作と描画で共用)。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
-    /// グループの見出し。`count` = タブの数、`attention` = そのうち 🟨 の数。
+    /// グループの見出し。`count` = タブの数。
     Header {
         bucket: Bucket,
         count: usize,
-        attention: usize,
         folded: bool,
     },
     /// タブの行 (タブ番号)。
@@ -113,12 +113,7 @@ pub enum Entry {
 
 /// 純粋関数: 一覧の行の並び。見出しを出さないとき ([`has_groups`] が偽) は
 /// タブの行だけ。たたんだグループ (`folded(bucket)`) は見出しだけ。
-/// `attention(i)` = タブ i が 🟨 か。
-pub fn entries(
-    groups: &[(Bucket, Vec<usize>)],
-    attention: impl Fn(usize) -> bool,
-    folded: impl Fn(&Bucket) -> bool,
-) -> Vec<Entry> {
+pub fn entries(groups: &[(Bucket, Vec<usize>)], folded: impl Fn(&Bucket) -> bool) -> Vec<Entry> {
     if !has_groups(groups) {
         return flatten(groups).into_iter().map(Entry::Tab).collect();
     }
@@ -128,7 +123,6 @@ pub fn entries(
         out.push(Entry::Header {
             bucket: bucket.clone(),
             count: tabs.len(),
-            attention: tabs.iter().filter(|i| attention(**i)).count(),
             folded: is_folded,
         });
         if !is_folded {
@@ -141,38 +135,20 @@ pub fn entries(
 /// 見出しの開閉の印 (ファイルの木と同じ字・1 桁)。
 const OPEN_MARK: &str = "\u{25be}";
 const FOLDED_MARK: &str = "\u{25b8}";
-/// 🟨 の件数の右に空ける桁 (行の端にくっつけない)。
-const HEADER_RIGHT_PAD: usize = 1;
 
-/// 純粋関数: 見出しの行の文字 (幅 `width` にちょうど収める)。開いていると
-/// `▾ Spike` + 右寄せの `🟨2`、たたむと `▸ 雑務 (4)` + 右寄せの `🟨3`。
-/// 🟨 が 0 なら右の件数は出さない。名前は幅に入らなければ末尾を `…` にする
-/// (たたんだときの件数 `(4)` は残す)。
-pub fn header_label(
-    name: &str,
-    count: usize,
-    attention: usize,
-    folded: bool,
-    width: usize,
-) -> String {
+/// 純粋関数: 見出しの行の文字 (幅 `width` を超えない。右の空きは描く側が埋める)。
+/// 開いていると `▾ Spike`、たたむと `▸ 雑務 (4)`。名前は幅に入らなければ末尾を
+/// `…` にする (たたんだときの件数 `(4)` は残す)。
+pub fn header_label(name: &str, count: usize, folded: bool, width: usize) -> String {
     let mark = if folded { FOLDED_MARK } else { OPEN_MARK };
-    let right = if attention > 0 {
-        format!("\u{1f7e8}{attention}{}", " ".repeat(HEADER_RIGHT_PAD))
-    } else {
-        String::new()
-    };
     let suffix = if folded {
         format!(" ({count})")
     } else {
         String::new()
     };
     let head = format!("{mark} ");
-    // 名前と右の件数の間は 1 桁以上空ける。
-    let gap = usize::from(!right.is_empty());
-    let room = width.saturating_sub(width_of(&head) + width_of(&suffix) + width_of(&right) + gap);
-    let left = format!("{head}{}{suffix}", ellipsize_right(name, room));
-    let pad = width.saturating_sub(width_of(&left) + width_of(&right));
-    let mut label = format!("{left}{}{right}", " ".repeat(pad));
+    let room = width.saturating_sub(width_of(&head) + width_of(&suffix));
+    let mut label = format!("{head}{}{suffix}", ellipsize_right(name, room));
     if width_of(&label) > width {
         label = ellipsize_right(&label, width);
     }
@@ -204,7 +180,6 @@ pub enum Row {
     Header {
         bucket: Bucket,
         count: usize,
-        attention: usize,
         folded: bool,
         label: String,
     },
@@ -219,14 +194,12 @@ pub fn build_list(entries: &[Entry], specs: &[SessionSpec], width: usize) -> Vec
             Entry::Header {
                 bucket,
                 count,
-                attention,
                 folded,
             } => Some(Row::Header {
                 bucket: bucket.clone(),
                 count: *count,
-                attention: *attention,
                 folded: *folded,
-                label: header_label(bucket.name(), *count, *attention, *folded, width),
+                label: header_label(bucket.name(), *count, *folded, width),
             }),
             Entry::Tab(i) => {
                 let s = specs.iter().find(|s| s.tab_idx == *i)?;
@@ -417,10 +390,7 @@ mod tests {
     #[test]
     fn entries_without_groups_are_tab_rows_only() {
         let g = grouped(&[(Bucket::Ungrouped, L), (Bucket::Ungrouped, L)]);
-        assert_eq!(
-            entries(&g, |_| true, |_| false),
-            vec![Entry::Tab(0), Entry::Tab(1)]
-        );
+        assert_eq!(entries(&g, |_| false), vec![Entry::Tab(0), Entry::Tab(1)]);
     }
 
     #[test]
@@ -433,15 +403,13 @@ mod tests {
             (Bucket::Held, H),   // 4
         ];
         let g = grouped(&slots);
-        let attention = |i: usize| matches!(i, 0 | 1 | 3);
-        let e = entries(&g, attention, |b| *b == Bucket::Misc);
+        let e = entries(&g, |b| *b == Bucket::Misc);
         assert_eq!(
             e,
             vec![
                 Entry::Header {
                     bucket: named("Spike"),
                     count: 2,
-                    attention: 1,
                     folded: false
                 },
                 Entry::Tab(0),
@@ -449,13 +417,11 @@ mod tests {
                 Entry::Header {
                     bucket: Bucket::Misc,
                     count: 2,
-                    attention: 2,
                     folded: true
                 },
                 Entry::Header {
                     bucket: Bucket::Held,
                     count: 1,
-                    attention: 0,
                     folded: false
                 },
                 Entry::Tab(4),
@@ -463,53 +429,38 @@ mod tests {
         );
     }
 
+    /// v0.1.67: 見出しは名前だけ (🟨 の数は出さない)。
     #[test]
-    fn header_label_open_shows_the_attention_count_on_the_right() {
-        let l = header_label("Spike", 2, 2, false, 26);
-        assert_eq!(width_of(&l), 26, "{l:?}");
-        assert!(l.starts_with("\u{25be} Spike "), "{l:?}");
-        assert!(l.ends_with("\u{1f7e8}2 "), "{l:?}");
-    }
-
-    #[test]
-    fn header_label_without_attention_has_no_count() {
-        let l = header_label("ダンススクール", 1, 0, false, 26);
-        assert_eq!(l.trim_end(), "\u{25be} ダンススクール");
-        assert!(!l.contains('\u{1f7e8}'));
+    fn header_label_open_is_the_name_only() {
+        let l = header_label("Spike", 2, false, 26);
+        assert_eq!(l, "\u{25be} Spike");
+        assert!(!l.contains('\u{1f7e8}'), "{l:?}");
+        let l = header_label("ダンススクール", 1, false, 26);
+        assert_eq!(l, "\u{25be} ダンススクール");
         assert!(!l.contains("(1)"), "開いているときは件数を出さない");
     }
 
     #[test]
-    fn header_label_folded_shows_the_count_and_keeps_attention() {
-        let l = header_label("雑務", 4, 3, true, 26);
-        assert!(l.starts_with("\u{25b8} 雑務 (4) "), "{l:?}");
-        assert!(l.ends_with("\u{1f7e8}3 "), "{l:?}");
-        assert_eq!(width_of(&l), 26);
-        let l = header_label("保留", 1, 0, true, 26);
-        assert_eq!(l.trim_end(), "\u{25b8} 保留 (1)");
-    }
-
-    /// 右の件数は桁の多さにかかわらず右端にそろう。
-    #[test]
-    fn header_attention_counts_line_up_on_the_right() {
-        let a = header_label("Spike", 9, 2, false, 26);
-        let b = header_label("ダンススクール", 20, 12, true, 26);
-        assert_eq!(width_of(&a), width_of(&b));
-        assert!(a.ends_with("2 ") && b.ends_with("12 "));
+    fn header_label_folded_shows_the_count_only() {
+        let l = header_label("雑務", 4, true, 26);
+        assert_eq!(l, "\u{25b8} 雑務 (4)");
+        assert!(!l.contains('\u{1f7e8}'), "{l:?}");
+        let l = header_label("保留", 1, true, 26);
+        assert_eq!(l, "\u{25b8} 保留 (1)");
     }
 
     #[test]
     fn long_group_names_are_cut_but_keep_the_folded_count() {
         let name = "とても長いグループの名前がここに入ります";
-        let l = header_label(name, 4, 3, true, 26);
+        let l = header_label(name, 4, true, 26);
         assert!(width_of(&l) <= 26, "{l:?}");
-        assert!(
-            l.contains('…') && l.contains("(4)") && l.contains("\u{1f7e8}3"),
-            "{l:?}"
-        );
+        assert!(l.contains('…') && l.ends_with(" (4)"), "{l:?}");
+        assert!(!l.contains('\u{1f7e8}'), "{l:?}");
+        let l = header_label(name, 4, false, 26);
+        assert!(width_of(&l) <= 26 && l.ends_with('…'), "{l:?}");
         for w in 0..40 {
             for folded in [false, true] {
-                let l = header_label(name, 12, 10, folded, w);
+                let l = header_label(name, 12, folded, w);
                 assert!(width_of(&l) <= w, "w={w} {l:?}");
             }
         }
@@ -525,7 +476,6 @@ mod tests {
             Entry::Header {
                 bucket: named("Spike"),
                 count: 2,
-                attention: 1,
                 folded: false,
             },
             Entry::Tab(2),
@@ -534,7 +484,7 @@ mod tests {
         ];
         let rows = build_list(&e, &specs, 26);
         assert_eq!(rows.len(), 3);
-        assert!(label(&rows[0]).starts_with("\u{25be} Spike"));
+        assert_eq!(label(&rows[0]), "\u{25be} Spike");
         assert_eq!(label(&rows[1]), " 🟢 3 テスト");
         assert_eq!(label(&rows[2]), " 🟨 1 note記事");
     }
@@ -543,7 +493,6 @@ mod tests {
         Row::Header {
             bucket: named(name),
             count: 1,
-            attention: 0,
             folded: false,
             label: name.to_string(),
         }
@@ -715,6 +664,9 @@ mod tests {
 }
 
 // Version History
+// ver0.4 - 2026-12-13 - v0.1.67: 見出しから 🟨 の数を消した (`▾ Spike` /
+//                       `▸ 雑務 (4)` だけ)。Entry::Header・Row::Header・entries()
+//                       から attention を外し、HEADER_RIGHT_PAD を削除。
 // ver0.3 - 2026-12-12 - v0.1.66: visual_lines — グループの見出しの上に 1 行あける
 //                       (先頭の行は除く・グループなしは詰めたまま)。行の添字は
 //                       変えず、描く位置だけずらす。

@@ -1791,11 +1791,9 @@ impl App {
 
     /// 左の一覧の行の並び (見出し + タブ)。たたんだグループは見出しだけ。
     pub fn session_entries(&self) -> Vec<crate::sidebar::sessions::Entry> {
-        crate::sidebar::sessions::entries(
-            &self.session_groups(),
-            |i| self.tab_needs_attention(i),
-            |b| self.sidebar.is_folded(b.name()),
-        )
+        crate::sidebar::sessions::entries(&self.session_groups(), |b| {
+            self.sidebar.is_folded(b.name())
+        })
     }
 
     /// タブ `idx` が 🟨 (対応が必要) か。保留のタブは数えない (灰色の ●)。
