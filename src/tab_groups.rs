@@ -122,6 +122,25 @@ pub fn set(path: &Path, ids: &[String], group: &str, by: By, now: i64) {
     save(path, &groups);
 }
 
+/// 読み直してから `ids` の項目を消して保存する (「グループを付け直す」の前。
+/// 手で付けた／外したものも消す)。どれも無ければ書かない。
+pub fn remove(path: &Path, ids: &[String]) {
+    let mut groups = load(path);
+    let before = groups.len();
+    for id in ids {
+        groups.remove(id);
+    }
+    if groups.len() != before {
+        save(path, &groups);
+    }
+}
+
+/// `ids` のどれかに項目 (外したものも含む) があるか。
+pub fn has_any(path: &Path, ids: &[String]) -> bool {
+    let groups = load(path);
+    ids.iter().any(|id| groups.contains_key(id))
+}
+
 /// セッション `id` の項目 (外したものも含む)。
 pub fn lookup(path: &Path, id: &str) -> Option<Entry> {
     load(path).remove(id)
@@ -206,6 +225,25 @@ mod tests {
     }
 
     #[test]
+    fn remove_drops_only_the_given_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tab-groups.json");
+        set(&path, &ids(&["a"]), "Spike", By::User, 1);
+        set(&path, &ids(&["b"]), "", By::User, 2);
+        set(&path, &ids(&["c"]), "x", By::Ai, 3);
+        assert!(has_any(&path, &ids(&["z", "b"])), "外したものも記録");
+        remove(&path, &ids(&["a", "b", "zz"]));
+        assert_eq!(lookup(&path, "a"), None);
+        assert_eq!(lookup(&path, "b"), None);
+        assert!(!has_any(&path, &ids(&["a", "b"])));
+        assert_eq!(topic_of(&path, "c").as_deref(), Some("x"));
+        // ファイルが無ければ作らない
+        let none = dir.path().join("none.json");
+        remove(&none, &ids(&["a"]));
+        assert!(!none.exists());
+    }
+
+    #[test]
     fn group_names_are_trimmed() {
         let mut g = Groups::new();
         apply_set(&mut g, &ids(&["a"]), "  Spike ", By::User, 1);
@@ -249,6 +287,9 @@ mod tests {
 }
 
 // Version History
+// ver0.2 - 2026-12-12 - v0.1.65 P3: remove (drop the entries of a tab before asking the
+//                       AI again: 「グループを付け直す」) and has_any (does any pane of a tab
+//                       have an entry, by user or by ai).
 // ver0.1 - 2026-12-12 - New (v0.1.64 P2): the group of a session (sessions list
 //                       on the left) is stored per session id in
 //                       %APPDATA%\ccnest\tab-groups.json as { group, by:

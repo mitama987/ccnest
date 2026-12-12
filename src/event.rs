@@ -287,6 +287,9 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
             // 緑が続いているタブを右へ小さく寄せ、🟨 に変わったタブを左へ戻す
             // (タブの位置が動くのはこの tick だけ)。
             app.refresh_tab_parking(Instant::now());
+            // AI のグループ: 届いた返事を当て (行が動くのはこの tick だけ)、記録の無い
+            // タブのグループを Haiku に頼む (claude::group)。
+            app.refresh_auto_groups(Instant::now());
             // `ccnest --add` で外から届いた依頼を開き待ちに積む (下で 1 つ開く)。
             app.accept_remote_requests();
             // `ccnest --close` で予約されたタブのうち、期限が来たものを閉じる。
@@ -2288,11 +2291,13 @@ fn open_context_menu(app: &mut App, pid: PaneId, mx: i32, my: i32) {
 }
 
 /// 左の一覧のタブ `idx` の行を右クリックしたときのメニュー
-/// (「<グループ名> へ移す」・「新しいグループ…」・「グループから外す」)。
+/// (「<グループ名> へ移す」・「新しいグループ…」・「グループから外す」・
+/// 自動のグループが有効なら「グループを付け直す」)。
 fn open_tab_context_menu(app: &mut App, idx: usize, mx: i32, my: i32) {
     use crate::app::{tab_menu_items, ContextMenu, MenuTarget};
     let current = app.tabs[idx].topic.clone();
-    let items = tab_menu_items(&app.group_names(), current.as_deref());
+    let regroup = app.auto_grouper.enabled().then(|| app.can_regroup(idx));
+    let items = tab_menu_items(&app.group_names(), current.as_deref(), regroup);
     let highlighted = first_enabled(&items).unwrap_or(0);
     if input_trace_enabled() {
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_ref()).collect();
@@ -2338,13 +2343,22 @@ fn execute_menu_action(
                     app.selection = None;
                     app.begin_new_group(idx);
                 }
+                MenuAction::Regroup => {
+                    let asked = app.regroup_tab(idx);
+                    if input_trace_enabled() {
+                        trace_append_line(&format!("regroup_tab idx={idx} asked={asked}"));
+                    }
+                }
                 MenuAction::Copy | MenuAction::Paste => {}
             }
             return;
         }
     };
     match action {
-        MenuAction::MoveToGroup(_) | MenuAction::NewGroup | MenuAction::Ungroup => {}
+        MenuAction::MoveToGroup(_)
+        | MenuAction::NewGroup
+        | MenuAction::Ungroup
+        | MenuAction::Regroup => {}
         crate::app::MenuAction::Copy => {
             // Ctrl+C コピーと同一フロー。グリッド識別ガードは extract 側。
             if let Some(sel) = app.selection.filter(|s| s.pane_id == pid) {
