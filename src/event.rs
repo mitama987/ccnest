@@ -563,7 +563,7 @@ fn format_trace_line(events: &[Event], pending_arrow: bool) -> String {
 }
 
 /// `CCNEST_INPUT_TRACE` 環境変数を初回だけ評価。未設定なら以降ゼロコスト。
-fn input_trace_enabled() -> bool {
+pub(crate) fn input_trace_enabled() -> bool {
     use std::sync::OnceLock;
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("CCNEST_INPUT_TRACE").is_ok())
@@ -573,7 +573,7 @@ fn input_trace_enabled() -> bool {
 /// `%APPDATA%\ccnest\input-trace.log` (OS データディレクトリ配下) に追記する。
 /// 既定では即 return し挙動・性能に一切影響しない。全 IO は best-effort で
 /// エラー無視 (診断が本体を壊さない)。
-fn trace_append_line(line: &str) {
+pub(crate) fn trace_append_line(line: &str) {
     if !input_trace_enabled() {
         return;
     }
@@ -6366,3 +6366,10 @@ mod tests {
 //                        Enter walk session_entries (headers included). Ctrl+1 / FocusSidebar
 //                        no longer focus a sessions list hidden in a window < 90 cells
 //                        (sidebar_focus_allowed).
+// ver0.33 - 2026-12-12 - Automatic groups (v0.1.65 P3): the 2 s tick calls
+//                        app.refresh_auto_groups() after refresh_tab_parking(); the row menu
+//                        offers 「グループを付け直す」 while auto grouping is on (enabled for a
+//                        Claude tab that is not held) and MenuAction::Regroup calls
+//                        app.regroup_tab() (traced as regroup_tab with CCNEST_INPUT_TRACE).
+//                        input_trace_enabled / trace_append_line are pub(crate) (app.rs
+//                        traces group_ask / group_reply / group_has_entry).

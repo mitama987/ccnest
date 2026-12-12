@@ -1528,6 +1528,19 @@ impl App {
     /// 未分類のまま。待っているあいだに手で移した／外した (記録ができた) タブは
     /// そのまま。当てたら `by: "ai"` で保存する。
     fn apply_group_reply(&mut self, reply: auto_group::Reply) {
+        if crate::event::input_trace_enabled() {
+            let raw: String = reply
+                .raw
+                .as_deref()
+                .unwrap_or("<failed>")
+                .chars()
+                .take(60)
+                .collect();
+            crate::event::trace_append_line(&format!(
+                "group_reply sid={} raw={raw:?}",
+                reply.session_id
+            ));
+        }
         let Some(idx) = self.tabs.iter().position(|t| {
             t.layout.leaves().into_iter().any(|pid| {
                 self.panes
@@ -1549,8 +1562,16 @@ impl App {
         };
         let ids = self.tab_session_ids(idx);
         if crate::tab_groups::has_any(&path, &ids) {
+            crate::event::trace_append_line(&format!(
+                "group_reply_dropped sid={} (an entry appeared meanwhile)",
+                reply.session_id
+            ));
             return;
         }
+        crate::event::trace_append_line(&format!(
+            "group_set sid={} group={group}",
+            reply.session_id
+        ));
         crate::tab_groups::set(
             &path,
             &ids,
@@ -1607,6 +1628,7 @@ impl App {
         for (idx, sid, ai_title, last_user) in wanted {
             let ids = self.tab_session_ids(idx);
             if ids.iter().any(|id| store.contains_key(id)) {
+                crate::event::trace_append_line(&format!("group_has_entry sid={sid}"));
                 self.auto_grouper.mark_handled(&sid);
                 continue;
             }
@@ -1616,6 +1638,10 @@ impl App {
                 ai_title.as_deref(),
                 last_user.as_deref(),
             );
+            crate::event::trace_append_line(&format!(
+                "group_ask sid={sid} input={:?}",
+                input.chars().take(120).collect::<String>()
+            ));
             self.auto_grouper.request(&sid, input);
         }
     }
@@ -3037,3 +3063,14 @@ mod tests {
 //                        begin_new_group + naming_group; ContextMenu.target (MenuTarget::Pane /
 //                        Tab), MenuItem.label Cow, MenuAction MoveToGroup / NewGroup / Ungroup
 //                        and tab_menu_items().
+// ver0.30 - 2026-12-12 - Automatic groups (v0.1.65 P3): App.auto_grouper (claude::group) shares
+//                        one Haiku queue with jp_titler (Haiku::from_env in with_resumes).
+//                        refresh_auto_groups (2 s tick, after refresh_tab_parking): applies
+//                        the answers (settle onto existing spellings, saved by "ai", skipped
+//                        when an entry appeared meanwhile; deferred while dragging, renaming or
+//                        right after a tab click) and asks for Claude tabs whose name is
+//                        settled and whose session has no entry (wants_group, one load of
+//                        tab-groups.json). regroup_tab / can_regroup; group_pane;
+//                        tab_menu_items gets the 「グループを付け直す」 item (MenuAction::Regroup).
+//                        CCNEST_INPUT_TRACE logs group_ask / group_reply / group_set /
+//                        group_reply_dropped / group_has_entry.

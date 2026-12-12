@@ -399,7 +399,8 @@ pane's claude has been up for 10 s. Results are cached in
 `%APPDATA%\ccnest\jp-titles.json`, keyed by session, title and prompt
 version, so a title is only rephrased again when Claude Code changes it
 (or when a new ccnest ships a different prompt).
-`CCNEST_JP_TITLE=off` turns this off.
+`CCNEST_JP_TITLE=off` turns this off; `CCNEST_JP_TITLES=<path>` moves the
+cache (for tests).
 
 Tabs containing a Claude pane get a status marker emoji at the head of
 the label. The marker is the only status signal; the label text keeps
@@ -556,6 +557,30 @@ five sections:
   of its group is remembered as an empty group), so they come back after
   `Ctrl+Shift+T`, `--resume`, `--add` and `--restore` (they follow a
   session whose id changed). `CCNEST_TAB_GROUPS=<path>` moves the file.
+
+  **Automatic groups** (since v0.1.65). Once a Claude tab's name is
+  settled (a name given by hand or with `/rename`, or the Japanese name of
+  its `ai-title`) and its session has no entry in `tab-groups.json`,
+  ccnest asks `claude -p --model haiku` once for a group: the input is the
+  groups already in this window, the tab's name, the `ai-title` and the
+  last request (`<task-notification>`, `!` commands and `[Image #1]` are
+  left out). The answer is a product or project name (`Spike`, `ココナラ`,
+  `ccnest`) or `雑務` for one-off errands; when it matches an existing
+  group apart from case, full/half width and spaces, the existing spelling
+  is used. It is saved as `by: "ai"` and the row moves on the next 2 s
+  tick (not while you drag, rename or have just clicked a tab). Until then
+  the tab is `未分類`; an empty or failed answer leaves it there for this
+  run. A session that has an entry — moved or taken out by hand
+  (`by: "user"`) or already grouped by the AI — is never asked again, and
+  the group does not change when the topic does. Right-click a row →
+  `グループを付け直す` drops its entry and asks again (also for a group set
+  by hand). Held tabs and shell-only tabs are not asked. The call is the
+  same as for tab names (no settings, CLAUDE.md, MCP or tools; about
+  $0.0002 per tab) and waits in the same single queue, so there is never
+  more than one `claude -p` at a time. `CCNEST_AUTO_GROUP=off` turns it
+  off (only the manual groups of v0.1.64; no `グループを付け直す` item); it
+  is also off when `claude` is not on `PATH`. `CCNEST_JP_TITLE=off` is a
+  separate switch (the English `ai-title` then counts as the settled name).
 - **Files** — a tree of the focused pane's cwd (depth 3, honors
   `.gitignore`) with type-specific icons and colors for faster scanning.
 - **Claude** — per-pane context usage parsed from
@@ -659,3 +684,4 @@ ver0.1.60 - 2026-12-05 - `Ctrl+Q` asks before quitting a window with 2 or more t
 ver0.1.62 - 2026-12-07 - Items of the "waiting for your decision" section that are for later no longer make the tab 🟨. An item whose opening clause (up to the first `、` or space) ends in `たら` / `だら` / `てから` / `でから` / `次第` / `後` / `あと` (`・見本ができたら、OK と色を選んでほしい` = "once the sample is ready, pick OK and a colour") is something to do after Claude has finished, so while a background agent or shell is still running a section with only such items keeps the tab 🟢. One item that can be answered now (`・Slack にも出すか`) still makes it 🟨, and with no background work the tab is 🟨 as before. All the items of the section are read now (before: only the first); a line without a bullet is the wrapped tail of the item above. E2E `scripts/e2e/decision-later-items.ps1` (fake claude, no window; `-Expect red` against an older exe).
 ver0.1.63 - 2026-12-12 - A sessions list on the left: the sidebar (now 28 cells wide) gets a new first section, **Sessions**, shown at start, with every tab of the window on its own line in tab-bar order (`🟨 3 <name>`, the name cut with `…`). While it is shown the tab bar on top is not drawn and its row goes to the panes; a row is clicked, double-clicked (rename, input drawn in the row) and middle-clicked (close) like a tab, without stealing the keyboard from the panes; dragging does not reorder rows; the wheel scrolls the list, which also scrolls by itself to keep the front tab in view. `Ctrl+B` closes it and brings the tab bar back; below 90 columns, and while another section is open, the tab bar is shown. `CCNEST_SIDEBAR=off` starts as before (sidebar closed, tab bar on top). The other sections moved one number back (`Ctrl+2` Files … `Ctrl+5` Panes); `Ctrl+F` from the list opens Files and returns to the list. The file tree and git status are not re-read while the list is the open section. E2E `scripts/e2e/session-sidebar.ps1` (fake claude, no window); the other E2E scripts that start a throw-away ccnest now run with `CCNEST_SIDEBAR=off`.
 ver0.1.64 - 2026-12-12 - Groups in the sessions list: right-click a row for `<group> へ移す` / `新しいグループ…` (the name is typed like a tab name) / `グループから外す`. The list shows a header per group (`▾ Spike  🟨2`, folded `▸ 雑務 (4)  🟨3`; click to fold, remembered per window; the front tab's group opens when the tab comes to the front), groups in first-seen order then 雑務, 未分類 and 保留 (held tabs), 🟨 above 🟢 inside a group, and `Alt+←/→` / `Ctrl+Tab` follow that order. No header while no tab has a group (the v0.1.63 look). Groups are stored per session in `%APPDATA%\ccnest\tab-groups.json` (`{ group, by: "user" | "ai", at }`, 500 entries, `CCNEST_TAB_GROUPS=<path>`) and come back with `Ctrl+Shift+T`, `--resume`, `--add` and `--restore`. In a window narrower than 90 cells `Ctrl+1` no longer moves the keyboard to the hidden list.
+ver0.1.65 - 2026-12-12 - Automatic groups in the sessions list: once a Claude tab's name is settled and its session has no entry in `tab-groups.json`, `claude -p --model haiku` is asked once for a group (input: the groups of this window, the tab's name, the `ai-title` and the last request; answer: a product / project name or `雑務`, folded onto an existing group's spelling apart from case, width and spaces) and the answer is saved as `by: "ai"`; the row moves on the 2 s tick. Sessions grouped or taken out by hand, or already grouped by the AI, are never asked again; held and shell-only tabs are not asked; an empty or failed answer stays `未分類` for the run. Right-click → `グループを付け直す` drops the entry and asks again. The tab-name and group requests share one worker thread (`claude::haiku`), so only one `claude -p` runs at a time. `CCNEST_AUTO_GROUP=off` turns it off; `CCNEST_JP_TITLES=<path>` moves the tab-name cache. E2E `scripts/e2e/auto-group.ps1` (fake Haiku first on `PATH`, no window) and `auto-group-real.ps1` (real claude, once); every other E2E script now runs with `CCNEST_AUTO_GROUP=off`, and `jp-tab-title.ps1` no longer opens a console window or writes the real name cache. `scripts/dev/try_group_prompt.py` tries the prompt on the real tabs.

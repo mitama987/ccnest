@@ -5,6 +5,47 @@
 
 ---
 
+## 2026-12-12 — AI でグループを自動で付ける（P3・v0.1.65）
+
+ブランチ: `feature/session-auto-group`（`feature/session-groups` の先頭 `28ec2ae` から）
+
+### 背景
+P2 でグループ（見出し・たたむ・右クリックで移す・保存）はできたが、手で分けるのは手間。計画どおり、タブ名が決まったら Haiku にグループを 1 回だけ付けさせる。
+
+### 変更
+- `src/claude/haiku.rs`（新規）: `jp_title` の `claude -p --model haiku`（設定・MCP・ツールなし・コンソールなし・30 秒で打ち切り）と専用スレッドをここへ出した。頼み（`Job`）は文面・入力・`done`（標準出力を受け取る）を持ち、タブ名とグループが同じ 1 本の列に並ぶ
+- `src/claude/jp_title.rs`: `JpTitler::from_env(&Haiku)`・`settled()`（日本語の名前ができた／失敗した／作らない＝グループを頼んでよい）。キャッシュ・キー・`CCNEST_JP_TITLE=off` は変えない。`CCNEST_JP_TITLES=<path>` でキャッシュの置き場を変えられる（E2E 用）
+- `src/claude/group.rs`（新規）: `SYSTEM_PROMPT`（g3・改行なし）・`PROMPT_VERSION`・`build_input`（今あるグループ・タブの名前 60 字・ai-title・最後の依頼 200 字）・`is_request`（`<task-notification>`・`<bash-stdout>`・`!`・`[Image #1]` は最後の依頼に入れない）・`fold`／`settle`（`clean_title`・「グループ名:」を落とす・未分類／保留は名前にしない・今ある綴りに寄せる）・`wants_group`（純粋関数）・`AutoGrouper`（1 起動 1 回・返事は tick で当てる）
+- `src/app.rs`: `auto_grouper`・`refresh_auto_groups`（返事を当てる → 記録の無いタブを頼む）・`regroup_tab`／`can_regroup`・`group_pane`・`tab_menu_items` に「グループを付け直す」（`MenuAction::Regroup`）
+- `src/event.rs`: 2 秒 tick で `refresh_auto_groups`・メニューの「グループを付け直す」
+- `src/tab_groups.rs`: `remove`・`has_any`
+- E2E: `auto-group.ps1`（新規・偽の Haiku を PATH の先頭に置く）・`auto-group-real.ps1`（新規・本物の claude で 1 回）。既存の E2E 35 本に `CCNEST_AUTO_GROUP=off`（グループの頼みは `CCNEST_CLAUDE_BIN` の偽 claude を通らず PATH の本物を呼ぶため）。`jp-tab-title.ps1` は窓なし・キャッシュは一時ファイル
+- `scripts/dev/try_group_prompt.py`: `group.rs` の文面を読み、本番と同じ入力（会話ログは読むだけ）で実物のタブを流す。`group_prompt_v2.txt` は出発点の文面
+
+### 計画と違えた点
+- 「タブ名が決まった」は、手で付けた名前・`/rename`・日本語の名前ができた（または作れなかった・`CCNEST_JP_TITLE=off`）のどれか。ai-title が出ただけでは頼まず、日本語の名前を待つ（英語の仮の名前でグループを決めないため）
+- 保留のタブは、眠っているかどうかにかかわらず頼まない（一覧では「保留」に入るので見えない。保留を外せば次の tick で頼む）
+- 「グループを付け直す」は押した瞬間にそのタブを未分類にする（決まるまで未分類、の決まりに合わせる）。メニューの項目は `CCNEST_AUTO_GROUP=off` では出さず、shell だけのタブ・保留のタブでは押せない
+- 返事を当てるのは、タブを引いている最中・名前の入力中・クリック直後 600 ms を避けて次の tick へ回す（`refresh_tab_parking` と同じ）
+- 待っているあいだに手で移した／外した（記録ができた）タブには返事を当てない
+- 最後の依頼から、会話ログの雑音（裏の作業の知らせ・`!` のコマンド・貼った画像）を外す（`is_request`）。測り直しで ccnest・ココナラの話題まで雑務になった原因の 1 つ
+- `unicode-normalization` は足さず、ならしは全角英数・全角空白・大文字小文字・空白だけ（NFKC の最小）
+- E2E の P3 は `session-sidebar.ps1` に足さず `auto-group.ps1` を新しく作った。偽の Haiku は新しい環境変数を足さず、PATH の先頭に `claude.cmd` を置く
+- `CCNEST_JP_TITLES` を足した（本物の確認でタブ名のキャッシュを本物に書かないため）
+
+### 文面の測り直し（実物のタブ 28 本・全部の窓を 1 つの窓として流した）
+- g1（v2 に話題と最後の依頼を足しただけ）: 雑務 16 本（ccnest・ココナラの話題まで）・英語の話題に英語の説明文
+- g2: 雑務 13 本・ccnest とココナラが別のグループ。英語の話題に日本語の説明文が 1 本・Trello の用事が単独のグループ
+- g3（採用）: 雑務 12・SNSダッシュボード 3・yu3 3・ダンススクール 2・Spike 2・note 2・ココナラ／ccnest／XTP5／Affilia 各 1。外れ: 「再出品 お試し配布」は note、「権限再出品」は雑務（同じ案件だが、話題に製品名が無い）・「バズブログのnote記事下書き」は note
+
+### テスト
+- `cargo fmt` → `cargo clippy --all-targets`（新しい警告なし）→ `cargo test`: lib 697 件 + 結合 9 件が通る（1 件は前からの ignored）
+- E2E `auto-group.ps1`（偽の Haiku）: 23 項目 PASS（1 回目は A1 の「まだ呼んでいない」が 10 秒の待ちとの競争で FAIL → その項目を外した）
+- 回帰（0.1.64 の版の exe・`CCNEST_AUTO_GROUP=off` を足した台本）: session-sidebar 50・tab-shrink 15・hold-tab 28・park-working-tabs 21・drag-reorder-tab 18・dblclick-rename-tab 29・reopen-tab 6・restore-window 32 項目、すべて PASS。jp-tab-title（本物の Haiku 1 回・窓なし）はタブ行 `1:ログイン転送…`・キャッシュは一時ファイル
+- 本物の確認 `auto-group-real.ps1`（sonnet・2 タブ・1 往復ずつ・1 回だけ）: ココナラの話のタブは `ココナラ`（by ai）で一時の `tab-groups.json` に入った。ccnest の話のタブは日本語の名前（`ccnest 左側のセッション一`）までできたが、180 秒のうちにグループが付かず未分類のまま（FAIL）。同じ入力を Haiku に直接渡すと `ccnest` が返る（2 回）ので、頼みが途中で失敗したか、前の ai-title で頼んで失敗した（この起動中は頼み直さない）と見ている。決め手が無いので、`CCNEST_INPUT_TRACE` に group_ask / group_reply / group_set を出すようにし、台本もそれを出すようにした（次の本物の確認で原因が分かる）。本物の `%APPDATA%\ccnest\tab-groups.json`・`jp-titles.json` は書かれていない
+
+---
+
 ## 2026-12-12 — セッション一覧のグループ（P2・v0.1.64）
 
 ブランチ: `feature/session-groups`（`feature/session-sidebar` から）
