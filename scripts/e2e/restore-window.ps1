@@ -24,6 +24,7 @@ param(
   [string]$Inner, [int]$ProcId, [string]$Out
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '_nowindow.ps1')
 
 if ($Inner) {
   trap { ("inner error: " + $_) | Set-Content $Out -Encoding UTF8; exit 1 }
@@ -84,6 +85,7 @@ $holds = Join-Path $work 'tab-holds.json'
 $names = Join-Path $work 'tab-names.json'
 $env:CCNEST_TAB_HOLDS = $holds
 $env:CCNEST_TAB_NAMES = $names
+$env:CCNEST_TAB_GROUPS = Join-Path $work 'tab-groups.json'
 # The window folders (the fake logs go to ~/.claude/projects/<encoded folder>).
 $proj = Join-Path $work 'proj'; $other = Join-Path $work 'other'; $empty = Join-Path $work 'empty'
 foreach ($d in @($proj, $other, $empty)) { New-Item -ItemType Directory -Force $d | Out-Null }
@@ -129,7 +131,7 @@ function Run($argList) {
   foreach ($line in (("$($last.Out)`n$($last.Err)") -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 14)) { "    | $line" }
 }
 function Screen($ccId) {
-  Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Inner', 'screen', '-ProcId', $ccId, '-Out', "`"$screenFile`"") -WindowStyle Hidden -Wait
+  [void](Start-NoWindow powershell.exe (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Inner', 'screen', '-ProcId', $ccId, '-Out', "`"$screenFile`"")))
   Get-Content $screenFile -Raw -Encoding UTF8
 }
 function ShimLines() { if (Test-Path $shimLog) { @(Get-Content $shimLog) } else { @() } }
@@ -147,7 +149,7 @@ function Snap($sid) { '{"type":"file-history-snapshot","sessionId":"' + $sid + '
 function ContinuedIn($from, $to) { '{"type":"continued-in","timestamp":"2026-12-05T04:34:35.198Z","sessionId":"' + $from + '","continuedInSessionId":"' + $to + '"}' }
 function Mode($sid, $m) { '{"type":"permission-mode","permissionMode":"' + $m + '","sessionId":"' + $sid + '"}' }
 # A lineup file of a window that is not running (pid of an exited cmd).
-$deadPid = (Start-Process cmd.exe -ArgumentList '/c', 'exit' -WindowStyle Hidden -PassThru -Wait).Id
+$deadPid = (Start-NoWindow cmd.exe @('/c', 'exit'))
 function Plant($name, $cwd, $agoSec, $tabs, $ended) {
   $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
   $o = [ordered]@{ version = 1; pid = $deadPid; started_at = ($now - 86400); cwd = $cwd; saved_at = ($now - $agoSec) }

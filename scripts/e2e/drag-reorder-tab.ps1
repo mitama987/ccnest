@@ -22,6 +22,7 @@ param(
   [string]$Inner, [int]$ProcId, [string]$Out, [string]$Path
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '_nowindow.ps1')
 
 if ($Inner) {
   trap { ("inner error: " + $_ + "`n" + $_.InvocationInfo.PositionMessage) | Set-Content $Out -Encoding UTF8; exit 1 }
@@ -179,7 +180,7 @@ function Kill-Tree($id) { Get-CimInstance Win32_Process | Where-Object { $_.Pare
 function Send($ccId, $what, $path) {
   $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Inner', $what, '-ProcId', $ccId, '-Out', "`"$screenFile`"")
   if ($path) { $a += @('-Path', "`"$path`"") }
-  Start-Process powershell.exe -ArgumentList $a -WindowStyle Hidden -Wait
+  [void](Start-NoWindow powershell.exe ($a))
   $l = @(Get-Content $screenFile -Encoding UTF8)
   if ($l.Count -lt 2) { throw "inner failed: $($l -join ' ')" }
   @{ Row = $l[0]; Attrs = @($l[1] -split ' ') }

@@ -9,6 +9,7 @@ param(
   [string]$Inner, [int]$ProcId, [string]$Out
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '_nowindow.ps1')
 
 if ($Inner) {
   trap { ("inner error: " + $_) | Set-Content $Out -Encoding UTF8; exit 1 }
@@ -102,7 +103,7 @@ function Shims($rootId, $flag) {
 }
 function Dump($rootId) { Descendants $rootId | Where-Object { $_.Name -eq 'cmd.exe' } | ForEach-Object { "    shim: " + ($_.CommandLine -replace '^.*claude-shim\.cmd"?\s*', '') } }
 function Send($ccId, $what) {
-  Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Inner', $what, '-ProcId', $ccId, '-Out', "`"$screenFile`"") -WindowStyle Hidden -Wait
+  [void](Start-NoWindow powershell.exe (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Inner', $what, '-ProcId', $ccId, '-Out', "`"$screenFile`"")))
   Get-Content $screenFile -Raw -Encoding UTF8
 }
 
