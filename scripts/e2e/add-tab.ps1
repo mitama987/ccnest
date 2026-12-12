@@ -63,6 +63,7 @@ Remove-Item env:CCNEST_PID -ErrorAction SilentlyContinue
 $env:CCNEST_JP_TITLE = 'off'
 # v0.1.58: 使い捨ての窓に本物の %APPDATA%\ccnest\windows を書かせない。
 $env:CCNEST_WINDOW_STATE = 'off'
+$env:CCNEST_SIDEBAR = 'off'
 $env:CCNEST_USAGE = 'off'
 $exe = (Resolve-Path $Exe).Path
 $work = Join-Path $env:TEMP "ccnest-e2e-add-tab"

@@ -72,6 +72,7 @@ public static class K {
 Get-ChildItem env: | Where-Object { ($_.Name -like 'CLAUDE*' -or $_.Name -like 'AI_AGENT*' -or $_.Name -like 'CCNEST*') -and $_.Name -ne 'CLAUDE_CONFIG_DIR' } | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:CCNEST_JP_TITLE = 'off'
 $env:CCNEST_USAGE = 'off'
+$env:CCNEST_SIDEBAR = 'off'
 $exe = (Resolve-Path $Exe).Path
 $work = Join-Path $env:TEMP ('ccnest-e2e-restore-window-' + (Get-Date -Format 'HHmmss'))
 New-Item -ItemType Directory -Force $work | Out-Null

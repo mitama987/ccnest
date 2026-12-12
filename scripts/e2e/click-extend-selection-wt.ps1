@@ -87,7 +87,7 @@ $shim = Join-Path $work 'claude-shim.cmd'
 Set-Content $shim "@powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$shimPs`"" -Encoding ASCII
 # WT does not always hand its environment to the new window, so set it inside.
 $run = Join-Path $work 'run.cmd'
-Set-Content $run @('@echo off', 'set CCNEST_INPUT_TRACE=1', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', "set CCNEST_CLAUDE_BIN=$shim", "`"$exe`"") -Encoding ASCII
+Set-Content $run @('@echo off', 'set CCNEST_INPUT_TRACE=1', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off', "set CCNEST_CLAUDE_BIN=$shim", "`"$exe`"") -Encoding ASCII
 $trace = Join-Path $env:APPDATA 'ccnest\input-trace.log'
 $traceFrom = if (Test-Path $trace) { @(Get-Content $trace -Encoding UTF8).Count } else { 0 }
 $beforePids = @(Get-Process ccnest -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })

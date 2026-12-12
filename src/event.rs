@@ -41,9 +41,13 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
     // メニューの実描画矩形。draw が毎フレーム更新し、メニューを開いた直後は
     // event 側が None に無効化する (旧位置でのヒットテスト防止)。
     let mut menu_rect: Option<Rect> = None;
-    // サイドバー表示遷移の検知用。非表示中は 2 秒 tick の git status walk を
-    // 止めるため、表示された瞬間にここで 1 回だけ即時 refresh する。
-    let mut sidebar_was_visible = app.sidebar.visible;
+    // 左のセッション一覧の本文の矩形 (出していないときは None)。ホイールで一覧を
+    // 動かす判定と、一覧のあいだタブの横の並べ替えを止める判定に使う。
+    let mut sessions_rect: Option<Rect> = None;
+    // サイドバー表示遷移の検知用。非表示中 (とセッション一覧の節のあいだ) は
+    // 2 秒 tick の git status walk を止めるため、木と git を使う節が出た瞬間に
+    // ここで 1 回だけ即時 refresh する。
+    let mut sidebar_was_visible = app.sidebar.wants_data();
     // 前回の描画で描いたペイン (前面のタブが替わったかの判定用・`resync_due`)。
     let mut drawn_panes: Option<Vec<PaneId>> = None;
 
@@ -91,6 +95,7 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
                     &mut sidebar_file_rect,
                     &mut tab_rects,
                     &mut menu_rect,
+                    &mut sessions_rect,
                 )
             })?;
             if latency_trace_enabled() {
@@ -200,6 +205,7 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
                 sidebar_file_rect,
                 &mut tab_rects,
                 &mut menu_rect,
+                sessions_rect,
             )?;
             // 終了が確定した (Ctrl+Q / 最後のタブを閉じた) 直後はタブが 0 枚に
             // なり得る。以降の保留矢印フラッシュや tick は current_tab() を踏むので
@@ -252,11 +258,11 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
 
         // サイドバーが表示された瞬間は 2 秒 tick を待たず 1 回だけ即時 refresh
         // する (トグル箇所は複数あるため、ここで遷移検知に一本化)。
-        if app.sidebar.visible && !sidebar_was_visible {
+        if app.sidebar.wants_data() && !sidebar_was_visible {
             app.sidebar.refresh();
             dirty = true;
         }
-        sidebar_was_visible = app.sidebar.visible;
+        sidebar_was_visible = app.sidebar.wants_data();
 
         // 期限の来たお知らせを片付ける。2 秒 tick を待たず毎周 (アイドルでも
         // idle_wait ごとに回る) 見るので、Ctrl+Q の確認 (3 秒) は受け付けている
@@ -270,7 +276,7 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
             // 非表示のサイドバーのために毎 tick フル git status walk
             // (untracked 再帰込み) + file tree 再走査を回さない。描画も操作も
             // 非表示中は sidebar データを読まないため据え置きで無害。
-            if app.sidebar.visible {
+            if app.sidebar.wants_data() {
                 app.sidebar.refresh();
             }
             app.refresh_pane_state();
@@ -692,6 +698,7 @@ fn process_batch(
     sidebar_file_rect: Option<Rect>,
     tab_rects: &mut Vec<(Rect, usize)>,
     menu_rect: &mut Option<Rect>,
+    sessions_rect: Option<Rect>,
 ) -> Result<()> {
     use crossterm::event::MouseEventKind;
     trace_input_batch(&events, app.pending_arrow.is_some());
@@ -800,6 +807,7 @@ fn process_batch(
                     sidebar_file_rect,
                     tab_rects,
                     menu_rect,
+                    sessions_rect,
                 );
             }
             Event::Resize(..) => {
@@ -1073,6 +1081,13 @@ fn handle_key(app: &mut App, key: KeyEvent, pane_rects: &HashMap<PaneId, Rect>) 
             app.sidebar.visible = true;
             app.sidebar_focused = true;
             app.sidebar.jump_section(idx);
+            app.sidebar.files_from_sessions = false;
+            // セッション一覧はカーソルを前面のタブの行から始める。
+            if app.sidebar.active == Section::Sessions {
+                if let Some(row) = app.tab_order().iter().position(|&i| i == app.active_tab) {
+                    app.sidebar.set_cursor(row);
+                }
+            }
         }
         Action::SidebarCursorUp => {
             let max = current_section_len(app);
@@ -1152,6 +1167,7 @@ fn handle_key(app: &mut App, key: KeyEvent, pane_rects: &HashMap<PaneId, Rect>) 
 
 fn current_section_len(app: &App) -> usize {
     match app.sidebar.active {
+        crate::sidebar::Section::Sessions => app.tabs.len(),
         crate::sidebar::Section::FileTree => app.sidebar.file_tree.visible_len(),
         crate::sidebar::Section::Claude => app.current_tab().layout.leaves().len(),
         crate::sidebar::Section::Git => {
@@ -1166,6 +1182,15 @@ fn current_section_len(app: &App) -> usize {
 }
 
 fn open_selected_entry(app: &mut App) {
+    // セッション一覧: カーソルの行のタブを前面にして、キー入力をペインへ戻す。
+    if let Section::Sessions = app.sidebar.active {
+        if let Some(&idx) = app.tab_order().get(app.sidebar.cursor()) {
+            app.active_tab = idx;
+            app.selection = None;
+            app.sidebar_focused = false;
+        }
+        return;
+    }
     if let Section::FileTree = app.sidebar.active {
         let cursor = app.sidebar.cursor();
         match app.sidebar.file_tree.activate_at(cursor) {
@@ -1183,12 +1208,20 @@ fn toggle_file_tree(app: &mut App) {
         app.sidebar.visible = true;
         app.sidebar.jump_section(Section::FileTree as u8);
         app.sidebar_focused = true;
+        app.sidebar.files_from_sessions = false;
         return;
     }
     if app.sidebar.active == Section::FileTree && app.sidebar_focused {
-        app.sidebar.visible = false;
+        // セッション一覧から開いた Files なら、サイドバーは閉じずに一覧へ戻す。
+        if app.sidebar.files_from_sessions {
+            app.sidebar.jump_section(Section::Sessions as u8);
+        } else {
+            app.sidebar.visible = false;
+        }
         app.sidebar_focused = false;
+        app.sidebar.files_from_sessions = false;
     } else {
+        app.sidebar.files_from_sessions = app.sidebar.active == Section::Sessions;
         app.sidebar.jump_section(Section::FileTree as u8);
         app.sidebar_focused = true;
     }
@@ -1376,10 +1409,13 @@ fn handle_mouse(
     sidebar_file_rect: Option<Rect>,
     tab_rects: &mut Vec<(Rect, usize)>,
     menu_rect: &mut Option<Rect>,
+    sessions_rect: Option<Rect>,
 ) {
     use crossterm::event::{MouseButton, MouseEventKind::*};
     let mx = me.column as i32;
     let my = me.row as i32;
+    // 左にセッション一覧を出しているか (= 上のタブバーは無い)。
+    let sessions_list = sessions_rect.is_some();
 
     // (0) コンテキストメニューモーダル: 開いている間は全マウスイベントを横取り。
     // try_forward より先に判定し、子 (マウスモードのアプリ) へ一切漏らさない。
@@ -1422,6 +1458,9 @@ fn handle_mouse(
     // 流れないようにするため。縦位置は見ない (横位置だけで判定)。
     if let Some(mut drag) = app.tab_drag {
         match me.kind {
+            // 左のセッション一覧の行は縦に並ぶので、横向きの並べ替えはしない
+            // (縦のドラッグは作っていない)。押したあとの Drag / Up は飲むだけ。
+            Drag(MouseButton::Left) if sessions_list => return,
             Drag(MouseButton::Left) => {
                 // 押した桁から動いたら浮かせる (描画がポインタの位置に重ねて描く)。
                 // クリックの手ぶれ (同じ桁の Drag) では浮かせない。
@@ -1559,6 +1598,11 @@ fn handle_mouse(
         TabMouseAction::Switch(i) if i < app.tabs.len() => {
             app.active_tab = i;
             app.selection = None;
+            // 左の一覧の行を押したら、キー入力はそのタブのペインへ (一覧に
+            // フォーカスを取らない。Ctrl+1 で一覧に入っていたら戻す)。
+            if sessions_list {
+                app.sidebar_focused = false;
+            }
             // 500ms 以内に同じタブをもう一度押したら名前の入力 (上の Rename)。
             app.last_tab_click = Some((now, i));
             // このまま左右に引けば並べ替え (上の (0.3))。離せばただの切替。
@@ -1591,6 +1635,11 @@ fn handle_mouse(
     }
 
     match me.kind {
+        // 左のセッション一覧の上のホイールは一覧を動かす (ペインは動かさない)。
+        ScrollUp | ScrollDown if sessions_rect.is_some_and(|r| rect_contains(r, mx, my)) => {
+            let delta = if matches!(me.kind, ScrollUp) { -1 } else { 1 };
+            app.sidebar.scroll_sessions(delta * SESSIONS_WHEEL_ROWS);
+        }
         ScrollUp | ScrollDown => {
             let target = pane_rects
                 .iter()
@@ -2064,6 +2113,14 @@ fn find_pane_at(pane_rects: &HashMap<PaneId, Rect>, mx: i32, my: i32) -> Option<
 /// タブバーの描画矩形列 (`draw_tabbar` が毎フレーム記録) から (mx,my) が乗っている
 /// タブの index を返す純粋関数。返すのは描画時に格納した index であって Vec 内の
 /// 位置ではない (右端に収まらないタブは記録されないため)。右端・下端は排他。
+/// ホイール 1 目盛りでセッション一覧を動かす行数。
+const SESSIONS_WHEEL_ROWS: i32 = 3;
+
+/// 純粋関数: (mx, my) が矩形の中か (右端・下端は排他)。
+fn rect_contains(r: Rect, mx: i32, my: i32) -> bool {
+    mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h
+}
+
 fn tab_at(tab_rects: &[(Rect, usize)], mx: i32, my: i32) -> Option<usize> {
     tab_rects
         .iter()
@@ -4979,6 +5036,42 @@ mod tests {
         assert_eq!(tab_at(&rects, 15, 0), Some(2));
     }
 
+    /// 左のセッション一覧の行 (縦に 1 行ずつ・幅いっぱい) も tab_at で引ける:
+    /// 並べる順 (タブ 2 → 0 → 1) の行を押すと、その行のタブ番号が返る。
+    #[test]
+    fn tab_at_finds_rows_of_the_sessions_list() {
+        let row = |y: i32| Rect {
+            x: 1,
+            y,
+            w: 26,
+            h: 1,
+        };
+        let rects = vec![(row(2), 2usize), (row(3), 0usize), (row(4), 1usize)];
+        assert_eq!(tab_at(&rects, 1, 2), Some(2));
+        assert_eq!(tab_at(&rects, 26, 3), Some(0), "行の右端まで");
+        assert_eq!(tab_at(&rects, 10, 4), Some(1));
+        assert_eq!(tab_at(&rects, 27, 3), None, "枠の上");
+        assert_eq!(tab_at(&rects, 10, 5), None, "最後の行の下");
+        assert_eq!(tab_at(&rects, 0, 3), None, "左の枠");
+    }
+
+    /// rect_contains: 左端・上端は含み、右端・下端は排他。
+    #[test]
+    fn rect_contains_table() {
+        let r = Rect {
+            x: 1,
+            y: 2,
+            w: 26,
+            h: 10,
+        };
+        assert!(rect_contains(r, 1, 2));
+        assert!(rect_contains(r, 26, 11));
+        assert!(!rect_contains(r, 27, 5));
+        assert!(!rect_contains(r, 5, 12));
+        assert!(!rect_contains(r, 0, 5));
+        assert!(!rect_contains(r, 5, 1));
+    }
+
     /// 幅 10 のタブ 3 枚 (区切り 1 桁): x = 0..10 / 11..21 / 22..32。
     fn even_tabs() -> Vec<(Rect, usize)> {
         let r = |x: i32, w: i32| Rect { x, y: 0, w, h: 1 };
@@ -6078,3 +6171,12 @@ mod tests {
 //                        App::press_quit() (2+ tabs: second press within 3 s). Expired
 //                        notices are cleared on every loop turn (was the 2 s tick) so the
 //                        3 s question disappears when the second press stops counting.
+// ver0.31 - 2026-12-12 - Sessions list on the left (v0.1.63 P1): draw() reports the
+//                        list's rect (sessions_rect) and handle_mouse gets it. While it is
+//                        shown, a drag after a press on a row is swallowed (no sideways
+//                        reorder), the wheel over the list scrolls it (3 rows a notch), and
+//                        a click on a row clears sidebar_focused (keys go to the pane). The
+//                        2 s refresh of the file tree / git runs only for sections that use
+//                        it (SidebarState::wants_data). Enter on a session row switches to
+//                        that tab; Ctrl+1 starts the cursor on the front tab's row; Ctrl+F
+//                        from the list opens Files and Ctrl+F again returns to the list.

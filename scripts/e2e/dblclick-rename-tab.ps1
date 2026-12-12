@@ -29,7 +29,10 @@ param(
   [string]$Inner, [int]$ProcId, [string]$Out, [string]$Ops,
   # Inner mode: more screen rows to append after the two standard lines, e.g. "1,2,-1"
   # (-1 = the last row). Each is written as its text, one line per row.
-  [string]$AlsoRows
+  [string]$AlsoRows,
+  # Inner mode: write each extra row as two lines instead (the raw row with '\0' for the 2nd
+  # cell of a wide char, then its attributes in hex like line 2) - session-sidebar.ps1.
+  [switch]$RowAttrs
 )
 $ErrorActionPreference = 'Stop'
 
@@ -162,7 +165,13 @@ public static class K {
   foreach ($r in @($AlsoRows -split '[,; ]' | Where-Object { $_ })) {
     $i = [int]$r; if ($i -lt 0) { $i = [K]::Height() + $i }
     $a2 = $null
-    $lines += ([K]::Row($i, [ref]$a2) -replace "`0", '').TrimEnd()
+    $raw = [K]::Row($i, [ref]$a2)
+    if ($RowAttrs) {
+      $lines += $raw
+      $lines += (($a2 | ForEach-Object { '{0:x}' -f ($_ -band 0xff) }) -join ' ')
+    } else {
+      $lines += ($raw -replace "`0", '').TrimEnd()
+    }
   }
   [void][K]::FreeConsole()
   [IO.File]::WriteAllLines($Out, $lines, (New-Object Text.UTF8Encoding $false))
@@ -198,7 +207,7 @@ function Write-Run($file, $extraArgs) {
   Set-Content $file @(
     '@echo off',
     'set CCNEST_PID=',
-    'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off',
+    'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off',
     'set CCNEST_USAGE=off',
     'set CCNEST_INPUT_TRACE=1',
     "set CCNEST_TAB_NAMES=$store",

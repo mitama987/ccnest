@@ -93,7 +93,7 @@ Set-Content $shim @('@echo off', 'title fix-payment-webhook', 'echo SHIM', 'powe
 # WT does not always hand its environment to the new window, so set it inside.
 $run = Join-Path $work 'run.cmd'
 Set-Content $run @(
-  '@echo off', 'set CCNEST_PID=', 'set CCNEST_INPUT_TRACE=1', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_USAGE=off',
+  '@echo off', 'set CCNEST_PID=', 'set CCNEST_INPUT_TRACE=1', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off', 'set CCNEST_USAGE=off',
   "set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_CLAUDE_BIN=$shim", "`"$exe`""
 ) -Encoding ASCII
 $trace = Join-Path $env:APPDATA 'ccnest\input-trace.log'
