@@ -153,7 +153,10 @@ public static class K {
       'up' { [K]::Key(0x26, [char]0, 0x100) }
       # Alt+<letter> (Alt+C = hold): uChar is the plain letter, 0x2 = LEFT_ALT.
       'alt' { $u = [char]::ToUpper($arg[0]); [K]::Key([int16]$u, [char]::ToLower($arg[0]), 0x2) }
-      # Alt+Right / Alt+Left (next / previous tab). 0x2 = LEFT_ALT, 0x100 = ENHANCED_KEY.
+      # Alt+Down / Alt+Up (next / previous tab, v0.1.67). 0x2 = LEFT_ALT, 0x100 = ENHANCED_KEY.
+      'altdown' { [K]::Key(0x28, [char]0, 0x102) }
+      'altup' { [K]::Key(0x26, [char]0, 0x102) }
+      # Alt+Right / Alt+Left (next / previous tab that needs you = yellow, v0.1.67).
       'altright' { [K]::Key(0x27, [char]0, 0x102) }
       'altleft' { [K]::Key(0x25, [char]0, 0x102) }
       'sleep' { Start-Sleep -Milliseconds $n[0] }

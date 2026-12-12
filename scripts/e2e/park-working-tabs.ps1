@@ -16,7 +16,7 @@
 #  E. cc stops working -> it moves back to the left group, in tab order (alpha, cc, delta)
 #  F. drag alpha onto cc (bravo sits between them in tab order) -> one move; drag alpha far
 #     right over the parked group -> it stops at the end of the named group
-#  G. Alt+Right from the last named tab goes to the first parked tab (tab-bar order)
+#  G. Alt+Down from the last named tab goes to the first parked tab (tab-bar order)
 # -Off: CCNEST_TAB_GROUP=off -> all five tabs named, in tab order, no divider.
 # -Wt: same start in a Windows Terminal window, screenshots of A and B (PrintWindow).
 # ASCII only (no BOM needed).
@@ -263,14 +263,14 @@ try {
       $d = Col $s '3:delta'; $a = Col $s '4:alpha'; $v = Col $s $DIV
       Check ($d -ge 0 -and $d -lt $a -and $a -lt $v -and (Small $s).Nums -eq '1,5') "named group: cc, delta, alpha | small 1, 5 (the dragged tab is the active one)"
 
-      "G. Alt+Right from alpha (last named tab)"
-      $s = Send $cc 'altright'
+      "G. Alt+Down from alpha (last named tab)"
+      $s = Send $cc 'altdown'
       "   tab row: " + $s.Text
       Check ($s.Attrs[(Col $s '1:bravo') + 2] -eq $attrActive) "the first tab of the right group (bravo) is active"
-      $s = Send $cc 'altright'
+      $s = Send $cc 'altdown'
       "   tab row: " + $s.Text
       Check ((Col $s '5:echo') -ge 0 -and (Small $s).Nums -eq '1') "next: echo (shows its name), bravo is small"
-      $s = Send $cc 'altright'
+      $s = Send $cc 'altdown'
       "   tab row: " + $s.Text
       Check ($s.Attrs[(Col $s '2:cc') + 2] -eq $attrActive) "next wraps to the first named tab (cc)"
     }

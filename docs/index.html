@@ -479,8 +479,8 @@
       <div class="icon">⌨</div>
       <h3><span class="lang-ja">キーボードファーストの操作</span><span class="lang-en">Keyboard-first navigation</span></h3>
       <p>
-        <span class="lang-ja">Alt+矢印でタブ移動、Ctrl+矢印でペイン移動、F2 でリネーム。サイドバーでは反転白ブロックの選択カーソルが行を示します。</span>
-        <span class="lang-en">Alt+arrow tabs, Ctrl+arrow panes, F2 to rename. White-block selection cursor in the sidebar.</span>
+        <span class="lang-ja">Alt+↑↓でタブ移動（Alt+←→ は 🟨 のタブだけ）、Ctrl+矢印でペイン移動、F2 でリネーム。サイドバーでは反転白ブロックの選択カーソルが行を示します。</span>
+        <span class="lang-en">Alt+↑↓ tabs (Alt+←→ only the 🟨 ones), Ctrl+arrow panes, F2 to rename. White-block selection cursor in the sidebar.</span>
       </p>
     </div>
   </div>
@@ -586,9 +586,13 @@
         <span class="lang-ja">フォーカス中のペインを閉じる</span>
         <span class="lang-en">Close the focused pane</span>
       </td></tr>
-      <tr><td><kbd>Alt+←</kbd> / <kbd>Alt+→</kbd></td><td>
+      <tr><td><kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd></td><td>
         <span class="lang-ja">前 / 次のタブへ</span>
         <span class="lang-en">Previous / next tab</span>
+      </td></tr>
+      <tr><td><kbd>Alt+←</kbd> / <kbd>Alt+→</kbd></td><td>
+        <span class="lang-ja">前 / 次の対応が必要なタブ（🟨）へ</span>
+        <span class="lang-en">Previous / next tab that needs you (🟨)</span>
       </td></tr>
       <tr><td><kbd>Ctrl+Tab</kbd> / <kbd>Ctrl+Shift+Tab</kbd></td><td>
         <span class="lang-ja">前 / 次のタブへ（別名）</span>
@@ -680,8 +684,8 @@
     <span class="lang-en">Heads-up: <kbd>Ctrl+D</kbd> is captured, so it will not send EOF to <code>claude</code>. Use <code>/exit</code> inside Claude, or <kbd>Ctrl+W</kbd> to close the pane from the outside. Plain <kbd>PageUp</kbd> / <kbd>PageDown</kbd> still pass through to <code>claude</code> — only the <kbd>Shift</kbd>-modified variants drive ccnest's scrollback.</span>
   </p>
   <div style="margin-top:1.2rem;padding:1rem 1.2rem;background:var(--panel-2);border:1px solid var(--border-strong);border-left:3px solid var(--claude);border-radius:6px;font-size:0.92rem;color:#d0d0d8;">
-    <span class="lang-ja"><strong style="color:var(--claude);">Windows Terminal をお使いの方へ:</strong> WT のデフォルトキーバインドが <kbd>Ctrl+T</kbd>（新規タブ）、<kbd>Ctrl+D</kbd>（ペイン分割）、<kbd>Ctrl+W</kbd>（ペインを閉じる）、<kbd>Alt+←</kbd>/<kbd>Alt+→</kbd>（前/次タブ）を ccnest より先に捕捉します。<code>settings.json</code> でこれらを削除またはリバインドして、ccnest にキーが届くようにしてください。</span>
-    <span class="lang-en"><strong style="color:var(--claude);">Windows Terminal users:</strong> WT's default keybindings for <kbd>Ctrl+T</kbd> (new tab), <kbd>Ctrl+D</kbd> (split pane), <kbd>Ctrl+W</kbd> (close pane), and <kbd>Alt+←</kbd>/<kbd>Alt+→</kbd> (prev/next tab) intercept these keys before they reach ccnest. Remove or rebind them in <code>settings.json</code> so ccnest sees them.</span>
+    <span class="lang-ja"><strong style="color:var(--claude);">Windows Terminal をお使いの方へ:</strong> WT のデフォルトキーバインドが <kbd>Ctrl+T</kbd>（新規タブ）、<kbd>Ctrl+D</kbd>（ペイン分割）、<kbd>Ctrl+W</kbd>（ペインを閉じる）、<kbd>Alt+↑</kbd>/<kbd>Alt+↓</kbd>/<kbd>Alt+←</kbd>/<kbd>Alt+→</kbd>（ペイン間の移動）を ccnest より先に捕捉します。<code>settings.json</code> でこれらを削除またはリバインドして、ccnest にキーが届くようにしてください。</span>
+    <span class="lang-en"><strong style="color:var(--claude);">Windows Terminal users:</strong> WT's default keybindings for <kbd>Ctrl+T</kbd> (new tab), <kbd>Ctrl+D</kbd> (split pane), <kbd>Ctrl+W</kbd> (close pane), and <kbd>Alt+↑</kbd>/<kbd>Alt+↓</kbd>/<kbd>Alt+←</kbd>/<kbd>Alt+→</kbd> (move between panes) intercept these keys before they reach ccnest. Remove or rebind them in <code>settings.json</code> so ccnest sees them.</span>
   </div>
 </section>
 

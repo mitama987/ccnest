@@ -11,7 +11,7 @@
 #  A. Alt+C on echo (front, idle) -> its Claude is stopped; the status bar says so
 #  B. click the held tab -> the last screen is still shown, the frame says "on hold";
 #     nothing is started (looking costs no memory)
-#  C. Alt+Left / Alt+Right through the sleeping tab -> nothing is started
+#  C. Alt+Up / Alt+Down through the sleeping tab -> nothing is started
 #  D. Enter in the sleeping pane -> its Claude is started again with --resume <same id>;
 #     the tab is still on hold
 #  E. Alt+C (release) -> nothing more is started; Alt+C (hold again) -> stopped again;
@@ -189,10 +189,10 @@ try {
     Check ($s.Body.Contains('SHIM 5 done')) "the last screen is still shown"
     Check (-not ((Running $cc) -contains $ids[4])) "nothing was started"
 
-    "C. Alt+Left / Alt+Right through the sleeping tab"
+    "C. Alt+Up / Alt+Down through the sleeping tab"
     $n0 = TraceLen
-    [void](Send $cc 'altleft')
-    $s = Send $cc 'altright'
+    [void](Send $cc 'altup')
+    $s = Send $cc 'altdown'
     Check ((Col $s '5:echo') -ge 0 -and $s.Frame.Contains($ON_HOLD)) "back on the sleeping tab"
     Check ((TraceSince $n0 'wake_pane').Count -eq 0 -and -not ((Running $cc) -contains $ids[4])) "nothing was started"
 

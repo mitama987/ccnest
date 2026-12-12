@@ -23,10 +23,10 @@
 #  P2. alpha の行を右クリック → 「新しいグループ…」→ "spike" + Enter → 見出し「▾ spike」の下に
 #      alpha、「▾ 未分類」の下に残り。tab-groups.json に by: "user" で 1 件
 #  P3. bravo・cc を右クリック → 「spike へ移す」→ spike の中は 🟨 (alpha, cc) が 🟢 (bravo) より上・
-#      見出しの右に 🟨 の件数 2
+#      見出しに 🟨 が無い (v0.1.67: 見出しは「▾ spike」だけ)
 #  P4. delta を右クリック → 「新しいグループ…」→ "dance" → 見出しは spike → dance → 未分類
-#  P5. spike の見出しを押す → 「▸ spike (3)」になり 🟨 の件数 2 は残る・3 本の行が消える。
-#      Alt+← で spike のタブ (bravo) へ移る → spike が開く (前面のタブのグループは開く)
+#  P5. spike の見出しを押す → 「▸ spike (3)」になる (見出しに 🟨 が無い)・3 本の行が消える。
+#      Alt+↑ で spike のタブ (bravo) へ移る → spike が開く (前面のタブのグループは開く)
 #  P6. tab-groups.json: 4 件・全部 by: "user" (spike 3・dance 1)
 #  P7. delta を右クリック → 「グループから外す」→ dance の見出しが消え delta は未分類。json は group ""
 #  P8. 閉じて、4 つのセッションを --resume で開き直す → spike に 3 本・未分類に 1 本
@@ -327,7 +327,7 @@ try {
     $hs = HeaderOf $s 'spike'
     $a = RowNamed $s 'alpha'; $c = RowNamed $s 'cc'; $b = RowNamed $s 'bravo'
     Check ((TabsUnder $s $hs) -eq 3 -and $hs -lt $a -and $a -lt $c -and $c -lt $b) "spike: alpha, cc (needs you) above bravo (working) - rows $a, $c, $b"
-    Check ($s[$hs].Side -match '\S2$') "the spike header shows 2 (needs-you tabs) on the right: '$($s[$hs].Side)'"
+    Check ($s[$hs].Side -eq "$OPEN spike") "the spike header has no needs-you count (v0.1.67): '$($s[$hs].Side)'"
 
     "P4. right-click delta -> new group 'dance'"
     $m = Menu-Pick $h.Cc (RowNamed $s 'delta') 1 'type:dance|sleep:200|enter|sleep:400'
@@ -337,19 +337,19 @@ try {
     $hs = HeaderOf $s 'spike'; $hd = HeaderOf $s 'dance'; $hu = HeaderOf $s $UNGROUPED
     Check ($hs -ge 0 -and $hs -lt $hd -and $hd -lt $hu) "headers: spike, dance, $UNGROUPED (rows $hs, $hd, $hu)"
     Check ((TabsUnder $s $hd) -eq 1 -and (RowNamed $s 'delta') -eq $hd + 1) "delta under dance"
-    Check ($s[$hd].Side -notmatch '\d$') "no count on the dance header (no needs-you tab): '$($s[$hd].Side)'"
+    Check ($s[$hd].Side -eq "$OPEN dance") "the dance header is the name only: '$($s[$hd].Side)'"
 
-    "P5. click the spike header -> folded; Alt+Left to a spike tab -> it opens"
+    "P5. click the spike header -> folded; Alt+Up to a spike tab -> it opens"
     $s = Send $h.Cc "click:5,$hs|sleep:300"
     DumpSide $s
-    Check ($s[$hs].Side -match "^$FOLD spike \(3\)\s+\S{1,2}2$") "the header reads '$FOLD spike (3) ... 2': '$($s[$hs].Side)'"
+    Check ($s[$hs].Side -eq "$FOLD spike (3)") "the header reads '$FOLD spike (3)' with no needs-you count: '$($s[$hs].Side)'"
     Check ((RowNamed $s 'alpha') -lt 0 -and (RowNamed $s 'cc') -lt 0 -and (RowNamed $s 'bravo') -lt 0) "its 3 rows are gone"
     # v0.1.66: one blank line above each header, so dance is 2 lines below the folded spike.
     Check ((HeaderOf $s 'dance') -eq $hs + 2 -and $s[$hs + 1].Side.Trim() -eq '') "dance comes below one blank line (the line between: '$($s[$hs + 1].Side)')"
     # 前面は delta (新しいグループの入力で前面になった)。並びは alpha, cc, bravo, delta, echo。
-    $s = Send $h.Cc 'altleft|sleep:300'
+    $s = Send $h.Cc 'altup|sleep:300'
     DumpSide $s
-    Check ($s[$hs].Side -match "^$OPEN spike" -and (RowNamed $s 'bravo') -gt $hs) "Alt+Left -> bravo is the front tab and spike is open again"
+    Check ($s[$hs].Side -match "^$OPEN spike" -and (RowNamed $s 'bravo') -gt $hs) "Alt+Up -> bravo is the front tab and spike is open again"
 
     "P6. tab-groups.json"
     $e = @(GroupEntries)
