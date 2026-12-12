@@ -79,6 +79,7 @@ Get-ChildItem env: | Where-Object { ($_.Name -like 'CLAUDE*' -or $_.Name -like '
 Remove-Item env:CCNEST_PID -ErrorAction SilentlyContinue
 Remove-Item env:CCNEST_PANE -ErrorAction SilentlyContinue
 $env:CCNEST_JP_TITLE = 'off'
+$env:CCNEST_AUTO_GROUP = 'off'
 # v0.1.58: the throw-away window must not write the real %APPDATA%\ccnest\windows.
 $env:CCNEST_WINDOW_STATE = 'off'
 $env:CCNEST_SIDEBAR = 'off'

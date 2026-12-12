@@ -159,7 +159,7 @@ try {
     Set-Content $shim @('@echo off', "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$fakePs`" -Mode $mode -Log `"$log`" -Go `"$go`"") -Encoding ASCII
     $run = Join-Path $work "run-$mode.cmd"
     Set-Content $run @(
-      '@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off', 'set CCNEST_USAGE=off', 'set CCNEST_INPUT_TRACE=1',
+      '@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off', 'set CCNEST_USAGE=off', 'set CCNEST_INPUT_TRACE=1',
       "set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$(Join-Path $work 'tab-holds.json')",
       "set CCNEST_CLAUDE_BIN=$shim", "set CCNEST_PTY_DUMP=$dump", "`"$exe`""
     ) -Encoding ASCII

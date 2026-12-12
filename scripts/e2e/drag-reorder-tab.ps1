@@ -164,7 +164,7 @@ $run = Join-Path $work 'run.cmd'
 $runLines = @(
   '@echo off',
   'set CCNEST_PID=',
-  'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off',
+  'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off',
   'set CCNEST_USAGE=off',
   'set CCNEST_INPUT_TRACE=1',
   "set CCNEST_CLAUDE_BIN=$shim"

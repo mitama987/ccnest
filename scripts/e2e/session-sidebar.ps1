@@ -94,7 +94,7 @@ function Write-Run($file, $cols, $sidebarOff, $shimFile = $shim, $extraArgs = ''
   # 窓の幅だけは変えられ、ccnest (crossterm) はその幅で描く。
   $lines = @('@echo off')
   if ($cols -ne 120) { $lines += "powershell.exe -NoProfile -Command `"`$w = `$Host.UI.RawUI.WindowSize; `$w.Width = $cols; `$Host.UI.RawUI.WindowSize = `$w`"" }
-  $lines += @('set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_USAGE=off')
+  $lines += @('set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_USAGE=off')
   if ($sidebarOff) { $lines += 'set CCNEST_SIDEBAR=off' }
   $lines += @("set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$(Join-Path $work 'tab-holds.json')", "set CCNEST_TAB_GROUPS=$groupsFile", "set CCNEST_CLAUDE_BIN=$shimFile", "`"$exe`" $extraArgs")
   Set-Content $file $lines -Encoding ASCII
