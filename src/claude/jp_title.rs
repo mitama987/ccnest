@@ -10,7 +10,8 @@
 //!   [`crate::claude::haiku`] に出し、グループの頼み (`claude::group`) と同じ列に並ぶ
 //! - キーは `sessionId + ai-title + プロンプトの版`。話題が変わって ai-title が
 //!   変わったとき (とプロンプトを変えたとき) だけ作り直す
-//! - 結果は `<data_dir>/ccnest/jp-titles.json` に保存し、開き直しても再生成しない
+//! - 結果は `<data_dir>/ccnest/jp-titles.json` (`CCNEST_JP_TITLES=<path>` で変えられる) に
+//!   保存し、開き直しても再生成しない
 //! - `CCNEST_JP_TITLE=off` で無効 (従来どおり英語の端末タイトル)
 
 use std::collections::{HashMap, HashSet};
@@ -115,7 +116,12 @@ fn cache_key(session_id: &str, ai_title: &str) -> String {
     format!("{session_id}\u{1f}{ai_title}\u{1f}{PROMPT_VERSION}")
 }
 
+/// 保存先。`CCNEST_JP_TITLES` があればそのパス (E2E が本物のファイルに書かないため・
+/// v0.1.65)、無ければ `<data_dir>/ccnest/jp-titles.json`。
 fn cache_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("CCNEST_JP_TITLES").filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
     Some(dirs::data_dir()?.join("ccnest").join("jp-titles.json"))
 }
 
@@ -419,7 +425,8 @@ mod tests {
 //                       claude::haiku (one queue shared with the group requests).
 //                       JpTitler::from_env takes the Haiku; settled() tells the
 //                       grouping that the tab name is final (made, failed, or not made).
-//                       Cache, key and CCNEST_JP_TITLE=off unchanged.
+//                       Cache, key and CCNEST_JP_TITLE=off unchanged;
+//                       CCNEST_JP_TITLES=<path> moves the cache (E2E).
 // ver0.2 - 2026-11-15 - タブ名を短く・何の話か分かる名前に (ユーザー要望)。
 //                       プロンプトを作り直し (全角 6 文字目安・対象を必ず入れる・
 //                       動作だけの名前と内容の無い依頼文を使わない)、保存キーに
