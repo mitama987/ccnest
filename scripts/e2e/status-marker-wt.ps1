@@ -18,6 +18,9 @@ $env:CCNEST_JP_TITLE = 'off'
 $env:CCNEST_AUTO_GROUP = 'off'
 # v0.1.59: the throw-away window must not leave a "closed window" in the real %APPDATA%\ccnest\windows.
 $env:CCNEST_WINDOW_STATE = 'off'
+# v0.1.72: the real claude's hooks must not log this throw-away tab to the real Trello /
+# Google Calendar (~/.claude/scripts/worklog-hook.cmd does nothing while WORKLOG_OFF is set).
+$env:WORKLOG_OFF = '1'
 $env:CCNEST_UI_PREFS = Join-Path $env:TEMP "ccnest-e2e-ui-$PID.json"
 $env:CCNEST_TAB_PARENT = Join-Path $env:TEMP "ccnest-e2e-parent-$PID.json"
 $env:CCNEST_SIDEBAR = 'off'
@@ -76,7 +79,23 @@ function Kill-Tree($id) { Get-CimInstance Win32_Process | Where-Object { $_.Pare
 
 $cc = $null; $hwnd = [IntPtr]::Zero
 try {
-  Start-Process wt.exe -ArgumentList @('-w', 'new', '--size', '100,22', '-d', "`"$work`"", "`"$Exe`"")
+  # WT may rebuild a new tab's environment, so the window's cmd sets it (as background-marker.ps1
+  # does). v0.1.72: WORKLOG_OFF keeps the real claude's hooks off the real Trello / Calendar.
+  $runCmd = Join-Path $work 'run.cmd'
+  Set-Content $runCmd @(
+    '@echo off',
+    'for /f "delims==" %%v in (''set CLAUDE 2^>nul'') do if /i not "%%v"=="CLAUDE_CONFIG_DIR" set "%%v="',
+    'for /f "delims==" %%v in (''set CCNEST 2^>nul'') do set "%%v="',
+    'set "CCNEST_JP_TITLE=off"',
+    'set "CCNEST_AUTO_GROUP=off"',
+    'set "CCNEST_WINDOW_STATE=off"',
+    "set `"CCNEST_UI_PREFS=$env:CCNEST_UI_PREFS`"",
+    "set `"CCNEST_TAB_PARENT=$env:CCNEST_TAB_PARENT`"",
+    'set "CCNEST_SIDEBAR=off"',
+    'set "WORKLOG_OFF=1"',
+    "`"$((Resolve-Path $Exe).Path)`""
+  ) -Encoding ASCII
+  Start-Process wt.exe -ArgumentList @('-w', 'new', '--size', '100,22', '-d', "`"$work`"", 'cmd.exe', '/c', "`"$runCmd`"")
   $deadline = (Get-Date).AddSeconds(20)
   do {
     Start-Sleep -Milliseconds 500

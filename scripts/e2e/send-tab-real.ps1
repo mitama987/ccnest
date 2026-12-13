@@ -41,6 +41,9 @@ $screenFile = Join-Path $tmp 'screen.txt'
 $env:CCNEST_JP_TITLE = 'off'
 $env:CCNEST_AUTO_GROUP = 'off'
 $env:CCNEST_WINDOW_STATE = 'off'
+# v0.1.72: the real claude's hooks must not log this throw-away tab to the real Trello /
+# Google Calendar (~/.claude/scripts/worklog-hook.cmd does nothing while WORKLOG_OFF is set).
+$env:WORKLOG_OFF = '1'
 $env:CCNEST_SIDEBAR = 'off'
 $env:CCNEST_USAGE = 'off'
 $env:CCNEST_UI_PREFS = Join-Path $tmp 'ui.json'
