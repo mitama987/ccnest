@@ -208,13 +208,45 @@ const EXCLUDED_TASK_PREFIXES: &[&str] = &[
     "[Request interrupted",
 ];
 
+/// Orchestrator (親タブ) から `ccnest --send` で届いた文の 1 行目に付く印 (v0.1.72)。
+/// 印はタブの名前・AI の題の材料にしない (送るたびに、名前の無いタブの名前が印に
+/// 変わっていた)。今の印と、v0.1.72 より前の印 (「親タブから」) の両方をはじく。
+const SENT_MARKERS: &[&str] = &[
+    "（Orchestrator から・ゆうさんの指示）",
+    "（親タブから・ゆうさんの指示）",
+];
+
 /// タスク表示文字列の上限文字数。表示側 (タブ 16 セル・サイドバー横幅) で
 /// さらに切り詰めるので、ここは「無駄に長い保持」を防ぐだけ。
 const TASK_MAX_CHARS: usize = 200;
 
+/// 純粋関数: 行が送った文の印 ([`SENT_MARKERS`]) で始まるなら、印のあとの残り
+/// (trim 済み・印だけの行は空文字)。印で始まらなければ None。
+fn after_sent_marker(line: &str) -> Option<&str> {
+    let line = line.trim();
+    SENT_MARKERS
+        .iter()
+        .find_map(|m| line.strip_prefix(m))
+        .map(str::trim)
+}
+
+/// 純粋関数: 発話の文から、名前の材料にする行 (trim 済み)。ふつうは最初の行。
+/// 最初の空でない行が送った文の印なら、印を飛ばして次の空でない行を使う
+/// (印と同じ行に続きがあれば、その続き)。印だけの発話は None。
+fn task_line(text: &str) -> Option<&str> {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next()?;
+    match after_sent_marker(first) {
+        None => Some(first),
+        Some(rest) if !rest.is_empty() => Some(rest),
+        Some(_) => lines.next(),
+    }
+}
+
 /// user 行から「本当のユーザー発話」だけを取り出す。tool_result のみの行、
 /// isMeta 行、コマンド/リマインダのラッパ行、中断通知は除外する。
-/// 採用時は最初の text の先頭行を trim し、[`TASK_MAX_CHARS`] で打ち切る。
+/// 採用時は最初の text の先頭行 (Orchestrator から送った文は印の次の行・
+/// [`task_line`]) を trim し、[`TASK_MAX_CHARS`] で打ち切る。
 fn user_task_text(entry: &Entry) -> Option<String> {
     if entry.is_meta == Some(true) {
         return None;
@@ -227,8 +259,8 @@ fn user_task_text(entry: &Entry) -> Option<String> {
             .find(|b| b.kind.as_deref() == Some("text"))
             .and_then(|b| b.text.as_deref())?,
     };
-    let first = text.trim().lines().next().unwrap_or("").trim();
-    if first.is_empty() || EXCLUDED_TASK_PREFIXES.iter().any(|p| first.starts_with(p)) {
+    let first = task_line(text)?;
+    if EXCLUDED_TASK_PREFIXES.iter().any(|p| first.starts_with(p)) {
         return None;
     }
     Some(first.chars().take(TASK_MAX_CHARS).collect())
@@ -1270,6 +1302,81 @@ mod tests {
         );
     }
 
+    // v0.1.72: Orchestrator から送った文は、1 行目の印を飛ばして次の行 (ゆうさんの
+    // 言葉) を名前の材料にする。今の印と昔の印 (親タブから) のどちらも。
+    #[test]
+    fn sent_marker_line_is_skipped_for_the_next_line() {
+        for mark in [
+            "（Orchestrator から・ゆうさんの指示）",
+            "（親タブから・ゆうさんの指示）",
+        ] {
+            let jsonl = format!(
+                r#"{{"type":"user","message":{{"role":"user","content":"{mark}\nXTP6 の価格を直して\n詳しくは…"}}}}"#
+            );
+            assert_eq!(
+                session_info_from_str(&jsonl).task.as_deref(),
+                Some("XTP6 の価格を直して"),
+                "{mark}"
+            );
+            // 印と言葉のあいだに空行があっても、次の空でない行。
+            let jsonl = format!(
+                r#"{{"type":"user","message":{{"role":"user","content":"  {mark}  \n\n  見本を撮り直して "}}}}"#
+            );
+            assert_eq!(
+                session_info_from_str(&jsonl).task.as_deref(),
+                Some("見本を撮り直して"),
+                "{mark}"
+            );
+            // block 配列 content でも同じ。
+            let jsonl = format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"text","text":"{mark}\nブロックの依頼"}}]}}}}"#
+            );
+            assert_eq!(
+                session_info_from_str(&jsonl).task.as_deref(),
+                Some("ブロックの依頼")
+            );
+        }
+    }
+
+    // 印だけの発話は名前の候補にしない (前の発話の名前のまま)。
+    #[test]
+    fn sent_marker_only_keeps_the_previous_task() {
+        let jsonl = r#"
+{"type":"user","message":{"role":"user","content":"前の依頼"}}
+{"type":"user","message":{"role":"user","content":"（Orchestrator から・ゆうさんの指示）"}}
+{"type":"user","message":{"role":"user","content":"（親タブから・ゆうさんの指示）\n\n"}}
+"#;
+        assert_eq!(
+            session_info_from_str(jsonl).task.as_deref(),
+            Some("前の依頼")
+        );
+        // 最初の発話が印だけなら、名前の候補は無いまま。
+        let jsonl = r#"{"type":"user","message":{"role":"user","content":"（Orchestrator から・ゆうさんの指示）"}}"#;
+        assert_eq!(session_info_from_str(jsonl).task, None);
+    }
+
+    // 印の無い発話は今までどおり 1 行目。印が 1 行目でない (文の途中に出る) ときも
+    // 1 行目のまま。
+    #[test]
+    fn text_without_a_leading_marker_is_unchanged() {
+        assert_eq!(task_line("ふつうの依頼\n2 行目"), Some("ふつうの依頼"));
+        assert_eq!(
+            task_line("先に言葉\n（Orchestrator から・ゆうさんの指示）"),
+            Some("先に言葉")
+        );
+        assert_eq!(task_line("  \n  "), None);
+        // 印と同じ行に続きがあれば、その続き。
+        assert_eq!(
+            task_line("（Orchestrator から・ゆうさんの指示） 同じ行の依頼\n次"),
+            Some("同じ行の依頼")
+        );
+        // 似ているが別の括弧書きは印ではない。
+        assert_eq!(
+            task_line("（メモ）あとで見る\n次"),
+            Some("（メモ）あとで見る")
+        );
+    }
+
     // 200 文字を超える発話は打ち切られる (char 境界安全)
     #[test]
     fn long_user_text_truncated() {
@@ -1698,3 +1805,9 @@ mod tests {
 //                       last_reply (tail 256 KB doubling to 8 MB, then the whole file),
 //                       find_session_dir (cwd folder, else projects/*/<id>.jsonl newest) and
 //                       last_reply_of (follows continued-in with restore::follow_chain).
+// ver0.11 - 2026-12-13 - v0.1.72: the mark that the Orchestrator puts on the first line of a sent
+//                       text (SENT_MARKERS: 「（Orchestrator から・ゆうさんの指示）」 and the older
+//                       「（親タブから・ゆうさんの指示）」) is not a task: task_line skips it and takes
+//                       the next non-empty line (or the rest of the same line); a text with only
+//                       the mark is not a task (the previous one stays). The tab name, the AI title
+//                       input and the AI group input all read SessionInfo.task, so all three skip it.
