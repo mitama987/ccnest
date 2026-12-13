@@ -561,7 +561,7 @@ pub struct App {
     /// `ccnest --close` で予約された「このペインのあるタブを閉じる」(ペイン, 期限)。
     /// 2 秒 tick の `process_pending_closes` が期限の来たものを閉じる。
     pending_closes: Vec<(PaneId, Instant)>,
-    /// `ccnest --send` で文を貼ったペインと、Enter (`\r`) を書く期限 (v0.1.69)。
+    /// `ccnest --send` で文を貼ったペインと、Enter (`\r`) を書く期限 (v0.1.70)。
     /// イベントループが毎周 [`App::process_pending_sends`] で期限を見る (2 秒 tick では粗い)。
     pending_sends: Vec<(PaneId, Instant)>,
     /// イベントループを起こすチャネルの送信側。ペイン生成時に reader へ配る。
@@ -1164,7 +1164,7 @@ impl App {
         Ok(text)
     }
 
-    /// `ccnest --send` の依頼 1 件 (v0.1.69)。セッションのタブがちょうど 1 つで、そのペインが
+    /// `ccnest --send` の依頼 1 件 (v0.1.70)。セッションのタブがちょうど 1 つで、そのペインが
     /// 送ってよい画面 ([`App::pane_send_check`]) なら、文を貼って Enter を
     /// [`send_enter_delay`] 後に予約し、記録 (`sends.log`) とお知らせを出す。断るときは
     /// `error` に理由 (何も書かない)。
@@ -1228,7 +1228,7 @@ impl App {
         wrote
     }
 
-    /// `ccnest --list` の答え (v0.1.69): タブの順に、番号・名前・グループ・保留・前面か・
+    /// `ccnest --list` の答え (v0.1.70): タブの順に、番号・名前・グループ・保留・前面か・
     /// 各ペインの状態 (2 秒 tick のキャッシュ)・眠り・送れるか (画面はその場で読む)。
     pub fn list_tabs(&self) -> Vec<TabInfo> {
         self.tabs
@@ -3594,7 +3594,7 @@ mod tests {
 //                        stored in ui.json; set_sidebar_width (no-op when unchanged; else
 //                        clears the selection and saves). App::for_test (cfg(test): one
 //                        dormant pane, no claude helpers) for handle_mouse / draw tests.
-// ver0.33 - 2026-12-13 - v0.1.69 `--send` / `--list`: accept_remote_requests() hands a send
+// ver0.33 - 2026-12-13 - v0.1.70 `--send` / `--list`: accept_remote_requests() hands a send
 //                        request to accept_send() (exactly one tab by session via
 //                        remote::pick_send_pane; refuses a shell / sleeping pane, a pending
 //                        Enter and a screen that is not at an empty prompt, writing nothing;

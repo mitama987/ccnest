@@ -276,7 +276,7 @@ fn target_inbox(cli: &Cli) -> Result<(u32, PathBuf)> {
     Ok((pid, remote::inbox_dir(&root, pid)))
 }
 
-/// `ccnest --list [--to <pid>]` (v0.1.69): 動いている窓のタブの一覧を JSON (配列・ASCII
+/// `ccnest --list [--to <pid>]` (v0.1.70): 動いている窓のタブの一覧を JSON (配列・ASCII
 /// だけ) で標準出力に出す。終了コードは出せたら 0、それ以外 (窓が無い・古い版) は 1。
 fn run_list(cli: &Cli) -> i32 {
     let result = target_inbox(cli).and_then(|(pid, dir)| {
@@ -303,7 +303,7 @@ fn run_list(cli: &Cli) -> i32 {
 }
 
 /// `ccnest --send --session <uuid> (--text <文> | --text-file <path>) [--to <pid>]`
-/// (v0.1.69): 動いている窓の、そのセッションのタブの入力欄へ文を貼って Enter を押して
+/// (v0.1.70): 動いている窓の、そのセッションのタブの入力欄へ文を貼って Enter を押して
 /// もらう。送る前に、文 (空・上限) と自分自身宛てでないかを見る。終了コードは送れたら 0、
 /// 断られたら 1 (理由を出す・何も送っていない)。
 fn run_send(cli: &Cli) -> i32 {
@@ -421,7 +421,7 @@ fn write_crash_log(info: &std::panic::PanicHookInfo<'_>) -> Option<PathBuf> {
 //                       list to windows/restored/ once App::with_resumes succeeded and show a
 //                       notice; `--add --restore*` sends them to a running window and moves the
 //                       list after its reply; `--closed-windows` prints the list (ASCII JSON).
-// ver0.8 - 2026-12-13 - v0.1.69: `--list [--to <pid>]` (run_list: the running window's tabs as
+// ver0.8 - 2026-12-13 - v0.1.70: `--list [--to <pid>]` (run_list: the running window's tabs as
 //                       ASCII JSON) and `--send --session <uuid> (--text | --text-file) [--to]`
 //                       (run_send: checks the text and refuses the sender's own session found
 //                       through ancestry, then asks the window to paste it and press Enter).

@@ -1,4 +1,4 @@
-# `ccnest --send` / `ccnest --list` (v0.1.69): send a text into the input box of the tab that
+# `ccnest --send` / `ccnest --list` (v0.1.70): send a text into the input box of the tab that
 # holds a session (paste + Enter), and print the window's tabs as JSON. Real check with a
 # disposable ccnest started without a console window and a fake claude per tab
 # (send-tab-shim.ps1: draws Claude Code's screen shapes and logs every input character).
@@ -20,7 +20,7 @@
 #     anything is sent
 # 11. empty text / more than 16,000 characters / a pid that is not running: refused at once
 # 12. sends.log has exactly the three sends; the request folder is empty again
-# 13. (only with -OldExe <exe before v0.1.69>, e.g. C:\Users\mitam\.cargo\bin\ccnest.exe =
+# 13. (only with -OldExe <exe before v0.1.70>, e.g. C:\Users\mitam\.cargo\bin\ccnest.exe =
 #     v0.1.68) --send and --list to a window of the old version: exit 1, "old version",
 #     nothing arrives
 # Every ccnest command gets --to <the disposable window>; CCNEST_PID is removed so nothing can
@@ -329,5 +329,5 @@ try {
 }
 
 # Version History
-# ver0.1 - 2026-12-13 - New (v0.1.69): --send / --list against a windowless disposable ccnest
+# ver0.1 - 2026-12-13 - New (v0.1.70): --send / --list against a windowless disposable ccnest
 #                       with fake claudes (send-tab-shim.ps1); optional -OldExe.

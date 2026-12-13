@@ -55,9 +55,9 @@ pub struct Cli {
     pub restore_prompt: Option<String>,
     /// `--closed-windows`: 閉じた窓の一覧を JSON で出して終わる。
     pub closed_windows: bool,
-    /// `--list`: 動いている窓のタブの一覧を JSON で出して終わる (v0.1.69)。
+    /// `--list`: 動いている窓のタブの一覧を JSON で出して終わる (v0.1.70)。
     pub list: bool,
-    /// `--send`: 動いている窓の、`--session` のタブの入力欄へ文を貼って Enter (v0.1.69)。
+    /// `--send`: 動いている窓の、`--session` のタブの入力欄へ文を貼って Enter (v0.1.70)。
     pub send: bool,
     /// `--text <文>` / `--text-file <path>` の文 (ファイルはここで読む・整えるのは
     /// 送る直前の `remote::check_send_text`)。
@@ -921,7 +921,7 @@ mod tests {
 //                       `--closed-windows` (alone). `--add` accepts --restore*
 //                       instead of --resume; --restore* cannot be combined with
 //                       --resume / --close, nor with each other.
-// ver0.8 - 2026-12-13 - v0.1.69: `--list [--to <pid>]` (Cli.list, alone) and `--send --session
+// ver0.8 - 2026-12-13 - v0.1.70: `--list [--to <pid>]` (Cli.list, alone) and `--send --session
 //                       <uuid> (--text <text> | --text-file <path>) [--to <pid>]` (Cli.send /
 //                       Cli.send_text; exactly one --session; the file is read here). --session
 //                       is valid with --close or --send; --to with --add, --list or --send.

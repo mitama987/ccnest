@@ -3560,7 +3560,7 @@ fn handle_paste(app: &mut App, text: &str) {
 }
 
 /// ペースト内容を bracketed-paste で指定ペインの PTY へ書き込む ([`App::paste_to_pane`]・
-/// v0.1.69 で `ccnest --send` と共用するため App へ移した。動きは同じ)。
+/// v0.1.70 で `ccnest --send` と共用するため App へ移した。動きは同じ)。
 /// コンテキストメニューの「貼り付け」は右クリックされたペイン (フォーカスとは
 /// 限らない) を対象にするため、pid を明示的に受け取る。
 fn paste_to_pane(app: &App, pid: PaneId, text: &str) {
@@ -6749,7 +6749,7 @@ mod sidebar_resize_tests {
 //                        try_forward_mouse. Another button / the wheel / Event::Resize
 //                        cancel it. sync_pane_sizes traces "pane_resize pane=N RxC" and the
 //                        release "sidebar_width from=A to=B" with CCNEST_INPUT_TRACE.
-// ver0.36 - 2026-12-13 - v0.1.69 `ccnest --send`: every loop turn calls
+// ver0.36 - 2026-12-13 - v0.1.70 `ccnest --send`: every loop turn calls
 //                        app.process_pending_sends() next to expire_notice (the Enter after a
 //                        pasted text is due send_enter_delay() later; the 2 s tick is too
 //                        coarse). paste_to_pane() now calls App::paste_to_pane (same bytes).

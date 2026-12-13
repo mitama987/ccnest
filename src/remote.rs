@@ -58,7 +58,7 @@ pub struct CloseRequest {
     pub after_secs: u64,
 }
 
-/// 「このセッションのタブの入力欄に文を貼って Enter」(`ccnest --send`・v0.1.69)。
+/// 「このセッションのタブの入力欄に文を貼って Enter」(`ccnest --send`・v0.1.70)。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendRequest {
     /// 送り先のセッション (そのセッションを持つタブがちょうど 1 つのときだけ送る)。
@@ -70,8 +70,8 @@ pub struct SendRequest {
 /// 依頼 1 件 (= 依頼ファイル 1 つ)。`resumes` (タブを足す)・`close` (タブを閉じる)・
 /// `send` (文を送る)・`list` (タブの一覧) のどれか。
 ///
-/// `send` / `list` は v0.1.69 から。足す／閉じる依頼の JSON には出さない (古い窓へ
-/// 余計な項目を送らない)。逆に v0.1.68 以前の窓は `send` / `list` を知らずに「空の
+/// `send` / `list` は v0.1.70 から。足す／閉じる依頼の JSON には出さない (古い窓へ
+/// 余計な項目を送らない)。逆に v0.1.70 以前の窓は `send` / `list` を知らずに「空の
 /// 足す依頼」として読み、`send` も `tabs` も無い返事を返す ([`format_send_reply`] /
 /// [`format_list_reply`] が「古い版」と言う)。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -368,10 +368,10 @@ pub struct Reply {
     /// `--close` を受け付けた。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<CloseReply>,
-    /// `--send` で送った (v0.1.69 から)。
+    /// `--send` で送った (v0.1.70 から)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send: Option<SendReply>,
-    /// `--list` の答え (v0.1.69 から)。
+    /// `--list` の答え (v0.1.70 から)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tabs: Option<Vec<TabInfo>>,
 }
@@ -764,7 +764,7 @@ pub fn format_close_reply(pid: u32, request: &CloseRequest, reply: &Reply) -> Re
     ))
 }
 
-/// 古い窓 (v0.1.68 以前) が `send` / `list` の依頼に返す返事か: `send` も `tabs` も
+/// 古い窓 (v0.1.70 以前) が `send` / `list` の依頼に返す返事か: `send` も `tabs` も
 /// `close` も無く、断りも無い (空の足す依頼として読んだ)。
 fn old_window_reply(reply: &Reply) -> bool {
     reply.error.is_none() && reply.send.is_none() && reply.tabs.is_none() && reply.close.is_none()
@@ -1582,7 +1582,7 @@ mod tests {
         assert!(!s.contains("send") && !s.contains("tabs"), "{s}");
     }
 
-    // ---- v0.1.69: --send / --list ----
+    // ---- v0.1.70: --send / --list ----
 
     fn send_req(s: &str, text: &str) -> Request {
         Request {
@@ -1695,7 +1695,7 @@ mod tests {
         assert_eq!(v[0]["panes"][1]["session_id"], B);
     }
 
-    /// v0.1.68 以前の窓の依頼の形 (send / list を知らない)。
+    /// v0.1.70 以前の窓の依頼の形 (send / list を知らない)。
     #[derive(Debug, Deserialize)]
     #[allow(dead_code)]
     struct V168Request {
@@ -1704,7 +1704,7 @@ mod tests {
         #[serde(default)]
         close: Option<CloseRequest>,
     }
-    /// v0.1.68 以前の窓の返事の形。
+    /// v0.1.70 以前の窓の返事の形。
     #[derive(Debug, Default, Serialize)]
     struct V168Reply {
         accepted: Vec<Uuid>,
@@ -2024,7 +2024,7 @@ mod tests {
 //                       ClosePick / pick_close_pane (window side: exactly one tab, else refuse;
 //                       pane only without sessions), CloseReply.session / .pane, and
 //                       format_close_reply names the tab and how it was decided.
-// ver0.4 - 2026-12-13 - v0.1.69 `ccnest --send` / `--list`: Request.send (SendRequest) /
+// ver0.4 - 2026-12-13 - v0.1.70 `ccnest --send` / `--list`: Request.send (SendRequest) /
 //                       Request.list (both left out of add / close JSON), Reply.send (SendReply)
 //                       / Reply.tabs (TabInfo / PaneInfo / PaneState). pick_session_pane
 //                       (SessionPick: the session -> pane core shared by pick_close_pane and

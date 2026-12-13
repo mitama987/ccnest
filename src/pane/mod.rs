@@ -105,7 +105,7 @@ impl Pane {
         extras: &ResumeExtras,
         wake: WakeTx,
     ) -> Result<Self> {
-        // parser は PTY と同じ大きさで始める (v0.1.69)。違うと、まだ一度も描いていない
+        // parser は PTY と同じ大きさで始める (v0.1.70)。違うと、まだ一度も描いていない
         // (裏で開いた) タブでは ConPTY の 40x140 の画面が 24x80 に押し込まれて崩れ、
         // 状態の判定と `ccnest --send` の「入力欄が空か」が読めない。
         let parser = Arc::new(Mutex::new(vt100::Parser::new(
@@ -406,7 +406,7 @@ mod tests {
 //                       INITIAL_COLS = 40 x 140, was 24 x 80) in spawn_with and respawn_as_shell,
 //                       so the screen of a tab that was never drawn (opened in the background)
 //                       is not squeezed: its status and `ccnest --send`'s empty-prompt check read
-//                       it correctly (v0.1.69).
+//                       it correctly (v0.1.70).
 // ver0.7 - 2026-12-02 - resize_if_changed keeps last_size when the PTY resize
 //                       failed (sent again on the next draw) and returns
 //                       whether the parser size changed. resend_size() sends

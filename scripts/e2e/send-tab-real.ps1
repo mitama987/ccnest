@@ -1,4 +1,4 @@
-﻿# `ccnest --send` / `--list` (v0.1.69) with the REAL claude. A disposable ccnest with no console
+﻿# `ccnest --send` / `--list` (v0.1.70) with the REAL claude. A disposable ccnest with no console
 # window (CREATE_NO_WINDOW) and two tabs of the real claude (-Model, a light model):
 #  1. --list: both panes are claude, "attention" and sendable once claude is ready
 #  2. --send a short text to tab A -> A's conversation log gains it as ONE user message and an
@@ -240,7 +240,7 @@ try {
 }
 
 # Version History
-# ver0.1 - 2026-12-13 - New (v0.1.69): --send / --list with the real claude in two tabs of a
+# ver0.1 - 2026-12-13 - New (v0.1.70): --send / --list with the real claude in two tabs of a
 #                       windowless disposable ccnest (one message per send, the other log
 #                       untouched, multi-line as one message, queued while working);
 #                       -EnterMs to measure the paste -> Enter gap.

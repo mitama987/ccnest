@@ -652,7 +652,7 @@ mod tests {
 }
 
 // Version History
-// ver0.5 - 2026-12-13 - v0.1.69: the starting size is INITIAL_ROWS x INITIAL_COLS (40 x 140),
+// ver0.5 - 2026-12-13 - v0.1.70: the starting size is INITIAL_ROWS x INITIAL_COLS (40 x 140),
 //                       shared with the pane's vt100 parser so a tab that was never drawn reads
 //                       the same screen ConPTY renders.
 // ver0.4 - 2026-12-02 - PtyHandle::resize returns whether the size was sent

@@ -63,5 +63,5 @@ while ($true) {
 }
 
 # Version History
-# ver0.1 - 2026-12-13 - New (v0.1.69): fake claude for send-tab.ps1 (idle / busy / dialog /
+# ver0.1 - 2026-12-13 - New (v0.1.70): fake claude for send-tab.ps1 (idle / busy / dialog /
 #                       draft screens chosen by session id; logs its VT input per session).

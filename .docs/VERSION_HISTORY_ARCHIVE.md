@@ -5,9 +5,9 @@
 
 ---
 
-## 2026-12-13 — ほかのタブの一覧と、ほかのタブへの送信 `ccnest --list`／`--send`（P1・v0.1.69）
+## 2026-12-13 — ほかのタブの一覧と、ほかのタブへの送信 `ccnest --list`／`--send`（P1・v0.1.70）
 
-ブランチ: `feature/parent-tab`（main `680b6fc`＝v0.1.68 から）
+ブランチ: `feature/parent-tab`（main `8581415`＝v0.1.69 から）
 
 ### 背景
 承認済みの計画（親タブ）の P1「一覧と送信」。1 つのタブ（親）の Claude から、同じ窓のほかのタブ（子）の様子を読み、子の入力欄へ指示を書いて送れるようにする。送ってよいのは「入力欄が空で待っている」ときだけ（ダイアログ・書きかけ・保留で眠っている・シェルには何も書かない）。P2〜P4（親の印・まとめ・自動の見張り）は別の段。
@@ -19,7 +19,7 @@
 - `src/app.rs`: `accept_send`（その時の画面を読み、`claude` が動いている・眠っていない・Enter 待ちでない・入力欄が空、のときだけ `bracketed_paste` で貼り、`pending_sends` に Enter を予約・`sends.log` に 1 行・ステータスバーに「タブ「〇〇」へ送信しました」）・`process_pending_sends`（毎ループ `expire_notice` の隣で、時刻の来た Enter `\r` を書く）・`list_tabs`（状態は 2 秒ごとの判定・`sendable` はその場で画面を読む）・`paste_to_pane` を event.rs からここへ。`SEND_ENTER_DELAY` = 300 ms（`CCNEST_SEND_ENTER_MS` で変えられる・測る用）
 - `src/event.rs`: メインループで `process_pending_sends` を呼ぶ・`paste_to_pane` は `App` のものを呼ぶ
 - `src/pane/mod.rs`・`src/pane/pty.rs`（計画から足した所・下）: vt100 の parser を PTY と同じ 40x140（`pty::INITIAL_ROWS`／`INITIAL_COLS`）で始める
-- `README.md`: 「List the tabs of a running window」「Send a message to another tab」の節と ver0.1.69
+- `README.md`: 「List the tabs of a running window」「Send a message to another tab」の節と ver0.1.70
 - E2E: 新しい `scripts/e2e/send-tab.ps1`（窓なし・偽 claude `send-tab-shim.ps1` が受け取った入力をそのまま記録・`-OldExe` で古い窓）と `scripts/e2e/send-tab-real.ps1`（本物の claude・`-EnterMs` で貼り付け → Enter の間を測る）
 
 ### 計画から変えた点・足した点
