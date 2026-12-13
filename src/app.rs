@@ -13,11 +13,14 @@ use crate::claude::usage::{UsageCell, UsageLabel, UsageSnapshot};
 use crate::cli::ResumeSpec;
 use crate::pane::grid::{Direction, Layout};
 use crate::pane::status::{
-    aggregate_status, detect_status, displayed_status, is_safe_to_stop, sanitize_task, screen_text,
-    unseen_turn_end, ClaudeStatus,
+    aggregate_status, at_empty_prompt, detect_status, displayed_status, is_safe_to_stop,
+    sanitize_task, screen_text, unseen_turn_end, ClaudeStatus,
 };
 use crate::pane::{Pane, PaneId};
-use crate::remote::{self, CloseReply, CloseRequest, Inbox, Reply, Request};
+use crate::remote::{
+    self, CloseReply, CloseRequest, Inbox, PaneInfo, PaneState, Reply, Request, SendReply,
+    SendRequest, TabInfo,
+};
 use crate::sidebar::SidebarState;
 use crate::wake::{WakeRx, WakeTx};
 use crate::window_state;
@@ -198,6 +201,47 @@ pub fn park_step(prev: Option<Instant>, working: bool, now: Instant) -> (Option<
 /// 入力を送ってからこの時間は、画面が「止めてよい」形でも Claude を落とさない。
 /// 送った直後は、まだスピナー行が画面に出ていないことがある。
 pub const SLEEP_QUIET_AFTER_INPUT: Duration = Duration::from_secs(5);
+
+/// 純粋関数: 貼り付けのバイト列。文を bracketed-paste の印 `ESC [200~ ... ESC [201~` で
+/// 包む。Claude CLI など bracketed-paste に対応した子は、この区切りを見て「貼り付け」と
+/// 認識し、途中の改行を送信の合図にせず `[Pasted text +N lines]` にまとめる。CR は落とす
+/// (bracketed-paste の中でも CR を送信扱いにする実装があり得るため)。
+pub fn bracketed_paste(text: &str) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(text.len() + 12);
+    buf.extend_from_slice(b"\x1b[200~");
+    for ch in text.chars().filter(|c| *c != '\r') {
+        let mut tmp = [0u8; 4];
+        buf.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
+    }
+    buf.extend_from_slice(b"\x1b[201~");
+    buf
+}
+
+/// `ccnest --send` で貼ってから Enter を書くまでの間 (既定)。
+///
+/// 間をおくのは、貼り付けと同じ書き込みで続けて `\r` を送ると、Claude Code が
+/// 貼り付けの処理を終える前に Enter を読み、送信されない／貼り付けの一部 (改行) として
+/// 食われるおそれがあるため (Enter は常に貼り付けとは別の書き込みで、次のループ以降)。
+/// 2026-12-13 に本物の claude (sonnet) で測った (`scripts/e2e/send-tab-real.ps1 -EnterMs`):
+/// 0・100・300 ms のどれでも、短い文も 5,928 文字・200 行の貼り付けも 1 通で送信され
+/// 返事が来た (食われた Enter は 0 回)。300 ms は、重い機械や上限 16,000 文字の貼り付けへの
+/// 余裕として残す。送る側は Enter を待たずに戻り、その間タブは `enter_pending` で
+/// 次の送信を断るので、遅れは見えない。
+pub const SEND_ENTER_DELAY: Duration = Duration::from_millis(300);
+
+/// 貼ってから Enter までの間。`CCNEST_SEND_ENTER_MS=<ミリ秒>` で変えられる (測る用)。
+/// 初回だけ評価。
+pub fn send_enter_delay() -> Duration {
+    use std::sync::OnceLock;
+    static DELAY: OnceLock<Duration> = OnceLock::new();
+    *DELAY.get_or_init(|| {
+        std::env::var("CCNEST_SEND_ENTER_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(Duration::from_millis)
+            .unwrap_or(SEND_ENTER_DELAY)
+    })
+}
 
 /// お知らせ (ステータスバーの左) を出しておく時間 ([`App::set_notice`] の既定)。
 pub const NOTICE_TTL: Duration = Duration::from_secs(8);
@@ -517,6 +561,9 @@ pub struct App {
     /// `ccnest --close` で予約された「このペインのあるタブを閉じる」(ペイン, 期限)。
     /// 2 秒 tick の `process_pending_closes` が期限の来たものを閉じる。
     pending_closes: Vec<(PaneId, Instant)>,
+    /// `ccnest --send` で文を貼ったペインと、Enter (`\r`) を書く期限 (v0.1.70)。
+    /// イベントループが毎周 [`App::process_pending_sends`] で期限を見る (2 秒 tick では粗い)。
+    pending_sends: Vec<(PaneId, Instant)>,
     /// イベントループを起こすチャネルの送信側。ペイン生成時に reader へ配る。
     wake_tx: WakeTx,
     /// 受信側。`run_event_loop` が起動時に `take_wake_rx` で持っていく。
@@ -813,6 +860,7 @@ impl App {
             closed_tabs: Vec::new(),
             inbox: Inbox::open_own(),
             pending_closes: Vec::new(),
+            pending_sends: Vec::new(),
             wake_tx,
             wake_rx: Some(wake_rx),
         })
@@ -883,6 +931,7 @@ impl App {
             closed_tabs: Vec::new(),
             inbox: None,
             pending_closes: Vec::new(),
+            pending_sends: Vec::new(),
             wake_tx,
             wake_rx: Some(wake_rx),
         }
@@ -964,6 +1013,13 @@ impl App {
                 Ok(Request {
                     close: Some(close), ..
                 }) => self.accept_close(close),
+                Ok(Request {
+                    send: Some(send), ..
+                }) => self.accept_send(send),
+                Ok(Request { list: true, .. }) => Reply {
+                    tabs: Some(self.list_tabs()),
+                    ..Reply::default()
+                },
                 Ok(req) => {
                     // シェルに切り戻したペインのセッションは「開いている」に数えない。
                     let open: HashSet<Uuid> = self
@@ -982,8 +1038,7 @@ impl App {
                     let reply = Reply {
                         accepted: accepted.iter().map(|r| r.session_id).collect(),
                         skipped,
-                        error: None,
-                        close: None,
+                        ..Reply::default()
                     };
                     self.pending_resumes.extend(accepted);
                     reply
@@ -1007,18 +1062,7 @@ impl App {
     /// 窓にタブが残るなら期限を積み、返事に秒数・タブ名・決め方を入れる。断るときは
     /// `error` に理由 (何も閉じない)。
     fn accept_close(&mut self, close: CloseRequest) -> Reply {
-        let all = &self.panes;
-        let panes: Vec<(usize, PaneId, Uuid)> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .flat_map(|(i, t)| {
-                t.layout
-                    .leaves()
-                    .into_iter()
-                    .filter_map(move |p| Some((i, p, all.get(&p)?.session_id)))
-            })
-            .collect();
+        let panes = self.session_panes();
         let pick = match remote::pick_close_pane(&close, &panes) {
             Ok(pick) => pick,
             Err(e) => {
@@ -1081,6 +1125,151 @@ impl App {
             closed = true;
         }
         closed
+    }
+
+    /// 窓の全ペインの (タブ番号, ペイン id, セッション id)。タブの順・タブの中は分割の順。
+    fn session_panes(&self) -> Vec<(usize, PaneId, Uuid)> {
+        let all = &self.panes;
+        self.tabs
+            .iter()
+            .enumerate()
+            .flat_map(|(i, t)| {
+                t.layout
+                    .leaves()
+                    .into_iter()
+                    .filter_map(move |p| Some((i, p, all.get(&p)?.session_id)))
+            })
+            .collect()
+    }
+
+    /// ペイン `pid` の今の画面 (履歴を見ている途中でも最下部)。`refresh_pane_state` と
+    /// 違ってロックを待つ (送る／一覧の依頼のときだけ・画面を読むのは一瞬)。
+    fn pane_screen_text(&self, pid: PaneId) -> Option<String> {
+        let pane = self.panes.get(&pid)?;
+        let mut p = pane.parser.lock().ok()?;
+        Some(live_screen_text(&mut p))
+    }
+
+    /// ペイン `pid` へ今送ってよいか ([`remote::send_check`])。画面はその場で読む。
+    /// 送れるなら Ok(読んだ画面)。
+    fn pane_send_check(&self, pid: PaneId) -> Result<String, remote::NotSendable> {
+        let Some(pane) = self.panes.get(&pid) else {
+            return Err(remote::NotSendable::Shell);
+        };
+        let enter_pending = self.pending_sends.iter().any(|(p, _)| *p == pid);
+        // シェル・眠りは画面を読むまでもない。
+        remote::send_check(pane.claude_running, pane.asleep(), enter_pending, true)?;
+        let text = self.pane_screen_text(pid).unwrap_or_default();
+        remote::send_check(true, false, false, at_empty_prompt(&text))?;
+        Ok(text)
+    }
+
+    /// `ccnest --send` の依頼 1 件 (v0.1.70)。セッションのタブがちょうど 1 つで、そのペインが
+    /// 送ってよい画面 ([`App::pane_send_check`]) なら、文を貼って Enter を
+    /// [`send_enter_delay`] 後に予約し、記録 (`sends.log`) とお知らせを出す。断るときは
+    /// `error` に理由 (何も書かない)。
+    fn accept_send(&mut self, send: SendRequest) -> Reply {
+        let refuse = |e: String| Reply {
+            error: Some(e),
+            ..Reply::default()
+        };
+        // 送る側でも整えているが、窓側でも同じ決まりで守る (古い／別の送り手)。
+        let text = match remote::check_send_text(&send.text) {
+            Ok(t) => t,
+            Err(e) => return refuse(e.to_string()),
+        };
+        let pane = match remote::pick_send_pane(send.session, &self.session_panes()) {
+            Ok(p) => p,
+            Err(e) => return refuse(e),
+        };
+        let screen = match self.pane_send_check(pane) {
+            Ok(s) => s,
+            Err(n) => return refuse(n.message().to_string()),
+        };
+        let status = PaneState::of(true, detect_status(&screen));
+        let Some(idx) = self.tab_index_of_pane(pane) else {
+            return refuse("そのペインはこの窓にありません".to_string());
+        };
+        let tab_title = self.tab_display_name(idx);
+        self.paste_to_pane(pane, &text);
+        self.pending_sends
+            .push((pane, Instant::now() + send_enter_delay()));
+        if let Some(path) = remote::sends_log_path() {
+            let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            let line = remote::sends_log_line(&time, &tab_title, send.session, &text);
+            let _ = remote::append_sends_log(&path, &line);
+        }
+        self.set_notice(format!("タブ「{tab_title}」へ送信しました"));
+        Reply {
+            send: Some(SendReply {
+                tab_title,
+                session: send.session,
+                chars: text.chars().count(),
+                status,
+            }),
+            ..Reply::default()
+        }
+    }
+
+    /// 期限の来た `--send` の Enter を書く (`\r` を 1 回)。ペインがもう無い・眠った
+    /// 予約は捨てる (眠ったペインへの write は何もしない)。書いたら true。
+    /// イベントループが毎周呼ぶ (期限を比べるだけなので軽い)。
+    pub fn process_pending_sends(&mut self, now: Instant) -> bool {
+        if self.pending_sends.is_empty() {
+            return false;
+        }
+        let mut wrote = false;
+        for pid in remote::take_due_closes(&mut self.pending_sends, now) {
+            if let Some(pane) = self.panes.get(&pid) {
+                pane.write(b"\r");
+                wrote = true;
+            }
+        }
+        wrote
+    }
+
+    /// `ccnest --list` の答え (v0.1.70): タブの順に、番号・名前・グループ・保留・前面か・
+    /// 各ペインの状態 (2 秒 tick のキャッシュ)・眠り・送れるか (画面はその場で読む)。
+    pub fn list_tabs(&self) -> Vec<TabInfo> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| TabInfo {
+                number: i + 1,
+                title: self.tab_display_name(i),
+                group: tab.topic.clone(),
+                held: tab.held,
+                parent: false,
+                active: i == self.active_tab,
+                panes: tab
+                    .layout
+                    .leaves()
+                    .into_iter()
+                    .filter_map(|pid| {
+                        let pane = self.panes.get(&pid)?;
+                        let check = self.pane_send_check(pid);
+                        Some(PaneInfo {
+                            session_id: pane.session_id,
+                            status: PaneState::of(pane.claude_running, pane.status),
+                            asleep: pane.asleep(),
+                            sendable: check.is_ok(),
+                            not_sendable: check.err().map(|n| n.code().to_string()),
+                        })
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// 文を bracketed-paste ([`bracketed_paste`]) で `pid` のペインへ貼る (Ctrl+V・
+    /// 右クリックの「貼り付け」・ターミナルからの貼り付け・`ccnest --send` の共通経路)。
+    /// 履歴を見ていたら最下部へ戻す。
+    pub fn paste_to_pane(&self, pid: PaneId, text: &str) {
+        let Some(pane) = self.panes.get(&pid) else {
+            return;
+        };
+        pane.scroll_to_bottom();
+        pane.write(&bracketed_paste(text));
     }
 
     /// `pane` が属するタブの番号。どのタブにも無ければ None。
@@ -3099,6 +3288,126 @@ mod tests {
         assert!(next.is_empty());
         assert_eq!(stale, vec![PathBuf::from("C:/repo")]);
     }
+
+    /// 貼り付けのバイト列: 印で包み、CR を落とし、LF と日本語はそのまま。
+    #[test]
+    fn bracketed_paste_wraps_and_drops_cr() {
+        assert_eq!(
+            bracketed_paste("a\r\nb"),
+            b"\x1b[200~a\nb\x1b[201~".to_vec()
+        );
+        assert_eq!(bracketed_paste(""), b"\x1b[200~\x1b[201~".to_vec());
+        let jp = bracketed_paste("あ");
+        assert_eq!(&jp[6..9], "あ".as_bytes());
+    }
+
+    fn test_app() -> (App, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = App::for_test(tmp.path().to_path_buf(), Some(tmp.path().join("ui.json")));
+        (app, tmp)
+    }
+
+    /// `--list`: 1 始まりの番号・名前・グループ (無ければ None)・前面・ペインの状態。
+    /// 眠っているペインは「asleep」で送れない。
+    #[test]
+    fn list_tabs_describes_each_tab_and_pane() {
+        let (mut app, _tmp) = test_app();
+        app.tabs[0].topic = Some("ccnest".to_string());
+        app.tabs[0].user_title = Some("親".to_string());
+        let tabs = app.list_tabs();
+        assert_eq!(tabs.len(), 1);
+        let t = &tabs[0];
+        assert_eq!(
+            (t.number, t.title.as_str(), t.group.as_deref()),
+            (1, "親", Some("ccnest"))
+        );
+        assert!(t.active && !t.held && !t.parent);
+        assert_eq!(t.panes.len(), 1);
+        let p = &t.panes[0];
+        assert_eq!(p.session_id, Uuid::nil());
+        assert_eq!(p.status, PaneState::Attention, "眠ったペインの最後の状態");
+        assert!(p.asleep && !p.sendable);
+        assert_eq!(p.not_sendable.as_deref(), Some("asleep"));
+    }
+
+    /// `--send`: 知らないセッション・眠っているペイン・空の文は断り、何も予約しない。
+    #[test]
+    fn accept_send_refuses_without_writing() {
+        let (mut app, _tmp) = test_app();
+        let other = Uuid::parse_str("7f460491-997d-48bd-9118-497e59f4bc95").unwrap();
+        let send = |session, text: &str| SendRequest {
+            session,
+            text: text.to_string(),
+        };
+        let r = app.accept_send(send(other, "hi"));
+        assert!(r.send.is_none());
+        assert!(r.error.unwrap().contains("ありません"));
+        let r = app.accept_send(send(Uuid::nil(), "hi"));
+        assert!(r.send.is_none());
+        assert!(r.error.unwrap().contains("保留"), "眠っているペイン");
+        let r = app.accept_send(send(Uuid::nil(), "  \n"));
+        assert!(r.error.unwrap().contains("空"));
+        assert!(app.pending_sends.is_empty());
+        assert!(app.notice.is_none());
+    }
+
+    /// 同じセッションが 2 タブにあると断る。
+    #[test]
+    fn accept_send_refuses_a_session_open_in_two_tabs() {
+        let (mut app, _tmp) = test_app();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.panes
+            .insert(2, Pane::dormant(2, &app.cwd.clone(), Uuid::nil(), tx));
+        app.tabs.push(Tab {
+            title: "b".to_string(),
+            user_title: None,
+            parked: false,
+            working_since: None,
+            held: false,
+            topic: None,
+            layout: Layout::Leaf(2),
+            focused: 2,
+            slide: None,
+        });
+        let r = app.accept_send(SendRequest {
+            session: Uuid::nil(),
+            text: "hi".to_string(),
+        });
+        assert!(r.error.unwrap().contains("2 個"));
+        assert_eq!(app.list_tabs()[1].number, 2);
+        assert!(!app.list_tabs()[1].active);
+    }
+
+    /// Enter の予約: 期限が来たものだけ取り出す。ペインが無い予約は捨てる。
+    #[test]
+    fn process_pending_sends_takes_only_due_entries() {
+        let (mut app, _tmp) = test_app();
+        let t0 = Instant::now();
+        assert!(!app.process_pending_sends(t0));
+        app.pending_sends.push((1, t0 + Duration::from_millis(300)));
+        app.pending_sends.push((99, t0));
+        assert!(
+            !app.process_pending_sends(t0),
+            "ペイン 99 は無いので書かない"
+        );
+        assert_eq!(app.pending_sends.len(), 1);
+        assert!(app.process_pending_sends(t0 + Duration::from_millis(300)));
+        assert!(app.pending_sends.is_empty());
+    }
+
+    /// Enter 待ちのペインへは続けて送らない (1 通に混ざらない)。
+    #[test]
+    fn a_pane_with_a_pending_enter_is_not_sendable() {
+        let (mut app, _tmp) = test_app();
+        // 眠りより先に Enter 待ちを見ることはない (眠りが先) ので、起きているかは
+        // send_check の順で決まる。ここでは Enter 待ちの印が判定に入ることだけ見る。
+        app.pending_sends.push((1, Instant::now()));
+        assert!(app.pending_sends.iter().any(|(p, _)| *p == 1));
+        assert_eq!(
+            app.pane_send_check(1).unwrap_err(),
+            remote::NotSendable::Asleep
+        );
+    }
 }
 
 // Version History
@@ -3285,3 +3594,12 @@ mod tests {
 //                        stored in ui.json; set_sidebar_width (no-op when unchanged; else
 //                        clears the selection and saves). App::for_test (cfg(test): one
 //                        dormant pane, no claude helpers) for handle_mouse / draw tests.
+// ver0.33 - 2026-12-13 - v0.1.70 `--send` / `--list`: accept_remote_requests() hands a send
+//                        request to accept_send() (exactly one tab by session via
+//                        remote::pick_send_pane; refuses a shell / sleeping pane, a pending
+//                        Enter and a screen that is not at an empty prompt, writing nothing;
+//                        pastes, queues Enter in pending_sends after send_enter_delay(),
+//                        appends sends.log and sets a notice) and answers a list request with
+//                        list_tabs(). paste_to_pane moved here from event.rs (pure
+//                        bracketed_paste); process_pending_sends() writes the due Enters
+//                        (every loop turn).

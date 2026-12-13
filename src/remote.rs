@@ -58,14 +58,270 @@ pub struct CloseRequest {
     pub after_secs: u64,
 }
 
-/// 依頼 1 件 (= 依頼ファイル 1 つ)。`resumes` (タブを足す) と `close` (タブを閉じる)
-/// のどちらか。
+/// 「このセッションのタブの入力欄に文を貼って Enter」(`ccnest --send`・v0.1.70)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendRequest {
+    /// 送り先のセッション (そのセッションを持つタブがちょうど 1 つのときだけ送る)。
+    pub session: Uuid,
+    /// 送る文 ([`check_send_text`] 済み)。複数行のまま 1 通で届ける。
+    pub text: String,
+}
+
+/// 依頼 1 件 (= 依頼ファイル 1 つ)。`resumes` (タブを足す)・`close` (タブを閉じる)・
+/// `send` (文を送る)・`list` (タブの一覧) のどれか。
+///
+/// `send` / `list` は v0.1.70 から。足す／閉じる依頼の JSON には出さない (古い窓へ
+/// 余計な項目を送らない)。逆に v0.1.70 以前の窓は `send` / `list` を知らずに「空の
+/// 足す依頼」として読み、`send` も `tabs` も無い返事を返す ([`format_send_reply`] /
+/// [`format_list_reply`] が「古い版」と言う)。
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Request {
     #[serde(default)]
     pub resumes: Vec<ResumeSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<CloseRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send: Option<SendRequest>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub list: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// `--list` に出すペインの状態 (窓が 2 秒 tick でキャッシュしている判定)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneState {
+    /// 実行中 (🟢)。
+    Busy,
+    /// 返答は終わったが裏で何かが動いている (表示は 🟢)。
+    Background,
+    /// 自分の対応が必要 (🟨)。
+    Attention,
+    /// claude が動いていない (シェルに戻ったペイン)。
+    Shell,
+}
+
+impl PaneState {
+    /// 純粋: ペインの状態の語。claude が動いていなければ `Shell`。`Idle` (起動直後で
+    /// まだ判定していない) は 🟨 と同じ `Attention` にする (タブの描画と同じ扱い)。
+    pub fn of(claude_running: bool, status: crate::pane::status::ClaudeStatus) -> Self {
+        use crate::pane::status::ClaudeStatus;
+        if !claude_running {
+            return Self::Shell;
+        }
+        match status {
+            ClaudeStatus::Busy => Self::Busy,
+            ClaudeStatus::Background => Self::Background,
+            ClaudeStatus::NeedsAttention | ClaudeStatus::Idle => Self::Attention,
+        }
+    }
+
+    /// 実行中 (🟢) か。送った文は今の作業のあとに読まれる。
+    pub fn working(self) -> bool {
+        matches!(self, Self::Busy | Self::Background)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Busy => "実行中",
+            Self::Background => "裏で実行中",
+            Self::Attention => "入力待ち",
+            Self::Shell => "シェル",
+        }
+    }
+}
+
+/// 送れない理由 ([`send_check`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotSendable {
+    /// claude が動いていない (シェルに戻ったペイン)。
+    Shell,
+    /// 眠っている (保留で Claude を止めた)。
+    Asleep,
+    /// 直前に送った文の Enter がまだ (同じペインへ続けて送ると 1 通に混ざる)。
+    EnterPending,
+    /// 入力欄が空で出ていない (許可・質問・計画承認のダイアログ中か、書きかけがある)。
+    NotAtPrompt,
+}
+
+impl NotSendable {
+    /// `--list` の `not_sendable` に出す短い語。
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Shell => "shell",
+            Self::Asleep => "asleep",
+            Self::EnterPending => "enter_pending",
+            Self::NotAtPrompt => "dialog_or_draft",
+        }
+    }
+
+    /// 送る側に返す理由 (ゆうさんに伝わる日本語)。
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Shell => "そのタブでは Claude が動いていません (シェルに戻っています)",
+            Self::Asleep => "そのタブは保留で Claude を止めています (Alt+C で保留を外すか、開いて文字を打つと再開します)",
+            Self::EnterPending => "そのタブへ直前に送った文がまだ送信されていません (少しおいてから送ってください)",
+            Self::NotAtPrompt => "そのタブはダイアログ中か、入力欄に書きかけがあります",
+        }
+    }
+}
+
+/// 純粋 (窓側): そのペインへ送ってよいか。`at_empty_prompt` は今の画面が
+/// [`crate::pane::status::at_empty_prompt`] を満たすか。`enter_pending` は同じペインへの
+/// Enter がまだ残っているか。理由は「シェル → 眠り → Enter 待ち → 画面」の順に見る。
+pub fn send_check(
+    claude_running: bool,
+    asleep: bool,
+    enter_pending: bool,
+    at_empty_prompt: bool,
+) -> Result<(), NotSendable> {
+    if !claude_running {
+        Err(NotSendable::Shell)
+    } else if asleep {
+        Err(NotSendable::Asleep)
+    } else if enter_pending {
+        Err(NotSendable::EnterPending)
+    } else if !at_empty_prompt {
+        Err(NotSendable::NotAtPrompt)
+    } else {
+        Ok(())
+    }
+}
+
+/// 送る文の上限 (文字数)。
+pub const MAX_SEND_CHARS: usize = 16_000;
+
+/// 純粋: 送る文を整える。BOM と前後の空白・改行を外す (末尾の改行が入力欄に空行を
+/// 足さないように)。CRLF・CR は LF にする。空 (空白だけ) と [`MAX_SEND_CHARS`] 超えは
+/// 断る。途中の改行はそのまま (1 通の中の改行として届く)。
+pub fn check_send_text(raw: &str) -> Result<String> {
+    // 改行は LF にそろえる (貼り付けは CR を落とすので、文字数を届く文と合わせる)。
+    let text = raw
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(anyhow!("送る文が空です (何も送っていません)"));
+    }
+    let chars = text.chars().count();
+    if chars > MAX_SEND_CHARS {
+        return Err(anyhow!(
+            "送る文が長すぎます ({chars} 文字・上限 {MAX_SEND_CHARS} 文字。何も送っていません)"
+        ));
+    }
+    Ok(text.to_string())
+}
+
+/// 純粋 (送る側): 自分自身のタブ宛てを断る。`own` は送り手のセッション (親プロセスを
+/// たどって拾ったもの・[`crate::ancestry`])。
+pub fn check_not_self(own: &[Uuid], target: Uuid) -> Result<()> {
+    if own.contains(&target) {
+        return Err(anyhow!(
+            "セッション {} はこのコマンドを打ったタブ自身です (自分には送りません・何も送っていません)",
+            &target.to_string()[..8]
+        ));
+    }
+    Ok(())
+}
+
+/// `--send` を受け付けたときの返事。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendReply {
+    /// 送ったタブの表示名。
+    pub tab_title: String,
+    pub session: Uuid,
+    /// 送った文字数。
+    pub chars: usize,
+    /// 送った時点のペインの状態 (画面をその場で読んだ判定)。
+    pub status: PaneState,
+}
+
+/// `--list` の 1 ペイン。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneInfo {
+    pub session_id: Uuid,
+    pub status: PaneState,
+    pub asleep: bool,
+    pub sendable: bool,
+    /// 送れない理由の短い語 ([`NotSendable::code`])。送れるなら出さない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_sendable: Option<String>,
+}
+
+/// `--list` の 1 タブ。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabInfo {
+    /// タブバーの番号 (1 始まり・`N:名前` の N)。
+    pub number: usize,
+    pub title: String,
+    /// 左の一覧のグループ。無ければ null。
+    pub group: Option<String>,
+    pub held: bool,
+    /// 親タブか (P2 で使う。今は常に false)。
+    pub parent: bool,
+    /// 今前面のタブか。
+    pub active: bool,
+    pub panes: Vec<PaneInfo>,
+}
+
+/// 純粋 (窓側): セッションで決めたタブの結果。`--close` と `--send` で共用
+/// ([`pick_session_pane`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionPick {
+    /// 候補のどれかを持つタブがちょうど 1 つ。そのタブの (一致した) ペインとセッション。
+    One { pane: PaneId, session: Uuid },
+    /// 当たるタブが無い。
+    NoTab,
+    /// 当たるタブが 2 つ以上 (数)。
+    ManyTabs(usize),
+}
+
+/// 純粋 (窓側): セッションの候補 `sessions` のどれかを持つタブを決める。`panes` は窓の
+/// 全ペインの (タブ番号, ペイン id, セッション id)。同じタブの 2 ペインが当たっても
+/// 1 タブと数え、最初に当たったペインを返す。
+pub fn pick_session_pane(sessions: &[Uuid], panes: &[(usize, PaneId, Uuid)]) -> SessionPick {
+    let hits: Vec<&(usize, PaneId, Uuid)> = panes
+        .iter()
+        .filter(|(_, _, sid)| sessions.contains(sid))
+        .collect();
+    let mut tabs: Vec<usize> = hits.iter().map(|(tab, _, _)| *tab).collect();
+    tabs.sort_unstable();
+    tabs.dedup();
+    match tabs.len() {
+        0 => SessionPick::NoTab,
+        1 => SessionPick::One {
+            pane: hits[0].1,
+            session: hits[0].2,
+        },
+        n => SessionPick::ManyTabs(n),
+    }
+}
+
+/// セッション id の先頭 8 文字 (`, ` 区切り)。断りの文に使う。
+fn short_ids(ids: &[Uuid]) -> String {
+    ids.iter()
+        .map(|id| id.to_string()[..8].to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// 純粋 (窓側): `--send` の宛先のペイン。ちょうど 1 タブのときだけ。
+pub fn pick_send_pane(session: Uuid, panes: &[(usize, PaneId, Uuid)]) -> Result<PaneId, String> {
+    match pick_session_pane(&[session], panes) {
+        SessionPick::One { pane, .. } => Ok(pane),
+        SessionPick::NoTab => Err(format!(
+            "セッション {} のタブはこの窓にありません",
+            short_ids(&[session])
+        )),
+        SessionPick::ManyTabs(n) => Err(format!(
+            "セッション {} のタブがこの窓に {n} 個あります (どれか決められません)",
+            short_ids(&[session])
+        )),
+    }
 }
 
 /// 閉じる予約を受け付けたときの返事。
@@ -112,6 +368,12 @@ pub struct Reply {
     /// `--close` を受け付けた。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<CloseReply>,
+    /// `--send` で送った (v0.1.70 から)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send: Option<SendReply>,
+    /// `--list` の答え (v0.1.70 から)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tabs: Option<Vec<TabInfo>>,
 }
 
 impl Reply {
@@ -252,34 +514,18 @@ pub fn pick_close_pane(
             })
             .ok_or_else(|| "閉じるタブの目印 (セッションもペインも) がありません".to_string());
     }
-    let hits: Vec<&(usize, PaneId, Uuid)> = panes
-        .iter()
-        .filter(|(_, _, sid)| close.sessions.contains(sid))
-        .collect();
-    let mut tabs: Vec<usize> = hits.iter().map(|(tab, _, _)| *tab).collect();
-    tabs.sort_unstable();
-    tabs.dedup();
-    let short = |ids: &[Uuid]| {
-        ids.iter()
-            .map(|id| id.to_string()[..8].to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    match tabs.len() {
-        0 => Err(format!(
+    match pick_session_pane(&close.sessions, panes) {
+        SessionPick::One { pane, session } => Ok(ClosePick {
+            pane,
+            session: Some(session),
+        }),
+        SessionPick::NoTab => Err(format!(
             "セッション {} のタブはこの窓にありません (何も閉じません)",
-            short(&close.sessions)
+            short_ids(&close.sessions)
         )),
-        1 => {
-            let (_, pane, session) = hits[0];
-            Ok(ClosePick {
-                pane: *pane,
-                session: Some(*session),
-            })
-        }
-        n => Err(format!(
+        SessionPick::ManyTabs(n) => Err(format!(
             "セッション {} のタブがこの窓に {n} 個あります (どれか決められないので何も閉じません)",
-            short(&close.sessions)
+            short_ids(&close.sessions)
         )),
     }
 }
@@ -408,7 +654,7 @@ pub fn send(dir: &Path, specs: &[ResumeSpec], timeout: Duration) -> Result<Reply
         dir,
         &Request {
             resumes: specs.to_vec(),
-            close: None,
+            ..Request::default()
         },
         timeout,
     )
@@ -516,6 +762,100 @@ pub fn format_close_reply(pid: u32, request: &CloseRequest, reply: &Reply) -> Re
         "ccnest {pid}: タブ「{}」を {} 秒後に閉じます ({by}・Ctrl+Shift+T で開き直せます)",
         close.tab_title, close.after_secs
     ))
+}
+
+/// 古い窓 (v0.1.70 以前) が `send` / `list` の依頼に返す返事か: `send` も `tabs` も
+/// `close` も無く、断りも無い (空の足す依頼として読んだ)。
+fn old_window_reply(reply: &Reply) -> bool {
+    reply.error.is_none() && reply.send.is_none() && reply.tabs.is_none() && reply.close.is_none()
+}
+
+/// `--send` の返事の表示。送れたら 1 行 (どのタブへ・何文字・状態)、断られたら理由
+/// (Err 側で返す)。
+pub fn format_send_reply(pid: u32, reply: &Reply) -> Result<String> {
+    if let Some(e) = &reply.error {
+        return Err(anyhow!(
+            "ccnest {pid}: 送れません: {e} (何も送っていません)"
+        ));
+    }
+    let Some(send) = &reply.send else {
+        if old_window_reply(reply) {
+            return Err(anyhow!(
+                "ccnest {pid}: この窓は古い版で --send／--list を読めません。窓を開き直してください (何も送っていません)"
+            ));
+        }
+        return Err(anyhow!(
+            "ccnest {pid}: 返事に送信の結果がありません (何も送っていません)"
+        ));
+    };
+    let mut line = format!(
+        "ccnest {pid}: タブ「{}」へ送信しました ({} 文字・セッション {}・状態: {})",
+        send.tab_title,
+        send.chars,
+        &send.session.to_string()[..8],
+        send.status.label()
+    );
+    if send.status.working() {
+        line.push_str("・実行中なので、今の作業のあとに読まれます");
+    }
+    Ok(line)
+}
+
+/// `--list` の返事の表示: タブの JSON の配列 (整形・ASCII だけ＝日本語は `\uXXXX`。
+/// `--closed-windows` と同じ流儀)。断られた・古い窓は Err。
+pub fn format_list_reply(pid: u32, reply: &Reply) -> Result<String> {
+    if let Some(e) = &reply.error {
+        return Err(anyhow!("ccnest {pid}: 一覧を取れません: {e}"));
+    }
+    let Some(tabs) = &reply.tabs else {
+        return Err(anyhow!(
+            "ccnest {pid}: この窓は古い版で --send／--list を読めません。窓を開き直してください"
+        ));
+    };
+    Ok(crate::restore::ascii_json(&serde_json::to_string_pretty(
+        tabs,
+    )?))
+}
+
+/// 送った記録 (`sends.log`) の置き場を変える環境変数 (E2E 用)。
+pub const SENDS_LOG_ENV: &str = "CCNEST_SENDS_LOG";
+
+/// 送った記録の置き場: [`SENDS_LOG_ENV`] → `<data_dir>/ccnest/sends.log`。
+pub fn sends_log_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(SENDS_LOG_ENV).filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    Some(dirs::data_dir()?.join("ccnest").join("sends.log"))
+}
+
+/// 記録に残す文の先頭の文字数。
+pub const SENDS_LOG_HEAD_CHARS: usize = 80;
+
+/// 純粋: 送った記録の 1 行 (タブ区切り: 時刻・タブ名・セッション id・文字数・文の
+/// 先頭 80 字)。タブ名と文の先頭は、改行・タブを含む空白の並びを 1 つの空白に畳む。
+pub fn sends_log_line(time: &str, tab_title: &str, session: Uuid, text: &str) -> String {
+    let fold = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let head: String = fold(text).chars().take(SENDS_LOG_HEAD_CHARS).collect();
+    format!(
+        "{time}\t{}\t{session}\t{}\t{head}\n",
+        fold(tab_title),
+        text.chars().count()
+    )
+}
+
+/// 送った記録を 1 行足す (フォルダが無ければ作る)。書けなくても送信は止めない。
+pub fn append_sends_log(path: &Path, line: &str) -> Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    }
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .with_context(|| format!("open {}", path.display()))?;
+    f.write_all(line.as_bytes())
+        .with_context(|| format!("write {}", path.display()))
 }
 
 /// その pid のプロセスが動いているか。Windows 以外は調べず true
@@ -878,8 +1218,7 @@ mod tests {
                     reason: SkipReason::NoSessionLog,
                 },
             ],
-            error: None,
-            close: None,
+            ..Reply::default()
         };
         let text = format_reply(15416, &specs, &reply);
         let lines: Vec<&str> = text.lines().collect();
@@ -1240,6 +1579,430 @@ mod tests {
         assert_eq!(r, Reply::default());
         let s = serde_json::to_string(&Reply::default()).unwrap();
         assert!(!s.contains("error"));
+        assert!(!s.contains("send") && !s.contains("tabs"), "{s}");
+    }
+
+    // ---- v0.1.70: --send / --list ----
+
+    fn send_req(s: &str, text: &str) -> Request {
+        Request {
+            send: Some(SendRequest {
+                session: id(s),
+                text: text.to_string(),
+            }),
+            ..Request::default()
+        }
+    }
+
+    fn tab_info(number: usize) -> TabInfo {
+        TabInfo {
+            number,
+            title: "日本語のタブ".to_string(),
+            group: None,
+            held: false,
+            parent: false,
+            active: number == 1,
+            panes: vec![
+                PaneInfo {
+                    session_id: id(A),
+                    status: PaneState::Attention,
+                    asleep: false,
+                    sendable: true,
+                    not_sendable: None,
+                },
+                PaneInfo {
+                    session_id: id(B),
+                    status: PaneState::Shell,
+                    asleep: false,
+                    sendable: false,
+                    not_sendable: Some(NotSendable::Shell.code().to_string()),
+                },
+            ],
+        }
+    }
+
+    /// 送る／一覧の依頼と返事の JSON は往復できる。足す・閉じる依頼には send / list が
+    /// 出ない (古い窓へ余計な項目を送らない)。
+    #[test]
+    fn send_and_list_json_round_trip() {
+        for req in [
+            send_req(A, "一行目\n二行目"),
+            Request {
+                list: true,
+                ..Request::default()
+            },
+        ] {
+            let text = serde_json::to_string(&req).unwrap();
+            assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), req);
+        }
+        let list = serde_json::to_string(&Request {
+            list: true,
+            ..Request::default()
+        })
+        .unwrap();
+        assert_eq!(list, r#"{"resumes":[],"list":true}"#);
+        for req in [
+            Request {
+                resumes: vec![spec(A, None)],
+                ..Request::default()
+            },
+            Request {
+                close: Some(by_pane(3, 5)),
+                ..Request::default()
+            },
+        ] {
+            let text = serde_json::to_string(&req).unwrap();
+            assert!(!text.contains("send") && !text.contains("list"), "{text}");
+        }
+        let reply = Reply {
+            send: Some(SendReply {
+                tab_title: "t".to_string(),
+                session: id(A),
+                chars: 3,
+                status: PaneState::Busy,
+            }),
+            tabs: Some(vec![tab_info(1)]),
+            ..Reply::default()
+        };
+        let back: Reply = serde_json::from_str(&serde_json::to_string(&reply).unwrap()).unwrap();
+        assert_eq!(back, reply);
+    }
+
+    /// 状態の語は busy / background / attention / shell。group が無ければ null、送れる
+    /// ペインに not_sendable は出ない。出力は ASCII だけで、日本語は戻せる。
+    #[test]
+    fn list_json_shape_is_ascii_with_null_group() {
+        let text = format_list_reply(
+            7,
+            &Reply {
+                tabs: Some(vec![tab_info(1)]),
+                ..Reply::default()
+            },
+        )
+        .unwrap();
+        assert!(text.is_ascii(), "{text}");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v[0]["number"], 1);
+        assert_eq!(v[0]["title"], "日本語のタブ");
+        assert!(v[0]["group"].is_null());
+        assert_eq!(v[0]["parent"], false);
+        assert_eq!(v[0]["active"], true);
+        assert_eq!(v[0]["panes"][0]["status"], "attention");
+        assert_eq!(v[0]["panes"][0]["sendable"], true);
+        assert!(v[0]["panes"][0].get("not_sendable").is_none());
+        assert_eq!(v[0]["panes"][1]["status"], "shell");
+        assert_eq!(v[0]["panes"][1]["not_sendable"], "shell");
+        assert_eq!(v[0]["panes"][1]["session_id"], B);
+    }
+
+    /// v0.1.70 以前の窓の依頼の形 (send / list を知らない)。
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct V168Request {
+        #[serde(default)]
+        resumes: Vec<ResumeSpec>,
+        #[serde(default)]
+        close: Option<CloseRequest>,
+    }
+    /// v0.1.70 以前の窓の返事の形。
+    #[derive(Debug, Default, Serialize)]
+    struct V168Reply {
+        accepted: Vec<Uuid>,
+        skipped: Vec<Skipped>,
+    }
+
+    /// 古い窓は送る／一覧の依頼を「空の足す依頼」として読み (断らない・何も開かない)、
+    /// send も tabs も無い返事を返す → 送る側は「古い版・開き直して」と言う。
+    #[test]
+    fn old_windows_read_send_and_list_as_an_empty_add() {
+        for req in [
+            send_req(A, "x"),
+            Request {
+                list: true,
+                ..Request::default()
+            },
+        ] {
+            let old: V168Request =
+                serde_json::from_str(&serde_json::to_string(&req).unwrap()).unwrap();
+            assert!(old.resumes.is_empty() && old.close.is_none());
+        }
+        let old_reply: Reply =
+            serde_json::from_str(&serde_json::to_string(&V168Reply::default()).unwrap()).unwrap();
+        let msg = format_send_reply(16096, &old_reply)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            msg.contains("古い版")
+                && msg.contains("開き直して")
+                && msg.contains("何も送っていません"),
+            "{msg}"
+        );
+        let msg = format_list_reply(16096, &old_reply)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            msg.contains("古い版") && msg.contains("開き直して"),
+            "{msg}"
+        );
+    }
+
+    /// 送れたら 1 行 (タブ名・文字数・状態)。実行中なら「今の作業のあとに読まれます」。
+    /// 断られたら理由つきのエラー。
+    #[test]
+    fn format_send_reply_shows_the_tab_or_the_refusal() {
+        let ok = |status| Reply {
+            send: Some(SendReply {
+                tab_title: "Affilia P1".to_string(),
+                session: id(A),
+                chars: 12,
+                status,
+            }),
+            ..Reply::default()
+        };
+        let text = format_send_reply(15416, &ok(PaneState::Attention)).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        assert!(
+            text.contains("15416") && text.contains("Affilia P1") && text.contains("12 文字"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&A[..8]) && text.contains("入力待ち"),
+            "{text}"
+        );
+        assert!(!text.contains("あとに読まれます"), "{text}");
+        for working in [PaneState::Busy, PaneState::Background] {
+            let text = format_send_reply(1, &ok(working)).unwrap();
+            assert!(
+                text.contains("実行中なので、今の作業のあとに読まれます"),
+                "{text}"
+            );
+        }
+        let refused = Reply {
+            error: Some(NotSendable::NotAtPrompt.message().to_string()),
+            ..Reply::default()
+        };
+        let msg = format_send_reply(1, &refused).unwrap_err().to_string();
+        assert!(
+            msg.contains("ダイアログ中") && msg.contains("何も送っていません"),
+            "{msg}"
+        );
+        let msg = format_list_reply(
+            1,
+            &Reply {
+                error: Some("x".to_string()),
+                ..Reply::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(msg.contains("x"), "{msg}");
+    }
+
+    /// 送ってよいか: シェル → 眠り → Enter 待ち → 画面 の順に断る。全部満たせば送れる。
+    #[test]
+    fn send_check_refuses_in_order() {
+        assert_eq!(send_check(true, false, false, true), Ok(()));
+        assert_eq!(
+            send_check(false, true, true, false),
+            Err(NotSendable::Shell)
+        );
+        assert_eq!(
+            send_check(true, true, true, false),
+            Err(NotSendable::Asleep)
+        );
+        assert_eq!(
+            send_check(true, false, true, true),
+            Err(NotSendable::EnterPending)
+        );
+        assert_eq!(
+            send_check(true, false, false, false),
+            Err(NotSendable::NotAtPrompt)
+        );
+        // 語と文はすべて別で、空でない。
+        let all = [
+            NotSendable::Shell,
+            NotSendable::Asleep,
+            NotSendable::EnterPending,
+            NotSendable::NotAtPrompt,
+        ];
+        let codes: HashSet<&str> = all.iter().map(|n| n.code()).collect();
+        assert_eq!(codes.len(), all.len());
+        assert!(all
+            .iter()
+            .all(|n| n.code().is_ascii() && !n.message().is_empty()));
+        assert!(NotSendable::NotAtPrompt.message().contains("書きかけ"));
+    }
+
+    /// ペインの状態の語: シェル・実行中・裏で実行中・対応待ち (判定前の Idle も)。
+    #[test]
+    fn pane_state_of_claude_status() {
+        use crate::pane::status::ClaudeStatus;
+        assert_eq!(PaneState::of(false, ClaudeStatus::Busy), PaneState::Shell);
+        assert_eq!(PaneState::of(true, ClaudeStatus::Busy), PaneState::Busy);
+        assert_eq!(
+            PaneState::of(true, ClaudeStatus::Background),
+            PaneState::Background
+        );
+        assert_eq!(
+            PaneState::of(true, ClaudeStatus::NeedsAttention),
+            PaneState::Attention
+        );
+        assert_eq!(
+            PaneState::of(true, ClaudeStatus::Idle),
+            PaneState::Attention
+        );
+        assert!(PaneState::Busy.working() && PaneState::Background.working());
+        assert!(!PaneState::Attention.working() && !PaneState::Shell.working());
+    }
+
+    /// 送る文: BOM と前後の空白を外す・途中の改行は残す・空と上限超えは断る。
+    #[test]
+    fn check_send_text_trims_and_limits() {
+        assert_eq!(
+            check_send_text("\u{feff}  一行目\r\n二行目\r三行目\r\n\n").unwrap(),
+            "一行目\n二行目\n三行目",
+            "CRLF・CR は LF に"
+        );
+        assert!(check_send_text(" \n\t ")
+            .unwrap_err()
+            .to_string()
+            .contains("空"));
+        assert!(check_send_text("").is_err());
+        let max = "あ".repeat(MAX_SEND_CHARS);
+        assert_eq!(
+            check_send_text(&max).unwrap().chars().count(),
+            MAX_SEND_CHARS
+        );
+        let over = "あ".repeat(MAX_SEND_CHARS + 1);
+        let msg = check_send_text(&over).unwrap_err().to_string();
+        assert!(msg.contains("長すぎ") && msg.contains("16000"), "{msg}");
+    }
+
+    /// 自分自身のタブ宛ては断る。
+    #[test]
+    fn check_not_self_refuses_own_session() {
+        assert!(check_not_self(&[], id(A)).is_ok());
+        assert!(check_not_self(&[id(B)], id(A)).is_ok());
+        let msg = check_not_self(&[id(B), id(A)], id(A))
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("自分") && msg.contains(&A[..8]), "{msg}");
+    }
+
+    /// セッション → ペインの共通の決め方 (`--close` と `--send`)。
+    #[test]
+    fn pick_session_pane_needs_exactly_one_tab() {
+        const C2: &str = "5d0c8f3e-2b1a-4c9d-8e7f-6a5b4c3d2e1f";
+        let panes = [(0, 1, id(C)), (1, 7, id(A)), (2, 9, id(B)), (2, 10, id(C2))];
+        assert_eq!(
+            pick_session_pane(&[id(A)], &panes),
+            SessionPick::One {
+                pane: 7,
+                session: id(A)
+            }
+        );
+        assert_eq!(
+            pick_session_pane(&[id(C2)], &panes),
+            SessionPick::One {
+                pane: 10,
+                session: id(C2)
+            },
+            "分割したタブの 2 つ目のペイン"
+        );
+        assert_eq!(
+            pick_session_pane(&[id(B), id(C2)], &panes),
+            SessionPick::One {
+                pane: 9,
+                session: id(B)
+            },
+            "同じタブの 2 ペインは 1 タブ"
+        );
+        assert_eq!(pick_session_pane(&[id(D)], &panes), SessionPick::NoTab);
+        assert_eq!(pick_session_pane(&[], &panes), SessionPick::NoTab);
+        assert_eq!(
+            pick_session_pane(&[id(A), id(B)], &panes),
+            SessionPick::ManyTabs(2)
+        );
+        // 同じセッションが 2 タブ (同じ会話を 2 か所で開いた)
+        let twice = [(0, 1, id(A)), (1, 2, id(A))];
+        assert_eq!(
+            pick_session_pane(&[id(A)], &twice),
+            SessionPick::ManyTabs(2)
+        );
+    }
+
+    /// `--send` の宛先: 1 タブなら そのペイン、0・2 以上は理由つきで断る。
+    #[test]
+    fn pick_send_pane_refuses_none_and_many() {
+        let panes = [(0, 1, id(A)), (1, 2, id(B)), (2, 3, id(B))];
+        assert_eq!(pick_send_pane(id(A), &panes), Ok(1));
+        let e = pick_send_pane(id(C), &panes).unwrap_err();
+        assert!(e.contains("ありません") && e.contains(&C[..8]), "{e}");
+        let e = pick_send_pane(id(B), &panes).unwrap_err();
+        assert!(e.contains("2 個"), "{e}");
+    }
+
+    /// 送った記録の 1 行: タブ区切り 5 項目・改行を畳む・先頭 80 字・文字数は全体。
+    #[test]
+    fn sends_log_line_folds_and_cuts_the_head() {
+        let text = format!("一行目\n\t二行目 {}", "あ".repeat(100));
+        let line = sends_log_line("2026-12-13 10:00:00", "タブ\tA\n", id(A), &text);
+        assert!(line.ends_with('\n'));
+        let f: Vec<&str> = line.trim_end_matches('\n').split('\t').collect();
+        assert_eq!(f.len(), 5, "{line}");
+        assert_eq!(f[0], "2026-12-13 10:00:00");
+        assert_eq!(f[1], "タブ A");
+        assert_eq!(f[2], A);
+        assert_eq!(f[3], text.chars().count().to_string());
+        assert_eq!(f[4].chars().count(), SENDS_LOG_HEAD_CHARS);
+        assert!(f[4].starts_with("一行目 二行目 あ"), "{}", f[4]);
+        // 短い文はそのまま。
+        let short = sends_log_line("t", "x", id(A), "hi");
+        assert!(short.ends_with("\t2\thi\n"), "{short}");
+    }
+
+    /// 記録は追記 (フォルダが無ければ作る)。
+    #[test]
+    fn append_sends_log_appends_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a").join("sends.log");
+        append_sends_log(&path, "1\n").unwrap();
+        append_sends_log(&path, "2\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "1\n2\n");
+    }
+
+    /// 送る → 窓側が send 依頼を拾って返事 → 返事が届く。
+    #[test]
+    fn send_request_round_trips_a_send_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().to_path_buf();
+        let server_dir = d.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..200 {
+                if let Some(inc) = take_requests(&server_dir).into_iter().next() {
+                    let req = inc.request.unwrap();
+                    let send = req.send.clone().unwrap();
+                    let reply = Reply {
+                        send: Some(SendReply {
+                            tab_title: "t".to_string(),
+                            session: send.session,
+                            chars: send.text.chars().count(),
+                            status: PaneState::Attention,
+                        }),
+                        ..Reply::default()
+                    };
+                    write_reply(&inc.reply_path, &reply).unwrap();
+                    return send;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("server saw no request");
+        });
+        let reply = send_request(&d, &send_req(A, "日本語\n2 行"), Duration::from_secs(5)).unwrap();
+        let seen = server.join().unwrap();
+        assert_eq!(seen.text, "日本語\n2 行", "改行ごと届く");
+        assert_eq!(reply.send.unwrap().chars, 7);
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
     }
 }
 
@@ -1261,3 +2024,12 @@ mod tests {
 //                       ClosePick / pick_close_pane (window side: exactly one tab, else refuse;
 //                       pane only without sessions), CloseReply.session / .pane, and
 //                       format_close_reply names the tab and how it was decided.
+// ver0.4 - 2026-12-13 - v0.1.70 `ccnest --send` / `--list`: Request.send (SendRequest) /
+//                       Request.list (both left out of add / close JSON), Reply.send (SendReply)
+//                       / Reply.tabs (TabInfo / PaneInfo / PaneState). pick_session_pane
+//                       (SessionPick: the session -> pane core shared by pick_close_pane and
+//                       pick_send_pane), send_check / NotSendable (shell, asleep, pending Enter,
+//                       not at an empty prompt), check_send_text (trim, CRLF / CR -> LF, 16,000 chars),
+//                       check_not_self, format_send_reply / format_list_reply (an old window
+//                       answers with neither send nor tabs -> "old version"), sends.log
+//                       (CCNEST_SENDS_LOG, sends_log_line, append_sends_log).

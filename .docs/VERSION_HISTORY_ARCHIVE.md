@@ -5,6 +5,37 @@
 
 ---
 
+## 2026-12-13 — ほかのタブの一覧と、ほかのタブへの送信 `ccnest --list`／`--send`（P1・v0.1.70）
+
+ブランチ: `feature/parent-tab`（main `8581415`＝v0.1.69 から）
+
+### 背景
+承認済みの計画（親タブ）の P1「一覧と送信」。1 つのタブ（親）の Claude から、同じ窓のほかのタブ（子）の様子を読み、子の入力欄へ指示を書いて送れるようにする。送ってよいのは「入力欄が空で待っている」ときだけ（ダイアログ・書きかけ・保留で眠っている・シェルには何も書かない）。P2〜P4（親の印・まとめ・自動の見張り）は別の段。
+
+### 変更
+- `src/remote.rs`: 頼みのファイルに `send`（`SendRequest { session, text }`）と `list` を足した。どちらも空のときは JSON に出さない（`--add`／`--close` の JSON は今までと同じ）。返事に `send`（`SendReply`）・`tabs`（`TabInfo`／`PaneInfo`）。セッション → ペインの選び方を純粋関数 `pick_session_pane`（`SessionPick`）に出し、`--close --session` と `--send` で共有（ちょうど 1 タブのときだけ・0／2 以上は断る・文言は今までどおり）。`PaneState`（busy／background／attention／shell）・`NotSendable`（shell／asleep／enter_pending／dialog_or_draft と日本語の理由）・`send_check`・`check_send_text`（BOM と前後の空白を外す・CRLF／CR は LF・空と 16,000 文字超えは断る）・`check_not_self`・`format_send_reply`／`format_list_reply`（古い窓は send も tabs も返さない →「この窓は古い版で --send／--list を読めません。窓を開き直してください (何も送っていません)」）・`sends.log`（`%APPDATA%\ccnest\sends.log`・時刻／タブ名／セッション id／文字数／先頭 80 文字を 1 行に・`CCNEST_SENDS_LOG` で置き場を変えられる）
+- `src/cli.rs`: `--list`・`--send`・`--text`・`--text-file`。組み合わせ: `--list` は `--to` だけ・`--send` は `--session` 1 つと文 1 つが要る（`--to` は可）・`--text*` は `--send` だけ・`--session` は `--close` か `--send`
+- `src/main.rs`: `run_list`（ASCII だけの JSON を出す）・`run_send`（文を先に確かめ、送り先の窓を `--to`／`CCNEST_PID` で決め、親プロセスをたどって自分のセッションなら断る → 頼みを出して 1 行で答える・断られたら終了コード 1）
+- `src/app.rs`: `accept_send`（その時の画面を読み、`claude` が動いている・眠っていない・Enter 待ちでない・入力欄が空、のときだけ `bracketed_paste` で貼り、`pending_sends` に Enter を予約・`sends.log` に 1 行・ステータスバーに「タブ「〇〇」へ送信しました」）・`process_pending_sends`（毎ループ `expire_notice` の隣で、時刻の来た Enter `\r` を書く）・`list_tabs`（状態は 2 秒ごとの判定・`sendable` はその場で画面を読む）・`paste_to_pane` を event.rs からここへ。`SEND_ENTER_DELAY` = 300 ms（`CCNEST_SEND_ENTER_MS` で変えられる・測る用）
+- `src/event.rs`: メインループで `process_pending_sends` を呼ぶ・`paste_to_pane` は `App` のものを呼ぶ
+- `src/pane/mod.rs`・`src/pane/pty.rs`（計画から足した所・下）: vt100 の parser を PTY と同じ 40x140（`pty::INITIAL_ROWS`／`INITIAL_COLS`）で始める
+- `README.md`: 「List the tabs of a running window」「Send a message to another tab」の節と ver0.1.70
+- E2E: 新しい `scripts/e2e/send-tab.ps1`（窓なし・偽 claude `send-tab-shim.ps1` が受け取った入力をそのまま記録・`-OldExe` で古い窓）と `scripts/e2e/send-tab-real.ps1`（本物の claude・`-EnterMs` で貼り付け → Enter の間を測る）
+
+### 計画から変えた点・足した点
+- **parser の大きさ（足した）**: 裏で開いて一度も描いていないタブは、ConPTY が 40x140 で描いた画面を 24x80 の parser が受けて崩れていた（下の数行しか残らない）。そのため「入力欄が空か」も「実行中か」も読めず、`--add` で裏に開いたタブへ送れない・`--list` の状態がずれる。E2E（`-Trace` で画面を出して）で見つけ、parser を PTY と同じ大きさで始めるよう直した（`respawn_as_shell` も同じ。眠っているペインは PTY が無いので 24x80 のまま）。最初の描画で矩形に合わせ直すのは今までどおり
+- **改行（足した）**: `--text-file` が CRLF のとき、送った文字数（CR を含む）と届く文（貼り付けは CR を落とす）の文字数がずれたので、確かめる段階で CRLF／CR を LF にそろえた
+- **貼り付け → Enter の間（測って決めた）**: 本物の claude（sonnet）で 0・100・300 ms を測った。どれでも、短い文も 5,928 文字・200 行の貼り付けも 1 通で送信され返事が来た（食われた Enter は 0 回）。300 ms は重い機械や上限 16,000 文字への余裕として残した。送る側は Enter を待たずに戻り、その間タブは `enter_pending` で次の送信を断るので、遅れは見えない
+- 送る側の「自分のセッション」は窓へ頼む前に断る（窓に頼まずに 0.1 秒で返る）
+
+### テスト
+- 単体（新規 22 件）: remote（頼み／返事の往復・add／close の JSON が変わらない・v0.1.68 の頼み／返事の型で古い窓をまねて「古い版」・`format_send_reply`・`send_check` の順番・`PaneState::of`・`check_send_text`（CRLF も）・`check_not_self`・`pick_session_pane`／`pick_send_pane`・`sends_log_line`・`append_sends_log`・一覧の JSON が ASCII だけ）／cli（`--list` 単独と `--to`・`--send` と `--text`／`--text-file`・組み合わせの誤り）／app（`bracketed_paste` が CR を落とす・`list_tabs`・送れないときは何も書かない・同じセッションが 2 タブなら断る・時刻の来た Enter だけ書く・Enter 待ちのペインには送れない）
+- E2E `send-tab.ps1`（release の exe・窓なし・偽 claude 8 つ＋保留で眠ったタブ）50 項目 PASS: `--list`（ASCII・9 タブ・番号・名前・active・group null・parent false・idle は送れる・busy は送れる・dialog／draft は dialog_or_draft・眠ったタブは asleep）／空の入力欄へ送る → `<ESC>[200~hello from the parent tab<ESC>[201~<CR>` がちょうど 1 回（貼り付けと Enter は別の読み込み・約 300 ms あと）・ステータスバー・`sends.log`／3 行の文（BOM・CRLF・最後の改行つき）→ LF 入りの 1 通と Enter 1 回／実行中のタブ → 届いて「今の作業のあとに読まれます」／ダイアログ・書きかけ・眠ったタブ・知らないセッション・2 タブにあるセッション・自分のタブ・空・16,001 文字・動いていない pid → どれも終了コード 1 で何も届かない（眠ったタブは起きない）／`-OldExe`（v0.1.68 の exe）→ `--send`／`--list` とも「古い版」で何も届かない。回帰: `pane-size-resync` 19・`close-tab` 42・`add-tab` 21・`hold-sleep` 38・`status-marker` 9・`unseen-turn-end` 11・`park-working-tabs` 21、すべて PASS
+- 本物の claude `send-tab-real.ps1`（sonnet・窓なし・2 タブ）PASS（3b は 300 ms の回で PASS・ほかの段は同じ版の通しの回で PASS）: A へ送った文が会話ログに 1 通のユーザー発言としてそのまま入り、返事が付く・B のログは変わらない／3 行の文が改行入りの 1 通（ユーザー発言は 1 → 2 の 1 件だけ増える）／200 行・5,928 文字が 1 通（Claude Code は `<pasted_content id="…">` で包んで保存・中身は送った文と一致）／B に長い仕事（1〜250 の英語）を送って `--list` が busy になってから 2 通目 →「実行中なので、今の作業のあとに読まれます」・2 通目は長い答えのあとに読まれて返事が付く・その間 A にユーザー発言は増えない。作ったセッションのログは消した
+- `cargo test` 751 + 9 件 ok（1 件 ignored）・`cargo clippy --all-targets -- -D warnings` は ccnest のコードの警告 0（vendor の vt100 と Cargo.toml の未使用依存の警告は前から）・`cargo fmt` 済み
+
+---
+
 ## 2026-12-13 — 判断待ちが「今は無い」のとき 🟨 になるのを直す（v0.1.69）
 
 ブランチ: `fix/decision-none-words`（main `680b6fc`＝v0.1.68 から）
