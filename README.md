@@ -148,8 +148,8 @@ ccnest --list [--to <pid>]
 Prints the tabs of a running window (`--to <pid>`, else `CCNEST_PID`) as a JSON
 array, ASCII only like `--closed-windows`. One entry per tab, in tab order:
 `number` (the `N` of `N:name`, from 1), `title` (the name shown on the tab),
-`group` (the sessions-list group, or `null`), `held`, `parent` (always `false`
-for now), `active` (the front tab) and `panes`: `session_id`, `status`
+`group` (the sessions-list group, or `null`), `held`, `parent` (`true` for the
+parent tab, since v0.1.71), `active` (the front tab) and `panes`: `session_id`, `status`
 (`busy` / `background` / `attention` / `shell`, the window's latest judgement
 from its 2 second tick), `asleep` (on hold with Claude stopped), `sendable` and,
 when not sendable, `not_sendable`: `shell`, `asleep`, `enter_pending` (a text
@@ -182,6 +182,36 @@ first 80 characters on one line; `CCNEST_SENDS_LOG=<path>` moves it), and the
 window's status bar says which tab it went to. A window older than v0.1.70
 can not read `--send` / `--list`; the command says so and sends nothing —
 restart that window.
+
+### Mark the parent tab
+
+```sh
+ccnest --parent [--to <pid>]                     # the tab this command was typed in
+ccnest --parent --session <uuid> [--to <pid>]    # the tab whose Claude session is <uuid>
+ccnest --parent --off [--session <uuid>]         # take the mark off
+```
+
+Marks one tab as the parent tab — the tab that hands work out to the other
+tabs (`--list` / `--send`). The tab is picked like `--close`: `--session`,
+else the session found in the parent command lines of the command (so typed
+from Claude's shell tool it is that Claude's tab); exactly one tab must have
+it. With neither, or with a session that has no tab, the command exits with
+code 1 and changes nothing (`CCNEST_PANE` is never used). A window has at
+most one parent: marking another tab takes the mark off the previous one (the
+reply line names it). The same is in the right-click menu of a row of the
+sessions list: `親タブにする` / `親タブを外す` (the last item).
+
+The parent tab is shown first in the sessions list under its own header
+`親` (above every group, also above `保留`); its group is kept and it goes
+back there when the mark is taken off. In the tab bar (window narrower than
+90 columns or `CCNEST_SIDEBAR=off`) it is moved to the front (`1:`) when it
+is marked. It is never sent to the automatic grouping, and `--list` shows
+`"parent": true` for it. The mark is remembered per session in
+`%APPDATA%\ccnest\tab-parent.json` (`CCNEST_TAB_PARENT=<path>` moves it), so
+it comes back after `Ctrl+Shift+T`, `--resume`, `--add` and `--restore`; when
+a window would get a second parent this way, the first one keeps the mark in
+that window. A window older than v0.1.71 can not read `--parent`; the command
+says so and changes nothing — restart that window.
 
 ### Reopen a closed window
 
@@ -249,7 +279,7 @@ PowerShell 5.1 reads it with any console code page:
 | `Ctrl+F` | Toggle the left sidebar's file tree (opens it focused, closes when already on Files) |
 | `Ctrl+B` | Toggle the entire left sidebar. While it shows the sessions list (the default), the tab bar on top is hidden; `Ctrl+B` closes the list and brings the tab bar back |
 | `Ctrl+1` .. `Ctrl+5` | Jump to sidebar section (Sessions / Files / Claude / Git / Panes). In a window narrower than 90 cells (no sessions list) `Ctrl+1` leaves the keyboard with the pane |
-| Right-click on a row of the sessions list | Group menu: `<group> へ移す` (move to an existing group), `新しいグループ…` (type a new group's name, `Enter` to commit, `Esc` to cancel), `グループから外す` (back to 未分類) |
+| Right-click on a row of the sessions list | Group menu: `<group> へ移す` (move to an existing group), `新しいグループ…` (type a new group's name, `Enter` to commit, `Esc` to cancel), `グループから外す` (back to 未分類), `親タブにする` / `親タブを外す` (the parent tab, v0.1.71) |
 | Left-click on a group header of the sessions list (`Enter` on it) | Fold / unfold the group |
 | `Tab` (sidebar focused) | Cycle sidebar section |
 | `↑` / `↓` / `j` / `k` (sidebar focused) | Move selection cursor |
@@ -603,9 +633,10 @@ moves the file. The list still closes in a window narrower than 90 cells.
   ▸ 保留 (1)
   ```
 
-  Groups come in the order they first appear, then `雑務`, then
+  The parent tab (v0.1.71, see "Mark the parent tab") comes first under
+  `親`. Groups come in the order they first appear, then `雑務`, then
   `未分類` (tabs without a group), then `保留` (every held tab, whatever
-  its group). Inside a group 🟨 tabs are above 🟢 ones (a tab moves down
+  its group; a held parent stays under `親`). Inside a group 🟨 tabs are above 🟢 ones (a tab moves down
   after it has been green for 4 s, as in the tab bar); `Alt+↑/↓`,
   `Alt+←/→` (🟨 tabs only) and `Ctrl+Tab` follow this order while the list
   is shown. Headers show the group's name only (the 🟨 count was dropped in
@@ -634,7 +665,8 @@ moves the file. The list still closes in a window narrower than 90 cells.
   is used. It is saved as `by: "ai"` and the row moves on the next 2 s
   tick (not while you drag, rename or have just clicked a tab). Until then
   the tab is `未分類`; an empty or failed answer is asked again after 60 s
-  (up to 3 times per session per run). A session that has an entry — moved or taken out by hand
+  (up to 3 times per session per run). The parent tab is never asked, and
+  `親` is never taken as a group name. A session that has an entry — moved or taken out by hand
   (`by: "user"`) or already grouped by the AI — is never asked again, and
   the group does not change when the topic does. Right-click a row →
   `グループを付け直す` drops its entry and asks again (also for a group set
@@ -754,3 +786,4 @@ ver0.1.67 - 2026-12-13 - Tab keys split in two: `Alt+↑` / `Alt+↓` now go to 
 ver0.1.68 - 2026-12-13 - Drag the sidebar's right border to change its width: an orange guide line follows the pointer while you drag and the width (= released column + 1, between 16 and window width − 40; 16 wins in a narrow window) is applied on release, so the panes' size is sent to Claude once. A press without moving, or another button / the wheel / a window resize during the drag, changes nothing; mouse-mode children (Claude Code) get none of the press / drag / release. The width is saved in `%APPDATA%\ccnest\ui.json` (`{"sidebar_width": N}`, unknown keys kept; `CCNEST_UI_PREFS=<path>` moves it) and new windows start with it; a narrower window narrows the sidebar without forgetting the width. The status bar hint now ends with `Alt+↑↓:tab  Alt+←→:🟨` (after `Ctrl+Q:quit`) so a narrow window still shows the older hints. E2E `scripts/e2e/sidebar-resize.ps1` (no window; `-Wt` takes screenshots); every E2E script points `CCNEST_UI_PREFS` at a temp file.
 ver0.1.69 - 2026-12-13 - "Nothing to decide" is also read when it is written `無い` / `ない` (`・今は無い`, `・特にない`) or starts with `何も` (`・何もなし`). Until now only `なし` / `無し` / `ありません` / `None` were read, so a report whose decision section began with `・今は無い` kept the tab 🟨 while a background agent was still running. A section whose first item can be answered now is still 🟨, whatever the later items say. E2E `scripts/e2e/decision-none-wording.ps1` (no window; `-Expect red -Exe <older exe>` shows the 🟨).
 ver0.1.70 - 2026-12-13 - `ccnest --list [--to <pid>]` prints the running window's tabs as ASCII-only JSON (number, name, group, held, parent, active, and per pane the session id, status busy / background / attention / shell, asleep, sendable and the reason when not). `ccnest --send --session <uuid> (--text <text> | --text-file <path>) [--to <pid>]` pastes the text into that session's tab (exactly one tab must have it) and presses Enter 300 ms later, so a multi-line text arrives as one message; it is refused, writing nothing, for a shell pane, a sleeping (held) pane, a dialog or a half-typed input box, an unknown session, a session in two tabs, the sender's own session, empty text or more than 16,000 characters. A working tab gets the text too (read after the current work). Sends are logged in `%APPDATA%\ccnest\sends.log` (`CCNEST_SENDS_LOG`) and shown in the status bar; a window older than v0.1.70 is reported as an old version. A pane's screen now starts at the pseudo console's size (40 x 140, was 24 x 80), so a tab opened in the background and never shown has a readable screen (its status and the empty-input-box check were wrong before). E2E `scripts/e2e/send-tab.ps1` (fake claude, `-OldExe`) and `scripts/e2e/send-tab-real.ps1` (the real claude).
+ver0.1.71 - 2026-12-13 - The parent tab: `ccnest --parent [--off] [--session <uuid>] [--to <pid>]` and the right-click menu of a sessions-list row (`親タブにする` / `親タブを外す`) mark one tab per window as the parent (marking another takes the mark off the previous one). The tab is picked like `--close` (`--session`, else the session in the parent command lines; exactly one tab; refused with code 1 and nothing changed otherwise). The parent is shown first in the sessions list under the header `親` (its group is kept for when the mark is taken off), is moved to the front (`1:`) in the tab bar when marked, is never asked for an automatic group, and is `"parent": true` in `--list`. Remembered per session in `%APPDATA%\ccnest\tab-parent.json` (`CCNEST_TAB_PARENT`), so it comes back after `Ctrl+Shift+T`, `--resume`, `--add` and `--restore`. A window older than v0.1.71 is reported as an old version. E2E `scripts/e2e/parent-tab.ps1` (no window, `-OldExe`); every E2E script that starts a throw-away ccnest now points `CCNEST_TAB_PARENT` at a temp file.

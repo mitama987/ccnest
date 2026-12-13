@@ -5,6 +5,33 @@
 
 ---
 
+## 2026-12-13 — 親の印と一番上 `ccnest --parent`（P2・v0.1.71）
+
+ブランチ: `feature/parent-tab-p2`（main `129d527`＝v0.1.70 から）
+
+### 背景
+承認済みの計画（親タブ）の P2。仕事を配る側のタブ（親）に印を付け、左の一覧の一番上に出す。親は AI の自動グループに回さない。`--list` の `parent` が本当の値になる。P3（まとめ）・P4（自動の見張り）は別の段。
+
+### 変更
+- `src/tab_parent.rs`（新規）: `%APPDATA%\ccnest\tab-parent.json`（セッション id → 時刻・`tab_holds.rs` と同じ形・200 件まで・`CCNEST_TAB_PARENT` で置き場を変えられる）。`set_parent`（この窓のほかのタブの印を外して 1 回で書く）・`remove`・`is_parent`・`opens_as_parent`（窓に親がもういれば、開いたタブは親にしない）・`carry`（セッション id が変わったら印を移す）
+- `src/restore.rs`: `carry_marks` が名前・保留と同じく親の印も新しい id へ移す（`carry_parent_at`）
+- `src/sidebar/sessions.rs`: `Bucket::Parent`（見出し「親」・すべてのグループと「保留」より上）。`bucket_of(topic, held, parent)` は親が先。親だけがグループで残りが未分類のときも見出しを出す
+- `src/claude/group.rs`: `Candidate.parent`。親は `wants_group` で外す。AI の答え「親」はグループ名にしない
+- `src/app.rs`: `Tab.parent`／`ClosedTab.parent`。`set_parent_tab`（窓に 1 つ・純粋関数 `parent_flags_after`・上のタブバーのときだけ `move_tab` で先頭へ）・`parent_notice`・`accept_parent`・右クリックのメニューの最後に「親タブにする」／「親タブを外す」（`MenuAction::SetParent`）・`list_tabs` の `parent`・親は「グループを付け直す」を出さない。開き直し（`Ctrl+Shift+T`・`--resume`・`--add`・`--restore`）で印が戻る
+- `src/remote.rs`: 頼みに `parent`（`ParentRequest { sessions, on }`）、返事に `ParentReply`。`parent_request`（セッションが無ければ断る）・`pick_parent_pane`（ちょうど 1 タブ）・`format_parent_reply`（1 行）。古い窓（v0.1.70 以前）は空の追加として読む →「この窓は古い版で --parent を読めません。窓を開き直してください (何も変えていません)」
+- `src/cli.rs`／`src/main.rs`: `--parent`・`--off`（`--parent` とだけ）。タブは `--session` か、親プロセスのコマンドラインのセッション（`--close` と同じ）。`CCNEST_PANE` は使わない
+- `src/event.rs`・`src/ui/mod.rs`: メニューと一覧の描画
+- E2E: 新しい `scripts/e2e/parent-tab.ps1`（窓なし・偽 claude・偽 Haiku・43 項目・`-OldExe`）。使い捨ての ccnest を起こす既存の台本 42 本と `_nowindow.ps1` に `CCNEST_TAB_PARENT`（本物の tab-parent.json を読まない・書かない）
+- `README.md`: 「Mark the parent tab」の節・一覧の説明・`--list` の `parent`・ver0.1.71
+
+### 計画から変えた点・足した点
+- **先頭へ動かすのは上のタブバーのときだけ**: 左の一覧を出しているときも動かすと、ほかのタブの番号とグループの並び（最初に出た順）が変わり、印を外したあとにグループの順が入れ替わった（E2E で見つけた）。一覧では見出し「親」が一番上に出るので動かさない
+- **開き直しで親が 2 つになるとき**: 窓にもう親がいれば、あとから開いたタブは親にしない（ファイルの印は消さない）
+- **「親」はグループ名にしない**: AI が「親」と答えても未分類のまま（見出しが 2 つにならないように）
+- `--parent` は `--to` と、`--session` の繰り返し（どれか 1 つのタブ）も受ける
+
+---
+
 ## 2026-12-13 — ほかのタブの一覧と、ほかのタブへの送信 `ccnest --list`／`--send`（P1・v0.1.70）
 
 ブランチ: `feature/parent-tab`（main `8581415`＝v0.1.69 から）

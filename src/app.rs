@@ -4021,7 +4021,8 @@ mod tests {
 //                        window already has one (tab_parent::opens_as_parent). set_parent_tab
 //                        (one parent per window via pure parent_flags_after, saves the mark
 //                        and clears the other tabs' in one write, moves the tab to the front
-//                        with move_tab, keeps its topic), parent_notice, accept_parent for
+//                        with move_tab only while the tab bar is shown (the sessions list puts
+//                        it under 親 on top without moving it), keeps its topic), parent_notice, accept_parent for
 //                        `ccnest --parent [--off]` (remote::pick_parent_pane), list_tabs fills
 //                        parent. The parent is never asked for an AI group (Candidate.parent,
 //                        can_regroup false) and goes to Bucket::Parent in session_groups.
