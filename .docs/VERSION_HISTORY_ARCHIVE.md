@@ -5,6 +5,30 @@
 
 ---
 
+## 2026-12-13 — 判断待ちが「今は無い」のとき 🟨 になるのを直す（v0.1.69）
+
+ブランチ: `fix/decision-none-words`（main `680b6fc`＝v0.1.68 から）
+
+### 背景
+ユーザーのスクショ「オレンジなのはなぜ？」。裏で担当（general-purpose・3m 8s · ↓ 152.8k tokens）が動いていて、ユーザーのやることは無いのに、タブが 🟨 だった。報告の「▼ ゆうさんの判断待ち」の 1 行目が「・今は無い」で、`is_none_item` が読めるのは「なし」「無し」「ありません」「None」だけだった。「無い」が「今答えられる項目」と数えられ、`asks_for_decision` が真になっていた。2 行目の「P3 の報告が来たら、…」は後回しの項目として正しく外れていた。
+
+### 変更
+- `src/pane/status.rs`: `DECISION_NONE_WORDS` に `無い`・`ない`、`DECISION_NONE_LEADS` に `何も`・`なにも` を足した。判定の作り（出だしを外して前方一致）とほかの関数は変えていない
+- `README.md`: 「なし」と読む言い回しの例に足し、版の履歴に ver0.1.69
+
+### 変えていない動き
+- 最初の項目が「なし」の類なら節ごと無いと読む（`asks_for_decision` の `is_none_item(first)`）
+- 最初の項目が今答えられる項目なら、後ろに「・ほかは無い」があっても 🟨
+
+### 知っておくこと
+- 「ない」で始まる項目（`・ないと困る設定を…`）は「無い」と読まれる。「なし」にも同じ穴（`・なしで進めてよいか`）が前からある。実物では見ていないので作りは変えていない
+
+### テスト
+- 単体: `decision_none_wordings_are_not_a_decision` に 7 つの言い回し（`・今は無い`・`・今はない`・`・特に無い`・`・無い`・`・ない`・`・何もなし`・`・何も無い`）・新規 `decision_nai_wording_with_running_agent_is_background`（スクショの書き起こし）・新規 `decision_item_followed_by_nai_line_is_still_a_decision`。直す前は前の 2 本が落ちた
+- E2E: 新しい `scripts/e2e/decision-none-wording.ps1`（窓なし・偽 claude・画面は `fixtures/decision-none-wording-step1.txt`／`-step2.txt`）。`-Expect red -Exe <v0.1.68 の exe>` で直す前の 🟨 を再現
+
+---
+
 ## 2026-12-13 — 左のサイドバーの幅を右の枠線のドラッグで変える（P2・v0.1.68）
 
 ブランチ: `feature/sidebar-resize`（P1 の `feature/alt-arrow-nav` `efadba6` の上）
