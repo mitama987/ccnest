@@ -335,8 +335,18 @@ const DECISION_HEADINGS: &[&str] = &["判断待ち"];
 /// 見出しとみなす行の長さの上限 (文字数)。これより長い行は文章。
 const DECISION_HEADING_MAX_CHARS: usize = 30;
 /// 「判断待ちは無い」と読む項目の出だし。
-const DECISION_NONE_WORDS: &[&str] = &["なし", "無し", "ありません", "none", "None", "NONE"];
-/// 「なし」の前に付く言葉 (`今はなし`・`特になし`)。
+/// 「無い」「ない」も読む (2026-12-13: 報告が `・今は無い` で、裏が動いているのに 🟨 だった)。
+const DECISION_NONE_WORDS: &[&str] = &[
+    "なし",
+    "無し",
+    "無い",
+    "ない",
+    "ありません",
+    "none",
+    "None",
+    "NONE",
+];
+/// 「なし」の前に付く言葉 (`今はなし`・`特になし`・`何もなし`)。
 const DECISION_NONE_LEADS: &[&str] = &[
     "今のところ",
     "今は",
@@ -344,6 +354,8 @@ const DECISION_NONE_LEADS: &[&str] = &[
     "現在は",
     "特に",
     "とくに",
+    "何も",
+    "なにも",
 ];
 /// 箇条書きの行頭に来る記号。
 const BULLETS: &[char] = &['・', '･', '-', '•', '*', '–', '—'];
@@ -443,7 +455,7 @@ fn is_decision_heading(line: &str) -> bool {
     DECISION_HEADINGS.iter().any(|word| body.ends_with(word))
 }
 
-/// `・今はなし` / `なし` / `- 特になし` / `・None` のように、中身が無いと読む項目か。
+/// `・今はなし` / `なし` / `- 特になし` / `・今は無い` / `・None` のように、中身が無いと読む項目か。
 fn is_none_item(item: &str) -> bool {
     let mut body = item.trim_start_matches(|c: char| BULLETS.contains(&c) || c.is_whitespace());
     for lead in DECISION_NONE_LEADS {
@@ -1737,6 +1749,14 @@ mod tests {
             "・ありません",
             "・None",
             "・今はなし（裏の担当が終わったら\n  レイナが続きを進める）",
+            // 「無い」「ない」と書いた報告 (2026-12-13 のゆうさんのスクショは「・今は無い」)
+            "・今は無い",
+            "・今はない",
+            "・特に無い",
+            "・無い",
+            "・ない",
+            "・何もなし",
+            "・何も無い",
         ] {
             let text = screen_waiting(
                 &format!("▼ ゆうさんの判断待ち\n{body}\n\n✻ Cooked for 3s · done 18:08"),
@@ -1745,6 +1765,30 @@ mod tests {
             assert!(!asks_for_decision(&text), "{body}");
             assert_eq!(detect_status(&text), ClaudeStatus::Background, "{body}");
         }
+    }
+
+    // 2026-12-13 のゆうさんのスクショの書き起こし (実物の trace ではない): 判断待ちの
+    // 1 行目が「・今は無い」、2 行目が後回しの項目 (折り返しあり)。待ちの行も札も無く、
+    // 一覧に動いている担当の行がある。「無い」が表に無く、今答えられる項目と数えて 🟨 だった。
+    #[test]
+    fn decision_nai_wording_with_running_agent_is_background() {
+        let text = screen_waiting(
+            "  ▼ レイナの残り\n  1) P3 は Opus の担当が裏で進めている。\n  2) 担当の報告を読んだら、結果を main に入れる。そのあと P4（ブックマーク）に進む\n\n  ▼ ゆうさんの判断待ち\n  ・今は無い\n  ・P3 の報告が来たら、はる・あかりで回し始めてよいかの OK\n  をお願いする。あかりが検索に出ないままなら「はるだけ先に始めて、あかりは後から」を勧めるつもり\n\n  P3 の報告が来たら、すぐ見せるね。\n\n  このセッション: まだ閉じないで（裏で P3 の担当が動いている）",
+            REAL_AGENT_LIST_FOOTER,
+        );
+        assert!(!asks_for_decision(&text));
+        assert_eq!(detect_status(&text), ClaudeStatus::Background);
+    }
+
+    // 最初の項目が今答えられる項目なら、後ろに「ほかは無い」があっても判断待ち
+    #[test]
+    fn decision_item_followed_by_nai_line_is_still_a_decision() {
+        let text = screen_waiting(
+            "  ▼ ゆうさんの判断待ち\n  ・A と B のどちらにするか\n  ・ほかは無い\n\n✻ Waiting for 1 background agent to finish",
+            REAL_AGENT_LIST_FOOTER,
+        );
+        assert!(asks_for_decision(&text));
+        assert_eq!(detect_status(&text), ClaudeStatus::NeedsAttention);
     }
 
     // 見出しの書き方いろいろ (記号・通し番号・末尾のコロン・記号なし)
@@ -2210,6 +2254,11 @@ mod tests {
 }
 
 // Version History
+// - ver1.15 (2026-12-13): 判断待ちが無いときの言い回しに「無い」「ない」と出だしの「何も」を
+//   足した (DECISION_NONE_WORDS / DECISION_NONE_LEADS)。報告が `・今は無い` で、裏の担当が
+//   動いているのに 🟨 だった (ゆうさんのスクショ)。それまで読めたのは「なし」「無し」
+//   「ありません」だけ。判定の作り (出だしを外して前方一致) は変えていない。
+//   テストの画面はスクショからの書き起こし
 // - ver1.14 (2026-12-07): 「判断待ち」の節の項目を全部見て、「〜たら、」で始まる後回しの
 //   項目 (is_later_item・DECISION_LATER_ENDINGS) は数えない。今答えられる項目が 1 つでも
 //   あれば今までどおり真 (ゆうさん決定「レイナが終わったらゆうさんがやること、の場合は
