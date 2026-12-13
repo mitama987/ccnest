@@ -195,10 +195,15 @@ pub fn send_check(
 pub const MAX_SEND_CHARS: usize = 16_000;
 
 /// 純粋: 送る文を整える。BOM と前後の空白・改行を外す (末尾の改行が入力欄に空行を
-/// 足さないように)。空 (空白だけ) と [`MAX_SEND_CHARS`] 超えは断る。途中の改行は
-/// そのまま (1 通の中の改行として届く)。
+/// 足さないように)。CRLF・CR は LF にする。空 (空白だけ) と [`MAX_SEND_CHARS`] 超えは
+/// 断る。途中の改行はそのまま (1 通の中の改行として届く)。
 pub fn check_send_text(raw: &str) -> Result<String> {
-    let text = raw.trim_start_matches('\u{feff}').trim();
+    // 改行は LF にそろえる (貼り付けは CR を落とすので、文字数を届く文と合わせる)。
+    let text = raw
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let text = text.trim();
     if text.is_empty() {
         return Err(anyhow!("送る文が空です (何も送っていません)"));
     }
@@ -1854,8 +1859,9 @@ mod tests {
     #[test]
     fn check_send_text_trims_and_limits() {
         assert_eq!(
-            check_send_text("\u{feff}  一行目\n二行目\r\n\n").unwrap(),
-            "一行目\n二行目"
+            check_send_text("\u{feff}  一行目\r\n二行目\r三行目\r\n\n").unwrap(),
+            "一行目\n二行目\n三行目",
+            "CRLF・CR は LF に"
         );
         assert!(check_send_text(" \n\t ")
             .unwrap_err()

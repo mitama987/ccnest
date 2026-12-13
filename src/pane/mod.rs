@@ -105,7 +105,14 @@ impl Pane {
         extras: &ResumeExtras,
         wake: WakeTx,
     ) -> Result<Self> {
-        let parser = Arc::new(Mutex::new(vt100::Parser::new(24, 80, 2000)));
+        // parser は PTY と同じ大きさで始める (v0.1.69)。違うと、まだ一度も描いていない
+        // (裏で開いた) タブでは ConPTY の 40x140 の画面が 24x80 に押し込まれて崩れ、
+        // 状態の判定と `ccnest --send` の「入力欄が空か」が読めない。
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(
+            pty::INITIAL_ROWS,
+            pty::INITIAL_COLS,
+            2000,
+        )));
         let waker = OutputWaker::new(wake, id);
         let hooks = ReaderHooks {
             stamp: OutputStamp::new(),
@@ -277,7 +284,11 @@ impl Pane {
         if let Some(pty) = &self.pty {
             pty.kill();
         }
-        let new_parser = Arc::new(Mutex::new(vt100::Parser::new(24, 80, 2000)));
+        let new_parser = Arc::new(Mutex::new(vt100::Parser::new(
+            pty::INITIAL_ROWS,
+            pty::INITIAL_COLS,
+            2000,
+        )));
         let hooks = ReaderHooks {
             stamp: self.output_stamp.clone(),
             waker: Some(self.waker.clone()),
@@ -285,7 +296,7 @@ impl Pane {
         let (new_pty, cmd_label) = spawn_shell(self.id, &self.cwd, Arc::clone(&new_parser), hooks)?;
         self.pty = Some(new_pty);
         self.parser = new_parser;
-        // 新しい PTY (40x140) / parser (24x80) は矩形と食い違うので、次の描画後の
+        // 新しい PTY / parser (40x140) は矩形と食い違うので、次の描画後の
         // sync で必ずリサイズさせる。
         self.last_size = None;
         self.command = cmd_label;
@@ -391,6 +402,11 @@ mod tests {
 }
 
 // Version History
+// ver0.8 - 2026-12-13 - The vt100 parser starts at the PTY's size (pty::INITIAL_ROWS x
+//                       INITIAL_COLS = 40 x 140, was 24 x 80) in spawn_with and respawn_as_shell,
+//                       so the screen of a tab that was never drawn (opened in the background)
+//                       is not squeezed: its status and `ccnest --send`'s empty-prompt check read
+//                       it correctly (v0.1.69).
 // ver0.7 - 2026-12-02 - resize_if_changed keeps last_size when the PTY resize
 //                       failed (sent again on the next draw) and returns
 //                       whether the parser size changed. resend_size() sends

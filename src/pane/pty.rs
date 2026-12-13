@@ -31,6 +31,11 @@ struct PtyInner {
     tree: Option<tree::ProcessTree>,
 }
 
+/// 生まれたときの PTY の大きさ (行・桁)。最初に描いたときにペインの矩形へ合わせ直す。
+/// まだ一度も描いていない (裏で開いた) タブのペインは、この大きさのまま動く。
+pub const INITIAL_ROWS: u16 = 40;
+pub const INITIAL_COLS: u16 = 140;
+
 impl PtyHandle {
     pub fn spawn(
         cmd: CommandBuilder,
@@ -40,8 +45,8 @@ impl PtyHandle {
         let pty_system = NativePtySystem::default();
         let PtyPair { master, slave } = pty_system
             .openpty(PtySize {
-                rows: 40,
-                cols: 140,
+                rows: INITIAL_ROWS,
+                cols: INITIAL_COLS,
                 pixel_width: 0,
                 pixel_height: 0,
             })
@@ -647,6 +652,9 @@ mod tests {
 }
 
 // Version History
+// ver0.5 - 2026-12-13 - v0.1.69: the starting size is INITIAL_ROWS x INITIAL_COLS (40 x 140),
+//                       shared with the pane's vt100 parser so a tab that was never drawn reads
+//                       the same screen ConPTY renders.
 // ver0.4 - 2026-12-02 - PtyHandle::resize returns whether the size was sent
 //                       (lock taken and ResizePseudoConsole succeeded), so the
 //                       pane keeps its last size unchanged on failure and
