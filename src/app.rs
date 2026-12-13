@@ -1356,8 +1356,8 @@ impl App {
     }
 
     /// タブ `idx` を親タブにする (`on`)／外す (v0.1.71)。親にするときは、この窓のほかの
-    /// タブの印を外し ([`parent_flags_after`])、そのタブを先頭 (番号 1) へ動かす
-    /// ([`App::move_tab`]・上のタブバーでも先頭に出るように)。印はタブの全ペインの
+    /// タブの印を外し ([`parent_flags_after`])、上のタブバーを出しているときはそのタブを
+    /// 先頭 (番号 1) へ動かす ([`App::move_tab`])。印はタブの全ペインの
     /// セッション id で保存する (ほかのタブの分は同じ書き込みで消す)。グループ
     /// (`topic`) は変えない。タブが無ければ None。
     pub fn set_parent_tab(&mut self, idx: usize, on: bool) -> Option<ParentChange> {
@@ -1397,8 +1397,11 @@ impl App {
         // 並びが変わるので、引いている最中の並べ替えとダブルクリックの 1 回目は捨てる。
         self.tab_drag = None;
         self.last_tab_click = None;
+        // 上のタブバーのとき (左の一覧を出していない) だけ、先頭 (番号 1) へ動かす。
+        // 一覧では見出し「親」が一番上に出るので動かさない (ほかのタブの番号と
+        // グループの並びを変えない)。
         let mut at = idx;
-        if on && idx != 0 && self.move_tab(idx, 0) {
+        if on && idx != 0 && !self.sidebar.sessions_list_shown() && self.move_tab(idx, 0) {
             at = 0;
         }
         let t = &self.tabs[at];
@@ -3657,8 +3660,26 @@ mod tests {
         Uuid::from_u128(n)
     }
 
-    /// v0.1.71: 親にすると先頭 (番号 1) へ動き、前の親の印は外れ、tab-parent.json に
-    /// 残るのはそのタブのセッションだけ。グループは消さない。外すと元のグループへ戻る
+    /// 左の一覧を出しているときは、親にしてもタブを動かさない (見出し「親」が一番上・
+    /// ほかのタブの番号を変えない)。
+    #[test]
+    fn set_parent_tab_keeps_the_position_while_the_sessions_list_is_shown() {
+        use crate::sidebar::sessions::Bucket;
+        let (mut app, _tmp) = test_app();
+        push_tab(&mut app, sid(2), "b", None);
+        push_tab(&mut app, sid(3), "c", None);
+        app.sidebar.term_w.set(120);
+        assert!(app.sidebar.sessions_list_shown());
+        let ch = app.set_parent_tab(2, true).unwrap();
+        assert_eq!(ch.idx, 2);
+        assert_eq!(app.tabs[2].title, "c");
+        assert!(app.tabs[2].parent);
+        assert_eq!(app.session_groups()[0], (Bucket::Parent, vec![2]));
+        assert_eq!(app.tab_order()[0], 2, "一覧の順では一番上");
+    }
+
+    /// v0.1.71: (上のタブバーのとき) 親にすると先頭 (番号 1) へ動き、前の親の印は外れ、
+    /// tab-parent.json に残るのはそのタブのセッションだけ。グループは消さない。外すと元のグループへ戻る
     /// (位置は先頭のまま)。前面のタブは同じタブを指し続ける。
     #[test]
     fn set_parent_tab_moves_it_first_and_keeps_one_parent() {
