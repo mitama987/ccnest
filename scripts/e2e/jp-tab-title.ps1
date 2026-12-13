@@ -14,6 +14,7 @@ $exe = (Resolve-Path $Exe).Path
 # v0.1.59: the throw-away window must not leave a "closed window" in the real %APPDATA%\ccnest\windows.
 $env:CCNEST_WINDOW_STATE = 'off'
 $env:CCNEST_UI_PREFS = Join-Path $env:TEMP "ccnest-e2e-ui-$PID.json"
+$env:CCNEST_TAB_PARENT = Join-Path $env:TEMP "ccnest-e2e-parent-$PID.json"
 $env:CCNEST_SIDEBAR = 'off'
 # v0.1.65: no AI group (one Haiku call only) and the name cache in a temp file, not the real one.
 $env:CCNEST_AUTO_GROUP = 'off'

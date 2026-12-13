@@ -90,6 +90,7 @@ $stateDir = Join-Path $work 'windows'
 New-Item -ItemType Directory -Force $stateDir | Out-Null
 $env:CCNEST_WINDOW_STATE_DIR = $stateDir
 $env:CCNEST_UI_PREFS = Join-Path $env:TEMP "ccnest-e2e-ui-$PID.json"
+$env:CCNEST_TAB_PARENT = Join-Path $env:TEMP "ccnest-e2e-parent-$PID.json"
 $env:CCNEST_TAB_NAMES = Join-Path $work 'tab-names.json'
 $env:CCNEST_TAB_HOLDS = Join-Path $work 'tab-holds.json'
 $shim = Join-Path $work 'claude-shim.cmd'

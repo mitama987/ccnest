@@ -31,6 +31,7 @@ $groupsFile = Join-Path $tmp 'tab-groups.json'
 $namesCache = Join-Path $tmp 'jp-titles.json'
 $env:CCNEST_WINDOW_STATE = 'off'
 $env:CCNEST_UI_PREFS = Join-Path $env:TEMP "ccnest-e2e-ui-$PID.json"
+$env:CCNEST_TAB_PARENT = Join-Path $env:TEMP "ccnest-e2e-parent-$PID.json"
 $env:CCNEST_USAGE = 'off'
 $env:CCNEST_TAB_GROUPS = $groupsFile
 $env:CCNEST_TAB_NAMES = Join-Path $tmp 'tab-names.json'

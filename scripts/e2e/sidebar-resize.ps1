@@ -72,6 +72,7 @@ $run = Join-Path $work 'run.cmd'
 Set-Content $run @(
   '@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_USAGE=off', 'set CCNEST_INPUT_TRACE=1',
   "set CCNEST_UI_PREFS=$prefs",
+  "set CCNEST_TAB_PARENT=$(Join-Path $work 'tab-parent.json')",
   "set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$(Join-Path $work 'tab-holds.json')", "set CCNEST_TAB_GROUPS=$(Join-Path $work 'tab-groups.json')",
   "set CCNEST_CLAUDE_BIN=$shim",
   "`"$exe`""
