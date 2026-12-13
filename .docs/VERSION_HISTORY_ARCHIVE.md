@@ -5,6 +5,40 @@
 
 ---
 
+## 2026-12-13 — 入力欄で絵文字が消えるのを直す（crossterm の直しを取り込む・v0.1.73）
+
+ブランチ: `fix/emoji-input`（main `a10d0c5`＝v0.1.72 から）
+
+### 背景
+ゆうさん「ccnest 絵文字が消えるね」「CC へのフォーム」。Claude Code の入力欄に打った絵文字が出ない。
+
+### 原因
+- Windows Terminal は、IME で確定した文字・絵文字パネルの文字・貼り付けを「文字」としてコンソールへ渡す。コンソールは UTF-16 の 1 単位ごとに「押す」と「離す」のキー入力にして届ける
+- BMP の外の文字（😂 U+1F602・🟢 U+1F7E2・🟨 U+1F7E8・拡張 B の漢字 𠮷 など）は 2 単位（サロゲートペア）。届く順は 上位の押す → 上位の離す → 下位の押す → 下位の離す
+- crossterm 0.28.1（`src/event/sys/windows/parse.rs`）は、サロゲートの「離す」も 1 単位として数えるので、上位＋上位、下位＋下位 の組になって、どちらも文字にならず捨てる。ccnest にはキー入力が 1 つも届かない
+- ✨（U+2728）のように BMP の中の絵文字は 1 単位なので届く。押す 2 つ → 離す 2 つ の順で届く形では、同じ文字が 2 回届く
+- 本家は 2026-12-11 に直した（crossterm-rs/crossterm `753a62d5`「fix(windows): keep emoji pasted into Windows Terminal」#1073）。まだどの版にも入っていない（0.29 にも無い）。ratatui 0.29 は crossterm 0.28 に依存
+
+### 変更
+- `vendor/crossterm-0.28.1/`: crates.io の 0.28.1 の `src`・`Cargo.toml`（example の定義を外した）・`LICENSE`・`README.md`・`CHANGELOG.md`。`src/event/sys/windows/parse.rs` に本家の直し（サロゲートの「離す」は読み飛ばす）と、本家のテスト 2 件（`pairs_pasted_surrogates_across_key_releases`・`pairs_alt_code_surrogates_on_key_release`）
+- `Cargo.toml`: `[patch.crates-io] crossterm = { path = "vendor/crossterm-0.28.1" }`（ratatui の中の crossterm も同じ物になる）・version 0.1.73
+- `scripts/e2e/emoji-input.py`／`emoji-input-stub.js`: 新規。使い捨ての ccnest を自前の ConPTY（pywinpty・窓なし・前面を取らない）で起こし、偽 claude（node・受け取ったバイトを書き出す）に届いた物を 9 通りで見る
+- `README.md`: ver0.1.73
+
+### 確かめたこと
+- 取り込んだテスト: 直す前は 1 件 FAIL（`[None, None, None, None]`＝丸ごと捨てている）→ 直して 2 件 ok（`vendor/crossterm-0.28.1` で `cargo test --lib sys::windows::parse`）
+- `emoji-input.py`: 直した版 9 項目 PASS／v0.1.72 は 6 項目 FAIL（😂 が届かない・文の途中の 😂 が抜ける・貼り付けの印の中でも抜ける・押す離すの組は届かない・押す 2 つ → 離す 2 つ は 2 回届く・🟢🟨𠮷 と家族の絵文字が抜ける）
+- 本物の Claude Code（使い捨ての ccnest・`WORKLOG_OFF=1`・送信はしない）の入力欄に `emojitest😂mid✨end🟢` を打つ: 直した版は画面にそのまま出る／v0.1.72 は `emojitestmid✨end`
+- 本物の Windows Terminal（使い捨ての窓・WM_CHAR を窓へ直に送る＝前面を取らない入力）: 😂 が届く（この道は押すだけで届くので、直す前も届いていた。変わらないことの確認）
+
+### 知っておくこと
+- 効くのは、新しい版で開いた窓だけ
+- `vendor/crossterm-0.28.1` は、ratatui が直しの入った crossterm の版へ上がったら外す
+- 本家の同じ日の直し（Alt コードの文字を Press で返す #1186・Ctrl+英字を配列によらず返す #1156・Ctrl+Space #1145・仮想キーの無い Esc #1224）は取り込んでいない（困っている症状が無い。記号 → ★ ※ ■ ▼ … ① — é ─ は今の版でも届く）
+- 実物の Windows Terminal の窓を開く検査は、開いた瞬間に前面を取る（今回、ゆうさんの下矢印 1 回が使い捨ての窓に入った）。入力の検査は ConPTY の台本で行う
+
+---
+
 ## 2026-12-13 — 私待ちのまとめ `ccnest --list --last`・画面の呼び名を Orchestrator に・送った文の印をタブ名にしない（P4・v0.1.72）
 
 ブランチ: `feature/parent-tab-p4`（P2 の先頭 `4105140`＝v0.1.71 から）
