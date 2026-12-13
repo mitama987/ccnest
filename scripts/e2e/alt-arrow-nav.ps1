@@ -11,8 +11,8 @@
 #
 # Five tabs: 1 alpha (yellow) / 2 bravo (green) / 3 cc (yellow) / 4 delta (green) / 5 echo
 # (yellow). No group -> the list is alpha, cc, echo, bravo, delta (green ones below).
-#  A. start: the 5 rows in that order, echo is the front tab, the status bar hint shows
-#     "Alt+(up)(down):tab"
+#  A. start: the 5 rows in that order, echo is the front tab, the status bar hint starts with
+#     the older hints (the Alt ones are at its end since v0.1.68)
 #  B. Alt+Down x5 from echo: bravo, delta, alpha (wraps to the top), cc, echo
 #  C. Alt+Up x5 from echo: cc, alpha, delta (wraps to the bottom), bravo, echo
 #  D. Alt+Right x3 from echo: alpha (bravo and delta skipped, wraps), cc, echo
@@ -181,7 +181,9 @@ try {
   "   status bar: " + $s.Bottom
   Check ((Order $s.Rows) -eq 'alpha,cc,echo,bravo,delta') "list order alpha, cc, echo (yellow), bravo, delta (green) - got '$(Order $s.Rows)'"
   Check ((Front $s.Rows) -eq 'echo') "echo (the last opened) is in front - got '$(Front $s.Rows)'"
-  Check ($s.Bottom.Contains("Alt+$UP${DOWN}:tab")) "the status bar hint shows Alt+(up)(down):tab"
+  # v0.1.68: Alt+(arrows) moved to the end of the hint, so a narrow status bar (here 92 cells)
+  # still shows the older hints and cuts the Alt ones.
+  Check ($s.Bottom.Contains('Ctrl+F:files  Alt+F:rename  Alt+C:hold')) "the status bar hint keeps the older hints in front ('Alt+F:rename  Alt+C:hold')"
 
   "B. Alt+Down x5 from echo"
   $w = Walk $h.Cc 'altdown' 5
@@ -240,7 +242,7 @@ try {
   $s = Send $h.Cc 'altleft'
   Check ((Front $s.Rows) -eq 'alpha' -and $s.Bottom.Contains($NOTICE)) "Alt+Left on alpha does not move either, same notice"
   $s = Send $h.Cc 'sleep:2500'
-  Check (-not $s.Bottom.Contains($NOTICE) -and $s.Bottom.Contains("Alt+$UP${DOWN}:tab")) "after 2 s the hint is back: '$($s.Bottom)'"
+  Check (-not $s.Bottom.Contains($NOTICE) -and $s.Bottom.Contains('Ctrl+D:')) "after 2 s the hint is back: '$($s.Bottom)'"
   $s = Send $h.Cc 'altdown|sleep:200'
   Check ((Front $s.Rows) -eq 'bravo') "Alt+Down still moves (to bravo) - got '$(Front $s.Rows)'"
 
@@ -253,3 +255,5 @@ try {
 # ver0.1 - 2026-12-13 - New (v0.1.67): Alt+Up/Down walk every tab in list order, Alt+Left/Right
 #                       only the yellow ones (green skipped, wrapping, folded group opens), and
 #                       the notice when no other tab needs you.
+# ver0.2 - 2026-12-13 - v0.1.68: the Alt hints moved to the end of the status bar hint (cut in
+#                       this 92-cell status bar), so A / H check the older hints instead.
