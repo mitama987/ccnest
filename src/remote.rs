@@ -84,6 +84,12 @@ pub struct Request {
     pub send: Option<SendRequest>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub list: bool,
+    /// `--list --last` (v0.1.72): 最後の返答を読むペイン ([`wants_last_reply`]) に起動
+    /// フォルダ (`PaneInfo.cwd`) を付けて返す。会話ログを読むのは送る側
+    /// ([`fill_last_replies`])。v0.1.71 以前の窓はこれを知らずに `cwd` の無い一覧を返す
+    /// (送る側が `~/.claude/projects/*/<id>.jsonl` を探す)。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub last: bool,
     /// 親タブにする／外す (v0.1.71)。v0.1.70 以前の窓はこれを知らずに「空の足す依頼」と
     /// して読み、`parent` の無い返事を返す ([`format_parent_reply`] が「古い版」と言う)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -353,6 +359,49 @@ pub struct PaneInfo {
     /// 送れない理由の短い語 ([`NotSendable::code`])。送れるなら出さない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_sendable: Option<String>,
+    /// ペインの起動フォルダ (会話ログの場所を決める)。`--list --last` のときだけ、
+    /// 窓が [`wants_last_reply`] のペインに付ける (v0.1.72)。表示の前に外す。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    /// 最後の返答の本文の末尾 ([`crate::claude::session::LAST_REPLY_MAX_CHARS`] 文字・
+    /// 切ったら先頭に `…`)。`--list --last` で、送る側が会話ログから読んで付ける
+    /// (v0.1.72)。読めなければ出さない。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reply: Option<String>,
+    /// 最後の返答の「判断待ち」の節の今答えられる項目 (原文のまま・
+    /// [`crate::pane::status::waiting_items`])。`last_reply` を付けたときだけ (節が無ければ
+    /// 空の配列)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<Vec<String>>,
+}
+
+/// 純粋: `--list --last` で最後の返答を読むペインか: claude が動いていて、こちらの番
+/// (🟨 `attention`)。保留で眠っているペインは読まない。
+pub fn wants_last_reply(status: PaneState, asleep: bool) -> bool {
+    status == PaneState::Attention && !asleep
+}
+
+/// 純粋 (送る側): `--list --last` の一覧に最後の返答を付ける。[`wants_last_reply`] の
+/// ペインごとに `read(セッション, 起動フォルダ)` (会話ログの最後の返答の本文・切らずに
+/// 全部) を呼び、読めたら `last_reply` (末尾だけ) と `waiting` (本文全体から) を付ける。
+/// 窓が付けた `cwd` は全部のペインから外す (出力には出さない)。
+pub fn fill_last_replies(
+    tabs: &mut [TabInfo],
+    read: impl Fn(&Uuid, Option<&Path>) -> Option<String>,
+) {
+    for pane in tabs.iter_mut().flat_map(|t| t.panes.iter_mut()) {
+        let cwd = pane.cwd.take();
+        if !wants_last_reply(pane.status, pane.asleep) {
+            continue;
+        }
+        if let Some(body) = read(&pane.session_id, cwd.as_deref()) {
+            pane.waiting = Some(crate::pane::status::waiting_items(&body));
+            pane.last_reply = Some(crate::claude::session::tail_chars(
+                &body,
+                crate::claude::session::LAST_REPLY_MAX_CHARS,
+            ));
+        }
+    }
 }
 
 /// `--list` の 1 タブ。
@@ -1719,6 +1768,9 @@ mod tests {
                     asleep: false,
                     sendable: true,
                     not_sendable: None,
+                    cwd: None,
+                    last_reply: None,
+                    waiting: None,
                 },
                 PaneInfo {
                     session_id: id(B),
@@ -1726,9 +1778,176 @@ mod tests {
                     asleep: false,
                     sendable: false,
                     not_sendable: Some(NotSendable::Shell.code().to_string()),
+                    cwd: None,
+                    last_reply: None,
+                    waiting: None,
                 },
             ],
         }
+    }
+
+    // ---- v0.1.72: --list --last ----
+
+    /// v0.1.71 の `--list` の 1 ペイン・1 タブの形 (出力が変わっていないことの物差し)。
+    #[derive(Serialize)]
+    struct V171PaneInfo {
+        session_id: Uuid,
+        status: PaneState,
+        asleep: bool,
+        sendable: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        not_sendable: Option<String>,
+    }
+    #[derive(Serialize)]
+    struct V171TabInfo {
+        number: usize,
+        title: String,
+        group: Option<String>,
+        held: bool,
+        parent: bool,
+        active: bool,
+        panes: Vec<V171PaneInfo>,
+    }
+
+    /// `--last` なしの `--list` の出力は v0.1.71 と 1 バイトも変わらない。
+    #[test]
+    fn list_without_last_prints_the_same_bytes_as_v171() {
+        let tabs = vec![tab_info(1), tab_info(2)];
+        let old: Vec<V171TabInfo> = tabs
+            .iter()
+            .map(|t| V171TabInfo {
+                number: t.number,
+                title: t.title.clone(),
+                group: t.group.clone(),
+                held: t.held,
+                parent: t.parent,
+                active: t.active,
+                panes: t
+                    .panes
+                    .iter()
+                    .map(|p| V171PaneInfo {
+                        session_id: p.session_id,
+                        status: p.status,
+                        asleep: p.asleep,
+                        sendable: p.sendable,
+                        not_sendable: p.not_sendable.clone(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        let expected = crate::restore::ascii_json(&serde_json::to_string_pretty(&old).unwrap());
+        let reply = Reply {
+            tabs: Some(tabs),
+            ..Reply::default()
+        };
+        assert_eq!(format_list_reply(7, &reply).unwrap(), expected);
+    }
+
+    /// `last` は頼んだときだけ JSON に出る。古い窓 (v0.1.70 / v0.1.71) は `last` を知らずに
+    /// ふつうの `--list` として読む。
+    #[test]
+    fn last_request_json_and_old_windows() {
+        let req = Request {
+            list: true,
+            last: true,
+            ..Request::default()
+        };
+        let text = serde_json::to_string(&req).unwrap();
+        assert_eq!(text, r#"{"resumes":[],"list":true,"last":true}"#);
+        assert_eq!(serde_json::from_str::<Request>(&text).unwrap(), req);
+        let old: V170Request = serde_json::from_str(&text).unwrap();
+        assert!(old.list && old.resumes.is_empty() && old.send.is_none());
+        // 古い窓の返事 (cwd も last_reply も無い) も読める。
+        let old_reply = r#"{"accepted":[],"skipped":[],"tabs":[{"number":1,"title":"t","group":null,"held":false,"parent":false,"active":true,"panes":[{"session_id":"7f460491-997d-48bd-9118-497e59f4bc95","status":"attention","asleep":false,"sendable":true}]}]}"#;
+        let reply: Reply = serde_json::from_str(old_reply).unwrap();
+        let pane = &reply.tabs.unwrap()[0].panes[0];
+        assert!(pane.cwd.is_none() && pane.last_reply.is_none() && pane.waiting.is_none());
+    }
+
+    #[test]
+    fn wants_last_reply_only_attention_and_awake() {
+        assert!(wants_last_reply(PaneState::Attention, false));
+        assert!(
+            !wants_last_reply(PaneState::Attention, true),
+            "保留で眠っている"
+        );
+        for s in [PaneState::Busy, PaneState::Background, PaneState::Shell] {
+            assert!(!wants_last_reply(s, false), "{s:?}");
+        }
+    }
+
+    fn pane(sid: &str, status: PaneState, asleep: bool, cwd: Option<&str>) -> PaneInfo {
+        PaneInfo {
+            session_id: id(sid),
+            status,
+            asleep,
+            sendable: false,
+            not_sendable: None,
+            cwd: cwd.map(PathBuf::from),
+            last_reply: None,
+            waiting: None,
+        }
+    }
+
+    /// 🟨 で起きているペインだけ読む・読めたら last_reply (末尾) と waiting (本文全体から)・
+    /// 読めなければ何も付けない・cwd は全部外す。
+    #[test]
+    fn fill_last_replies_reads_only_attention_panes() {
+        const C: &str = "0d0be5c2-3071-4259-9b93-a49d8a60a7cf";
+        const D: &str = "110172ed-ad21-422c-9276-15af36f96a66";
+        let mut tabs = vec![tab_info(1)];
+        tabs[0].panes = vec![
+            pane(A, PaneState::Attention, false, Some(r"C:\w")),
+            pane(B, PaneState::Busy, false, Some(r"C:\w")),
+            pane(C, PaneState::Attention, true, None),
+            pane(D, PaneState::Attention, false, None),
+        ];
+        let long = format!(
+            "{}\n\n▼ ゆうさんの判断待ち\n・A か B か\n・見本ができたら、色",
+            "前置き".repeat(2000)
+        );
+        let calls = std::cell::RefCell::new(Vec::new());
+        fill_last_replies(&mut tabs, |sid, cwd| {
+            calls
+                .borrow_mut()
+                .push((*sid, cwd.map(|p| p.display().to_string())));
+            (*sid == id(A)).then(|| long.clone())
+        });
+        assert_eq!(
+            calls.into_inner(),
+            vec![(id(A), Some(r"C:\w".to_string())), (id(D), None)],
+            "読むのは起きている 🟨 のペインだけ (cwd が無ければ None で)"
+        );
+        let p = &tabs[0].panes;
+        let reply = p[0].last_reply.as_deref().unwrap();
+        assert!(reply.starts_with('…') && reply.ends_with("・見本ができたら、色"));
+        assert_eq!(
+            reply.chars().count(),
+            crate::claude::session::LAST_REPLY_MAX_CHARS + 1
+        );
+        assert_eq!(p[0].waiting, Some(vec!["A か B か".to_string()]));
+        for q in &p[1..] {
+            assert!(q.last_reply.is_none() && q.waiting.is_none());
+        }
+        assert!(p.iter().all(|q| q.cwd.is_none()), "cwd は出力に出さない");
+        // 節の無い返答は空の配列。出力は ASCII で cwd が無い。
+        let mut tabs = vec![tab_info(1)];
+        tabs[0].panes[0].cwd = Some(PathBuf::from(r"C:\w"));
+        fill_last_replies(&mut tabs, |_, _| Some("了解、進めるね。".to_string()));
+        let text = format_list_reply(
+            7,
+            &Reply {
+                tabs: Some(tabs),
+                ..Reply::default()
+            },
+        )
+        .unwrap();
+        assert!(text.is_ascii() && !text.contains("cwd"), "{text}");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v[0]["panes"][0]["last_reply"], "了解、進めるね。");
+        assert_eq!(v[0]["panes"][0]["waiting"], serde_json::json!([]));
+        assert!(v[0]["panes"][1].get("last_reply").is_none());
+        assert!(v[0]["panes"][1].get("waiting").is_none());
     }
 
     /// 送る／一覧の依頼と返事の JSON は往復できる。足す・閉じる依頼には send / list が

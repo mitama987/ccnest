@@ -57,6 +57,9 @@ pub struct Cli {
     pub closed_windows: bool,
     /// `--list`: 動いている窓のタブの一覧を JSON で出して終わる (v0.1.70)。
     pub list: bool,
+    /// `--last`: `--list` で、🟨 のペインに最後の返答の本文と判断待ちの項目を付ける
+    /// (v0.1.72)。`--list` と一緒のときだけ。
+    pub last: bool,
     /// `--send`: 動いている窓の、`--session` のタブの入力欄へ文を貼って Enter (v0.1.70)。
     pub send: bool,
     /// `--text <文>` / `--text-file <path>` の文 (ファイルはここで読む・整えるのは
@@ -176,6 +179,8 @@ where
             cli.closed_windows = true;
         } else if arg == "--list" {
             cli.list = true;
+        } else if arg == "--last" {
+            cli.last = true;
         } else if arg == "--send" {
             cli.send = true;
         } else if arg == "--parent" {
@@ -219,15 +224,19 @@ where
     if cli.list {
         let alone = Cli {
             list: true,
+            last: cli.last,
             to: cli.to,
             ..Cli::default()
         };
         if cli != alone {
             return Err(anyhow!(
-                "--list takes no other option or folder except --to <pid> (it only prints the tabs)"
+                "--list takes no other option or folder except --last and --to <pid> (it only prints the tabs)"
             ));
         }
         return Ok(cli);
+    }
+    if cli.last {
+        return Err(anyhow!("--last is only valid with --list"));
     }
     if cli.send {
         let session = match cli.sessions.as_slice() {
@@ -825,6 +834,25 @@ mod tests {
         assert!(parse(&["--list", "--restore"]).is_err());
         assert!(parse(&["--list", "--closed-windows"]).is_err());
         assert!(parse(&["--list", "--text", "x"]).is_err());
+        assert!(!parse(&["--list"]).unwrap().last);
+    }
+
+    /// v0.1.72 `--list --last [--to <pid>]`。`--last` は `--list` と一緒のときだけ。
+    #[test]
+    fn last_only_with_list() {
+        let cli = parse(&["--list", "--last"]).unwrap();
+        assert!(cli.list && cli.last && cli.to.is_none());
+        let cli = parse(&["--last", "--to", "42", "--list"]).unwrap();
+        assert!(cli.list && cli.last);
+        assert_eq!(cli.to, Some(42), "順番は問わない");
+        assert!(parse(&["--last"]).is_err());
+        assert!(parse(&["--last", "--to", "42"]).is_err());
+        assert!(parse(&["--send", "--last", "--session", ID, "--text", "x"]).is_err());
+        assert!(parse(&["--parent", "--last"]).is_err());
+        assert!(parse(&["--close", "--last"]).is_err());
+        assert!(parse(&["--closed-windows", "--last"]).is_err());
+        assert!(parse(&["--add", "--last", "--resume", ID]).is_err());
+        assert!(parse(&["--list", "--last", "--session", ID]).is_err());
     }
 
     /// `--send --session <uuid> (--text <文> | --text-file <path>) [--to <pid>]`。

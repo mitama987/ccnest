@@ -1111,8 +1111,10 @@ impl App {
                     parent: Some(parent),
                     ..
                 }) => self.accept_parent(parent),
-                Ok(Request { list: true, .. }) => Reply {
-                    tabs: Some(self.list_tabs()),
+                Ok(Request {
+                    list: true, last, ..
+                }) => Reply {
+                    tabs: Some(self.list_tabs_for(last)),
                     ..Reply::default()
                 },
                 Ok(req) => {
@@ -1417,6 +1419,13 @@ impl App {
     /// `ccnest --list` の答え (v0.1.70): タブの順に、番号・名前・グループ・保留・前面か・
     /// 各ペインの状態 (2 秒 tick のキャッシュ)・眠り・送れるか (画面はその場で読む)。
     pub fn list_tabs(&self) -> Vec<TabInfo> {
+        self.list_tabs_for(false)
+    }
+
+    /// [`App::list_tabs`] に、`last` (`--list --last`・v0.1.72) なら最後の返答を読むペイン
+    /// ([`remote::wants_last_reply`]) の起動フォルダを付けたもの。会話ログはここでは
+    /// 読まない (読むのは送る側・窓が固まらないように)。
+    pub fn list_tabs_for(&self, last: bool) -> Vec<TabInfo> {
         self.tabs
             .iter()
             .enumerate()
@@ -1434,12 +1443,18 @@ impl App {
                     .filter_map(|pid| {
                         let pane = self.panes.get(&pid)?;
                         let check = self.pane_send_check(pid);
+                        let status = PaneState::of(pane.claude_running, pane.status);
+                        let asleep = pane.asleep();
                         Some(PaneInfo {
                             session_id: pane.session_id,
-                            status: PaneState::of(pane.claude_running, pane.status),
-                            asleep: pane.asleep(),
+                            status,
+                            asleep,
                             sendable: check.is_ok(),
                             not_sendable: check.err().map(|n| n.code().to_string()),
+                            cwd: (last && remote::wants_last_reply(status, asleep))
+                                .then(|| pane.cwd.clone()),
+                            last_reply: None,
+                            waiting: None,
                         })
                     })
                     .collect(),
@@ -3584,6 +3599,10 @@ mod tests {
         assert_eq!(p.status, PaneState::Attention, "眠ったペインの最後の状態");
         assert!(p.asleep && !p.sendable);
         assert_eq!(p.not_sendable.as_deref(), Some("asleep"));
+        assert!(p.cwd.is_none() && p.last_reply.is_none() && p.waiting.is_none());
+        // `--list --last` でも、眠っているペインには起動フォルダを付けない (読まない)。
+        let p = &app.list_tabs_for(true)[0].panes[0];
+        assert!(p.asleep && p.cwd.is_none());
     }
 
     /// `--send`: 知らないセッション・眠っているペイン・空の文は断り、何も予約しない。

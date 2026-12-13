@@ -1,6 +1,6 @@
 [package]
 name = "ccnest"
-version = "0.1.71"
+version = "0.1.72"
 edition = "2021"
 description = "Claude Code-aware terminal multiplexer (Windows first)"
 license = "MIT"

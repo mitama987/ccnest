@@ -280,15 +280,29 @@ fn target_inbox(cli: &Cli) -> Result<(u32, PathBuf)> {
     Ok((pid, remote::inbox_dir(&root, pid)))
 }
 
-/// `ccnest --list [--to <pid>]` (v0.1.70): 動いている窓のタブの一覧を JSON (配列・ASCII
-/// だけ) で標準出力に出す。終了コードは出せたら 0、それ以外 (窓が無い・古い版) は 1。
+/// `ccnest --list [--last] [--to <pid>]` (v0.1.70): 動いている窓のタブの一覧を JSON (配列・
+/// ASCII だけ) で標準出力に出す。終了コードは出せたら 0、それ以外 (窓が無い・古い版) は 1。
+///
+/// `--last` (v0.1.72): 🟨 のペインに、最後の返答の本文 (`last_reply`) と判断待ちの項目
+/// (`waiting`) を付ける。会話ログはここ (送る側) で読む (窓のイベントループでは読まない)。
+/// 窓は会話ログの場所を決める起動フォルダだけを返す (v0.1.71 以前の窓は返さないので、
+/// `~/.claude/projects/*/<id>.jsonl` を探す)。
 fn run_list(cli: &Cli) -> i32 {
     let result = target_inbox(cli).and_then(|(pid, dir)| {
         let request = remote::Request {
             list: true,
+            last: cli.last,
             ..remote::Request::default()
         };
-        let reply = remote::send_request(&dir, &request, ADD_TIMEOUT)?;
+        let mut reply = remote::send_request(&dir, &request, ADD_TIMEOUT)?;
+        if cli.last {
+            if let Some(tabs) = reply.tabs.as_mut() {
+                let root = ccnest::claude::session::claude_projects_root();
+                remote::fill_last_replies(tabs, |sid, cwd| {
+                    ccnest::claude::session::last_reply_of(root.as_deref()?, cwd, sid)
+                });
+            }
+        }
         remote::format_list_reply(pid, &reply)
     });
     match result {

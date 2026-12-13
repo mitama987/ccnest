@@ -564,6 +564,220 @@ pub fn last_permission_mode(path: &Path) -> Option<String> {
     last_permission_mode_in(&String::from_utf8_lossy(&full))
 }
 
+// ---- 最後の返答 (`ccnest --list --last`・v0.1.72) --------------------------------
+
+/// `--list --last` の `last_reply` に出す上限 (文字数)。超えたら末尾だけ (先頭に `…`)。
+pub const LAST_REPLY_MAX_CHARS: usize = 4_000;
+
+/// 最後の返答を探す初回の窓 (末尾のバイト数)。足りなければ倍々 ([`TAIL_MAX`] まで・
+/// その先は全文)。
+const LAST_REPLY_TAIL_START: u64 = 256 * 1024;
+
+/// 最後の返答を読むための 1 行 (user / assistant の行だけ読む)。
+#[derive(Debug, Deserialize)]
+struct ReplyLine {
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
+    #[serde(default, rename = "isSidechain")]
+    is_sidechain: Option<bool>,
+    #[serde(default, rename = "isMeta")]
+    is_meta: Option<bool>,
+    #[serde(default)]
+    message: Option<Message>,
+}
+
+/// user 行の読み方 ([`user_line_kind`])。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UserLine {
+    /// ターンの始まり: 人が打った発話、または続きの合図 (裏の担当の完了の知らせ
+    /// `<task-notification>` など・Claude Code が自分で送る発話)。
+    Turn,
+    /// スラッシュコマンド (`<command-name>…`)。Claude に頼むコマンド (スキルなど) なら
+    /// ターンの始まり、その場で済むコマンド (`/model` など) なら数えない
+    /// (後ろに assistant の行が来る前に `<local-command-stdout>` が来たら取り消す)。
+    Command,
+    /// その場で済んだコマンドの出力 (`<local-command-stdout>` / `-stderr`)。
+    LocalOutput,
+    /// 数えない (tool_result だけの行・isMeta・サブエージェント・リマインダ・中断の知らせ)。
+    Skip,
+}
+
+/// 発話に数えない user 行の出だし。
+const NOT_A_TURN_PREFIXES: &[&str] = &[
+    "<local-command-caveat>",
+    "<system-reminder>",
+    "[Request interrupted",
+];
+
+fn user_line_kind(line: &ReplyLine) -> UserLine {
+    if line.is_sidechain == Some(true) || line.is_meta == Some(true) {
+        return UserLine::Skip;
+    }
+    let Some(content) = line.message.as_ref().and_then(|m| m.content.as_ref()) else {
+        return UserLine::Skip;
+    };
+    let text = match content {
+        Content::Text(s) => s.as_str(),
+        Content::Blocks(blocks) => match blocks
+            .iter()
+            .find(|b| b.kind.as_deref() == Some("text"))
+            .and_then(|b| b.text.as_deref())
+        {
+            Some(t) => t,
+            // tool_result だけの行 (道具の結果) は発話ではない。
+            None => return UserLine::Skip,
+        },
+    };
+    let text = text.trim_start();
+    if text.is_empty() || NOT_A_TURN_PREFIXES.iter().any(|p| text.starts_with(p)) {
+        UserLine::Skip
+    } else if text.starts_with("<local-command-stdout>")
+        || text.starts_with("<local-command-stderr>")
+    {
+        UserLine::LocalOutput
+    } else if text.starts_with("<command-name>") || text.starts_with("<command-message>") {
+        UserLine::Command
+    } else {
+        UserLine::Turn
+    }
+}
+
+/// 純粋: 会話ログの行の並び `text` から、最後のターンの返答の本文。最後の、人が打った
+/// 発話 (または続きの合図) より後ろにある、本体の assistant の `text` を順に `\n\n` で
+/// つないだ物 (tool_use・thinking・サブエージェント `isSidechain: true` の行は入れない)。
+/// 本文が無ければ None。
+///
+/// 返り値の 2 つ目は「ターンの始まりがこのテキストの中にあったか」。末尾だけを読んだ
+/// ときに、無ければ読む量を広げる目印 ([`last_reply`])。
+pub fn last_reply_in(text: &str) -> (Option<String>, bool) {
+    let mut texts: Vec<String> = Vec::new();
+    let mut found = false;
+    // スラッシュコマンドの行で区切る前の状態 (その場で済んだコマンドなら戻す)。
+    let mut before_command: Option<(Vec<String>, bool)> = None;
+    for raw in text.lines() {
+        // 大きな行を全部 JSON として読まないよう、文字列で先にふるう。
+        if !(raw.contains("\"user\"") || raw.contains("\"assistant\"")) {
+            continue;
+        }
+        let Ok(line) = serde_json::from_str::<ReplyLine>(raw) else {
+            continue;
+        };
+        match line.kind.as_deref() {
+            Some("assistant") => {
+                if line.is_sidechain == Some(true) {
+                    continue;
+                }
+                before_command = None;
+                let parts: Vec<String> = match line.message.and_then(|m| m.content) {
+                    Some(Content::Text(s)) => vec![s],
+                    Some(Content::Blocks(blocks)) => blocks
+                        .into_iter()
+                        .filter(|b| b.kind.as_deref() == Some("text"))
+                        .filter_map(|b| b.text)
+                        .collect(),
+                    None => Vec::new(),
+                };
+                for t in parts {
+                    let t = t.trim();
+                    if !t.is_empty() {
+                        texts.push(t.to_string());
+                    }
+                }
+            }
+            Some("user") => match user_line_kind(&line) {
+                UserLine::Turn => {
+                    texts.clear();
+                    found = true;
+                    before_command = None;
+                }
+                UserLine::Command => {
+                    before_command = Some((std::mem::take(&mut texts), found));
+                    found = true;
+                }
+                UserLine::LocalOutput => {
+                    if let Some((kept, was_found)) = before_command.take() {
+                        texts = kept;
+                        found = was_found;
+                    }
+                }
+                UserLine::Skip => {}
+            },
+            _ => {}
+        }
+    }
+    let reply = (!texts.is_empty()).then(|| texts.join("\n\n"));
+    (reply, found)
+}
+
+/// 純粋: `s` の末尾 `max` 文字 (文字の境目で切る)。切ったら先頭に `…` を付ける。
+pub fn tail_chars(s: &str, max: usize) -> String {
+    let count = s.chars().count();
+    if count <= max {
+        return s.to_string();
+    }
+    let skip = count - max;
+    let start = s.char_indices().nth(skip).map_or(s.len(), |(i, _)| i);
+    format!("…{}", &s[start..])
+}
+
+/// 会話ファイル `path` の最後のターンの返答の本文 ([`last_reply_in`]・切らずに全部)。
+/// 末尾 256 KB から読み、ターンの始まりが見つからなければ倍々に広げる (8 MB を超えたら
+/// 全文)。始まりが見つからなくても、読んだ範囲の本文が [`LAST_REPLY_MAX_CHARS`] 以上
+/// あれば、そこで止める (その範囲はすべて最後のターンの中)。読めない・本文が無ければ None。
+pub fn last_reply(path: &Path) -> Option<String> {
+    let mut win = LAST_REPLY_TAIL_START;
+    loop {
+        let (text, offset) = read_tail(path, win).ok()?;
+        let (reply, found) = last_reply_in(&text);
+        let enough = reply
+            .as_ref()
+            .is_some_and(|r| r.chars().count() >= LAST_REPLY_MAX_CHARS);
+        if found || offset == 0 || enough {
+            return reply;
+        }
+        if win >= TAIL_MAX {
+            let full = std::fs::read(path).ok()?;
+            return last_reply_in(&String::from_utf8_lossy(&full)).0;
+        }
+        win = win.saturating_mul(2);
+    }
+}
+
+/// 純粋: セッション `id` の会話ファイルのあるフォルダ (`root` = `~/.claude/projects`)。
+/// `cwd` (窓が教えたペインの起動フォルダ) のフォルダにあればそこ。無い・`cwd` が
+/// 分からない (v0.1.71 以前の窓) ときは `root/*/<id>.jsonl` を探し、いちばん新しく
+/// 書かれたフォルダ。どこにも無ければ None。
+pub fn find_session_dir(root: &Path, cwd: Option<&Path>, id: &uuid::Uuid) -> Option<PathBuf> {
+    let name = format!("{id}.jsonl");
+    if let Some(cwd) = cwd {
+        let dir = root.join(encode_project_dir(cwd));
+        if dir.join(&name).is_file() {
+            return Some(dir);
+        }
+    }
+    std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let dir = entry.path();
+            let modified = std::fs::metadata(dir.join(&name)).ok()?.modified().ok()?;
+            Some((modified, dir))
+        })
+        .max_by_key(|(modified, _)| *modified)
+        .map(|(_, dir)| dir)
+}
+
+/// セッション `id` の最後の返答の本文 (切らずに全部・[`last_reply`])。会話ファイルは
+/// [`find_session_dir`] で探し、続きの id に移っていたら `continued-in` をたどった最新の
+/// ファイルを読む。`root` は `~/.claude/projects` (テストでは一時フォルダ)。
+pub fn last_reply_of(root: &Path, cwd: Option<&Path>, id: &uuid::Uuid) -> Option<String> {
+    let dir = find_session_dir(root, cwd, id)?;
+    let path_of = |i: &uuid::Uuid| dir.join(format!("{i}.jsonl"));
+    let newest =
+        crate::restore::follow_chain(*id, |i| continued_in(&path_of(i)), |i| path_of(i).is_file());
+    last_reply(&path_of(&newest))
+}
+
 /// モデル ID を人間が読める短縮表記にする。
 ///
 /// ```text
@@ -1265,6 +1479,187 @@ mod tests {
             .unwrap();
         assert_eq!(last_permission_mode(&p).as_deref(), Some("acceptEdits"));
         assert_eq!(last_permission_mode(&dir.path().join("none.jsonl")), None);
+    }
+
+    // ---- 最後の返答 (`--list --last`) -------------------------------------
+    // 実物の会話ログの形 (2026-12-13 にこの PC の ~/.claude/projects を読んで確かめた):
+    // user 行の content は文字列か [{type: text|tool_result|image}]、assistant 行は
+    // 1 行 1 ブロック ([{type: text|tool_use|thinking}])。裏の担当の完了の知らせは
+    // `<task-notification>` で始まる user 行 (promptSource: system)。その場で済む
+    // コマンドは caveat (isMeta) → `<command-name>` → `<local-command-stdout>` の 3 行。
+    // 中身は作り物の短い文。
+
+    fn u(content: &str) -> String {
+        serde_json::json!({"type": "user", "isSidechain": false, "message": {"role": "user", "content": content}}).to_string()
+    }
+    fn u_meta(content: &str) -> String {
+        serde_json::json!({"type": "user", "isMeta": true, "isSidechain": false, "message": {"role": "user", "content": content}}).to_string()
+    }
+    fn tool_result() -> String {
+        serde_json::json!({"type": "user", "isSidechain": false, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}).to_string()
+    }
+    fn a_text(text: &str) -> String {
+        serde_json::json!({"type": "assistant", "isSidechain": false, "message": {"model": "claude-opus-5-5", "content": [{"type": "text", "text": text}]}}).to_string()
+    }
+    fn a_block(kind: &str) -> String {
+        serde_json::json!({"type": "assistant", "isSidechain": false, "message": {"model": "claude-opus-5-5", "content": [{"type": kind, "thinking": "hmm", "name": "Bash", "input": {}}]}}).to_string()
+    }
+    fn side_text(text: &str) -> String {
+        serde_json::json!({"type": "assistant", "isSidechain": true, "message": {"model": "claude-opus-5-5", "content": [{"type": "text", "text": text}]}}).to_string()
+    }
+    fn lines(parts: &[String]) -> String {
+        parts.join("\n") + "\n"
+    }
+
+    /// 最後の人の発話より後ろの、本体の text だけを順につなぐ。
+    #[test]
+    fn last_reply_joins_the_texts_after_the_last_prompt() {
+        let text = lines(&[
+            u("前の頼み"),
+            a_text("前の返答"),
+            u("今の頼み"),
+            a_block("thinking"),
+            a_text("調べるね。"),
+            a_block("tool_use"),
+            tool_result(),
+            side_text("サブエージェントの文"),
+            a_text("終わったよ。\n\n▼ ゆうさんの判断待ち\n・A か B か"),
+            r#"{"type":"system","subtype":"turn_duration","durationMs":5}"#.to_string(),
+        ]);
+        assert_eq!(
+            last_reply_in(&text),
+            (
+                Some("調べるね。\n\n終わったよ。\n\n▼ ゆうさんの判断待ち\n・A か B か".to_string()),
+                true
+            )
+        );
+    }
+
+    /// 続きの合図 (裏の担当の完了の知らせ) もターンの始まり。リマインダ・中断の知らせ・
+    /// tool_result は始まりではない。
+    #[test]
+    fn last_reply_starts_at_a_task_notification() {
+        let text = lines(&[
+            u("頼み"),
+            a_text("担当に渡した。"),
+            u_meta("<system-reminder>x</system-reminder>"),
+            u("<task-notification>\n<task-id>a1</task-id>\n</task-notification>"),
+            a_text("担当の報告を読んだ。"),
+            u("<system-reminder>y</system-reminder>"),
+            u("[Request interrupted by user]"),
+        ]);
+        assert_eq!(
+            last_reply_in(&text).0.as_deref(),
+            Some("担当の報告を読んだ。")
+        );
+    }
+
+    /// その場で済むコマンド (`/model`) は区切りにしない。Claude に頼むコマンド (スキル)
+    /// は区切り。
+    #[test]
+    fn last_reply_skips_local_commands_but_not_skills() {
+        let local = lines(&[
+            u("頼み"),
+            a_text("返答。"),
+            u_meta("<local-command-caveat>Caveat</local-command-caveat>"),
+            u("<command-name>/model</command-name>\n<command-message>model</command-message>"),
+            u("<local-command-stdout>Set model</local-command-stdout>"),
+        ]);
+        assert_eq!(last_reply_in(&local), (Some("返答。".to_string()), true));
+        let skill = lines(&[
+            u("頼み"),
+            a_text("返答。"),
+            u("<command-message>ship</command-message>\n<command-name>/ship</command-name>"),
+            u_meta("スキルの中身"),
+            a_text("スキルの返答。"),
+        ]);
+        assert_eq!(last_reply_in(&skill).0.as_deref(), Some("スキルの返答。"));
+    }
+
+    /// 発話のあと本文がまだ無い・本文が 1 つも無い → None。始まりが無いテキストは
+    /// found = false (広げて読む目印)。
+    #[test]
+    fn last_reply_none_and_not_found() {
+        let text = lines(&[
+            u("前"),
+            a_text("前の返答"),
+            u("今の頼み"),
+            a_block("tool_use"),
+        ]);
+        assert_eq!(last_reply_in(&text), (None, true));
+        let text = lines(&[a_text("途中から"), a_block("tool_use"), a_text("続き")]);
+        assert_eq!(
+            last_reply_in(&text),
+            (Some("途中から\n\n続き".to_string()), false)
+        );
+        assert_eq!(last_reply_in("{ broken\n"), (None, false));
+        assert_eq!(last_reply_in(""), (None, false));
+    }
+
+    /// 末尾 4,000 文字 (文字の境目)・切ったら先頭に `…`。
+    #[test]
+    fn tail_chars_cuts_on_char_boundaries() {
+        assert_eq!(tail_chars("あいう", 3), "あいう");
+        assert_eq!(tail_chars("あいうえお", 2), "…えお");
+        assert_eq!(tail_chars("", 5), "");
+        let long = "字".repeat(LAST_REPLY_MAX_CHARS + 10);
+        let cut = tail_chars(&long, LAST_REPLY_MAX_CHARS);
+        assert_eq!(cut.chars().count(), LAST_REPLY_MAX_CHARS + 1);
+        assert!(cut.starts_with('…'));
+    }
+
+    /// ファイルから: 始まりが末尾の窓に無ければ広げて読む。
+    #[test]
+    fn last_reply_reads_more_when_the_turn_starts_earlier() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.jsonl");
+        let mut parts = vec![u("前"), a_text("前の返答"), u("頼み"), a_text("最初の文")];
+        let pad = tool_result().replace("\"ok\"", &format!("\"{}\"", "x".repeat(1000)));
+        for _ in 0..(LAST_REPLY_TAIL_START as usize / 1000 + 50) {
+            parts.push(a_block("tool_use"));
+            parts.push(pad.clone());
+        }
+        parts.push(a_text("最後の文"));
+        std::fs::write(&p, lines(&parts)).unwrap();
+        assert_eq!(last_reply(&p).as_deref(), Some("最初の文\n\n最後の文"));
+        assert_eq!(last_reply(&dir.path().join("none.jsonl")), None);
+    }
+
+    /// フォルダの探し方 (cwd のフォルダ → 無ければ全部から) と continued-in のたどり方。
+    #[test]
+    fn last_reply_of_finds_the_folder_and_follows_continued_in() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = Path::new(r"C:\w\app");
+        let dir = root.path().join(encode_project_dir(cwd));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = uid(OLD);
+        std::fs::write(
+            dir.join(format!("{OLD}.jsonl")),
+            lines(&[u("頼み"), a_text("古い返答"), ci(NEW1)]),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("{NEW1}.jsonl")),
+            lines(&[u("続きの頼み"), a_text("新しい返答")]),
+        )
+        .unwrap();
+        assert_eq!(
+            find_session_dir(root.path(), Some(cwd), &old),
+            Some(dir.clone())
+        );
+        assert_eq!(
+            last_reply_of(root.path(), Some(cwd), &old).as_deref(),
+            Some("新しい返答")
+        );
+        // cwd が分からない (古い窓)・違う cwd → 全部のフォルダから探す
+        assert_eq!(find_session_dir(root.path(), None, &old), Some(dir.clone()));
+        assert_eq!(
+            last_reply_of(root.path(), Some(Path::new(r"C:\other")), &old).as_deref(),
+            Some("新しい返答")
+        );
+        // どこにも無い
+        assert_eq!(find_session_dir(root.path(), Some(cwd), &uid(NEW2)), None);
+        assert_eq!(last_reply_of(root.path(), None, &uid(NEW2)), None);
     }
 }
 
