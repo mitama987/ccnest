@@ -5,6 +5,35 @@
 
 ---
 
+## 2026-12-13 — 左のサイドバーの幅を右の枠線のドラッグで変える（P2・v0.1.68）
+
+ブランチ: `feature/sidebar-resize`（P1 の `feature/alt-arrow-nav` `efadba6` の上）
+
+### 背景
+ユーザー依頼「左メニューの横幅を、枠をドラッグして変えられるようにする」（承認済みの計画の P2）。幅が 1 桁変わるたびにペインの大きさを Claude へ送ると、Claude が毎回画面を描き直す（12 桁引けば 12 回）ので、引いている間はガイドの線だけ・幅は離したときに 1 回だけ変える。あわせて P1 の残り（キー案内の並び）を直した。
+
+### 変更
+- `src/ui/mod.rs`（P2-0）: `STATUS_HINT` の `Alt+↑↓:tab  Alt+←→:🟨` を `Ctrl+Q:quit` の後ろ（末尾）へ移した。狭い窓で右が切れても `Alt+C:hold`・`Ctrl+C×2:shell`・`Ctrl+Q:quit` が今までどおり見える
+- `src/sidebar/mod.rs`: `SidebarState.width`（覚えた幅）・定数 `SIDEBAR_DEFAULT_W`（28・`ui/mod.rs` の `SIDEBAR_W` から移した）・`SIDEBAR_MIN_W`（16）・`PANE_KEEP_W`（40）。純粋関数 `effective_width(desired, term_w)`（描く幅 = 覚えた幅を 16〜窓 − 40 に詰める・窓が狭くて両方守れないときは下限の 16 が勝つ・覚えた幅は変えない）と `width_for_pointer(col, term_w)`（離した桁 + 1 を同じ範囲に収める）
+- `src/ui_prefs.rs`（新規）: `%APPDATA%\ccnest\ui.json` の `{"sidebar_width": N}`。`tab_holds.rs` と同じ型（`store_path`・書く前に読み直す・一時ファイル → rename）。知らないキーは残して書き戻す。無い・壊れている・オブジェクトでない・16 未満・u16 に入らない値は既定の 28。`CCNEST_UI_PREFS=<path>` で置き場を変えられる
+- `src/ui/mod.rs`: `Constraint::Length(effective_width(...))`。`draw` が枠線の矩形（`sidebar_border`・1 桁・上から下まで）を返す（`sessions_rect` と同じ出力引数 → `run_event_loop` → `handle_mouse`）。`app.sidebar_resize` があるあいだ、ポインタの桁にオレンジ（`theme.border_claude`）の `│` をサイドバーの上から下まで重ねる（メニューより下・左隣が 2 桁の文字なら空白に替えて線を隠さない）
+- `src/app.rs`: `SidebarResize { press_x, pointer_x }`・`App.sidebar_resize`（`tab_drag` と同じ持ち方）・`App.ui_prefs_path`（起動時に `ui_prefs::store_path()`・その幅で始める）・`App::set_sidebar_width`（同じなら何もしない・替わったら選択を捨てて保存）。テスト用の `App::for_test`（眠ったペイン 1 つ・claude の頼みは持たない）
+- `src/event.rs`: `handle_mouse` の (0.85) 枠線の上の `Down(Left)` で始める・(0.4) `Drag(Left)` はガイドを動かすだけ・`Up(Left)` で幅を決める（押した桁で離したら何もしない）。どれも `try_forward_mouse` より前で取り、マウスモードの子へ流さない。別のボタン・ホイールで、`process_batch` の `Event::Resize` でもやめる（幅は変えない）。ペインの大きさは今までの `sync_pane_sizes` が次の描画で 1 回だけ送る（新しい送り方は足していない）。`CCNEST_INPUT_TRACE` に `pane_resize pane=N RxC`（送り直しを数えるため）・`sidebar_resize_start x=N`・`sidebar_width from=A to=B` を記録。Drag は「ポインタ移動だけのバッチ」に入らないので、引いている間も毎回描き直される（確認済み）
+- E2E の守り（P2-2）: 使い捨ての ccnest を起こす台本 38 本すべてで `CCNEST_UI_PREFS` を一時ファイルへ（`$env:CCNEST_WINDOW_STATE = 'off'` の次の行に `$env:CCNEST_UI_PREFS = Join-Path $env:TEMP "ccnest-e2e-ui-$PID.json"`・.bat を書く台本は `'set CCNEST_UI_PREFS=%TEMP%\ccnest-e2e-ui-%RANDOM%.json'`・`restore-window`／`window-state` は `CCNEST_WINDOW_STATE_DIR` の次）。`_nowindow.ps1` も読み込んだとき空なら一時ファイルにする
+- E2E（P2-3）: 新しい `scripts/e2e/sidebar-resize.ps1`（窓なし・`-Wt` で WT のスクショ 3 枚）と偽 claude `sidebar-resize-shim.ps1`（マウスモード 1002 + SGR・受け取った入力を記録）。`dblclick-rename-tab.ps1` の内側に `press`／`pull`／`release`（押したまま画面を読むため）
+- `README.md`・`docs/index.html`: サイドバーの「幅」（ドラッグ・範囲・`ui.json`・`CCNEST_UI_PREFS`）を足し、「28 cells wide」を「既定 28」に
+
+### 計画から変えた点
+- ガイドの色: 依頼文は「オレンジ（`theme.border_focused` の色）」だったが、`border_focused` は水色（LightCyan）。計画の「オレンジ」を取り、Claude のペインの枠と同じ `theme.border_claude`（Rgb 255,140,0）にした（WT の実機スクショで水色に見えて気づき、P2-1b で直した）
+
+### テスト
+- 単体（新規 24 件）: `sidebar` の `effective_width_*` 4 件（収まる幅・16 未満・窓 − 40 超・狭い窓では下限が勝つ）・`width_for_pointer_is_column_plus_one_within_the_range`・`a_new_sidebar_starts_at_the_default_width`／`ui_prefs` 7 件（無いファイル・読み書き・壊れたファイル・オブジェクトでない JSON・範囲外の値・知らないキーを残す・ほかの窓が書いた分を読み直す）／`event::sidebar_resize_tests` 9 件（押す → 引く → 離すで幅と保存・選択が消える・動かさなければ何も変えない・16 と窓 − 40 で止まる・マウスモードの子へ流れない・別のボタンとホイールでやめる・窓のリサイズでやめる・枠線の外では始まらない・`set_sidebar_width`）／`ui` 2 件（`border_column`・覚えた幅で描きガイドを重ねる・狭い窓で詰める）。`status_hint_shows_alt_arrows_before_rename` は `..._at_the_end` に
+- E2E（release の exe・窓なし）: `sidebar-resize.ps1` 24 項目 PASS（子へのマウスの報告 0 件・対照のクリックは 2 件届く）・`-Wt` 15 項目 PASS（スクショ 3 枚）。回帰: `alt-arrow-nav` 19・`session-sidebar` 50・`hold-tab` 28・`park-working-tabs` 21・`drag-reorder-tab` 18・`dblclick-rename-tab` 29・`tab-shrink` 15・`pane-size-resync` 19・`unseen-turn-end` 11・`auto-group` 26、すべて PASS（`alt-arrow-nav` は最初の回で 2 件 FAIL＝キー案内の Alt が末尾へ移って 92 桁で切れたため。確かめ方を「前からの案内が見える」に直して 19 PASS）
+- 本物の `%APPDATA%\ccnest\ui.json` は作られていない（E2E のあとで確認）
+- `cargo test` 729 + 9 件 ok（1 件 ignored）・`cargo clippy --all-targets` は ccnest のコードの警告 0（vendor の vt100 と Cargo.toml の未使用依存の警告は前から）・`cargo fmt --check` ok
+
+---
+
 ## 2026-12-13 — 見出しの 🟨 の数を消す・Alt+↑↓／Alt+←→ の役割分け（P1・v0.1.67）
 
 ブランチ: `feature/alt-arrow-nav`（main `639212d`＝v0.1.66 から）

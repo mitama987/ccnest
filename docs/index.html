@@ -713,6 +713,10 @@
       <span class="lang-en"><strong>Panes</strong> — a list of every pane in the current tab, marking the active pane and whether Claude is running.</span>
     </li>
   </ul>
+  <p>
+    <span class="lang-ja"><strong>幅</strong>（v0.1.68〜）— サイドバーの右の枠線を左ボタンでドラッグすると幅を変えられます（既定 28 桁）。引いている間はオレンジのガイド線だけが動き、離したときに幅が変わります（Claude へペインの大きさを送るのは 1 回だけ）。幅は 16 桁〜「窓の幅 − 40 桁」。<code>%APPDATA%\ccnest\ui.json</code> に保存され、次に開く窓から同じ幅で始まります（置き場は <code>CCNEST_UI_PREFS</code> で変更可）。</span>
+    <span class="lang-en"><strong>Width</strong> (since v0.1.68) — drag the sidebar's right border with the left button to change its width (28 cells by default). Only an orange guide line moves while you drag; the width changes when you release (the panes' size is sent to Claude once). The width stays between 16 cells and the window width − 40. It is saved in <code>%APPDATA%\ccnest\ui.json</code> and windows opened afterwards start with it (<code>CCNEST_UI_PREFS</code> moves the file).</span>
+  </p>
   <p style="color:var(--dim);font-size:0.92rem;margin-top:1.2rem;">
     <span class="lang-ja">選択カーソルは行全体に渡る反転白ブロック。これこそが ccnest を作った最初の動機でした。</span>
     <span class="lang-en">The selection cursor is a solid reversed-white block, rendered across the full row. It was the original motivation for building ccnest.</span>
@@ -832,6 +836,8 @@
                             navigator.language で初回判定、localStorage で永続化。
                             .lang-ja / .lang-en クラス併記方式、メタタグ data-ja/data-en 切替。
      ver0.6 - 2026-09-27 - モックアップのペインタイトルを exe 名 ([1] claude.exe) から
-                            フォルダ名 ([1] ccnest) へ (v0.1.15 の実表示に追従)。 -->
+                            フォルダ名 ([1] ccnest) へ (v0.1.15 の実表示に追従)。
+     ver0.7 - 2026-12-13 - v0.1.68: サイドバーの節に「幅」(右の枠線のドラッグ・16〜窓 − 40・
+                            ui.json・CCNEST_UI_PREFS) を日本語・英語で足した。 -->
 </body>
 </html>

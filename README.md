@@ -508,9 +508,24 @@ cwd: C:\work\…\my-app │ Fable 5.1 │ ⎇ main │ 5h 42% ⏳2h10m · wk 18%
 
 ## Sidebar
 
-The left sidebar (28 cells wide) is shown at start (`Ctrl+B` toggles the
-whole sidebar, `Ctrl+F` toggles the file tree view specifically). It has
-five sections:
+The left sidebar (28 cells wide by default) is shown at start (`Ctrl+B`
+toggles the whole sidebar, `Ctrl+F` toggles the file tree view
+specifically). It has five sections:
+
+**Width** (since v0.1.68). Drag the sidebar's right border with the left
+button to change its width. While you drag, only an orange guide line
+follows the pointer; the sidebar and the panes change when you release
+(width = the column you release on + 1), so the panes' size is sent to
+Claude once, not on every column. The width stays between 16 cells and
+"window width − 40" (in a window too narrow for both, 16 wins); shrinking
+the window narrows the sidebar without forgetting its width. A press
+without moving, or another button / the wheel / a window resize during the
+drag, changes nothing. Every section (Files, …) uses the same width. The
+width is saved in `%APPDATA%\ccnest\ui.json` (`{"sidebar_width": N}`, other
+keys are kept) when you release, and windows opened afterwards start with
+it (windows already open keep their width until they are reopened). A
+missing / broken file or a value below 16 means 28. `CCNEST_UI_PREFS=<path>`
+moves the file. The list still closes in a window narrower than 90 cells.
 
 - **Sessions** (since v0.1.63, the default) — every tab of the window,
   one per line, in the order of the tab bar (🟨 first, then 🟢, then
@@ -691,3 +706,4 @@ ver0.1.64 - 2026-12-12 - Groups in the sessions list: right-click a row for `<gr
 ver0.1.65 - 2026-12-12 - Automatic groups in the sessions list: once a Claude tab's name is settled and its session has no entry in `tab-groups.json`, `claude -p --model haiku` is asked once for a group (input: the groups of this window, the tab's name, the `ai-title` and the last request; answer: a product / project name or `雑務`, folded onto an existing group's spelling apart from case, width and spaces) and the answer is saved as `by: "ai"`; the row moves on the 2 s tick. Sessions grouped or taken out by hand, or already grouped by the AI, are never asked again; held and shell-only tabs are not asked; an empty or failed answer stays `未分類` for the run. Right-click → `グループを付け直す` drops the entry and asks again. The tab-name and group requests share one worker thread (`claude::haiku`), so only one `claude -p` runs at a time. `CCNEST_AUTO_GROUP=off` turns it off; `CCNEST_JP_TITLES=<path>` moves the tab-name cache. E2E `scripts/e2e/auto-group.ps1` (fake Haiku first on `PATH`, no window) and `auto-group-real.ps1` (real claude, once); every other E2E script now runs with `CCNEST_AUTO_GROUP=off`, and `jp-tab-title.ps1` no longer opens a console window or writes the real name cache. `scripts/dev/try_group_prompt.py` tries the prompt on the real tabs.
 ver0.1.66 - 2026-12-12 - The sessions list leaves one blank line above each group header (not above the first row; a list without groups stays tight), so groups are easier to tell apart. Scrolling counts the drawn lines.
 ver0.1.67 - 2026-12-13 - Tab keys split in two: `Alt+↑` / `Alt+↓` now go to the previous / next tab (every tab, in the order of the sessions list or the tab bar — what `Alt+←` / `Alt+→` did until now), and `Alt+←` / `Alt+→` go to the previous / next tab that needs you (🟨): green, held and shell-only tabs are skipped, the walk wraps at the ends, a folded group opens when its tab comes to the front, and when no other tab needs you nothing moves and the status bar says `ほかに対応が必要なタブはありません` for 2 s. `Ctrl+Tab` / `Ctrl+Shift+Tab` stay on every tab. The same keys work while the sidebar has the keyboard; `Alt+↑↓` never enter the wheel phantom-arrow check. Group headers of the sessions list no longer show the 🟨 count on the right (`▾ Spike`, folded `▸ 雑務 (3)`). The status bar hint shows `Alt+↑↓:tab  Alt+←→:🟨` before `Alt+F:rename`. E2E `scripts/e2e/alt-arrow-nav.ps1` (fake claude, no window); the E2E scripts that switched tabs with `Alt+←/→` use `Alt+↑/↓`.
+ver0.1.68 - 2026-12-13 - Drag the sidebar's right border to change its width: an orange guide line follows the pointer while you drag and the width (= released column + 1, between 16 and window width − 40; 16 wins in a narrow window) is applied on release, so the panes' size is sent to Claude once. A press without moving, or another button / the wheel / a window resize during the drag, changes nothing; mouse-mode children (Claude Code) get none of the press / drag / release. The width is saved in `%APPDATA%\ccnest\ui.json` (`{"sidebar_width": N}`, unknown keys kept; `CCNEST_UI_PREFS=<path>` moves it) and new windows start with it; a narrower window narrows the sidebar without forgetting the width. The status bar hint now ends with `Alt+↑↓:tab  Alt+←→:🟨` (after `Ctrl+Q:quit`) so a narrow window still shows the older hints. E2E `scripts/e2e/sidebar-resize.ps1` (no window; `-Wt` takes screenshots); every E2E script points `CCNEST_UI_PREFS` at a temp file.
