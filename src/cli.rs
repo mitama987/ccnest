@@ -66,9 +66,10 @@ pub struct Cli {
     /// 送る直前の `remote::check_send_text`)。
     pub send_text: Option<String>,
     /// `--parent`: 動いている窓の、このタブ (`--session` か、親プロセスをたどって拾った
-    /// セッションのタブ) を親タブにする (v0.1.71)。
+    /// セッションのタブ) を Orchestrator (統括のタブ・中の名前は parent) にする (v0.1.71。
+    /// 画面の呼び名は v0.1.72 で Orchestrator)。
     pub parent: bool,
-    /// `--off`: `--parent` で、親タブにする代わりに印を外す。
+    /// `--off`: `--parent` で、Orchestrator にする代わりに印を外す。
     pub off: bool,
 }
 
@@ -1029,3 +1030,4 @@ mod tests {
 //                       window. Only --off / --session / --to go with it; --off only with --parent.
 //                       --session is valid with --close, --send or --parent; --to also with --parent.
 // ver0.10 - 2026-12-13 - v0.1.72: `--last` (Cli.last), only with --list (`--list --last [--to <pid>]`).
+// ver0.11 - 2026-12-13 - v0.1.72: the --parent / --off docs say "Orchestrator" (the on-screen name).

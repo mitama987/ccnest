@@ -16,8 +16,12 @@ pub const MISC_GROUP: &str = "雑務";
 pub const UNGROUPED: &str = "未分類";
 /// 保留 (Alt+C) のタブの見出し。グループに関係なくいちばん下。
 pub const HELD_GROUP: &str = "保留";
-/// 親タブ (ほかのタブへ指示を配る司令塔・v0.1.71) の見出し。どのグループよりも上。
-pub const PARENT_GROUP: &str = "親";
+/// 親タブ (ほかのタブへ指示を配る統括のタブ・v0.1.71) の見出し。どのグループよりも上。
+/// 画面の呼び名は Orchestrator (v0.1.72。中の名前は parent のまま)。
+pub const PARENT_GROUP: &str = "Orchestrator";
+/// v0.1.71 の見出し (配らずに v0.1.72 で Orchestrator に変えた)。AI のグループ名で
+/// 使わせない (`claude::group`)。
+pub const OLD_PARENT_GROUP: &str = "親";
 
 /// 一覧でタブが入る所 (グループ)。並べる順は Parent → Named (最初に出た順) →
 /// Misc → Ungrouped → Held。
@@ -348,7 +352,7 @@ mod tests {
         assert_eq!(bucket_of(Some("Spike"), false, true), Bucket::Parent);
         assert_eq!(bucket_of(Some("Spike"), true, true), Bucket::Parent);
         assert_eq!(bucket_of(None, false, true), Bucket::Parent);
-        assert_eq!(Bucket::Parent.name(), "親");
+        assert_eq!(Bucket::Parent.name(), "Orchestrator");
     }
 
     /// 親はどのグループよりも上 (名前の付いたグループが先に出ていても)。
@@ -363,7 +367,7 @@ mod tests {
         ];
         let g = grouped(&slots);
         let names: Vec<&str> = g.iter().map(|(b, _)| b.name()).collect();
-        assert_eq!(names, ["親", "Spike", "雑務", "未分類", "保留"]);
+        assert_eq!(names, ["Orchestrator", "Spike", "雑務", "未分類", "保留"]);
         assert_eq!(flatten(&g), vec![2, 0, 1, 3, 4]);
     }
 
@@ -398,14 +402,37 @@ mod tests {
             &entries(&g, |_| false),
             &[
                 spec(0, Some("🟨"), "a"),
-                spec(1, Some("🟨"), "司令塔"),
+                spec(1, Some("🟨"), "Orchestrator"),
                 spec(2, Some("🟨"), "c"),
             ],
             26,
         );
-        assert_eq!(label(&rows[0]), "\u{25be} 親");
-        assert_eq!(label(&rows[1]), " 🟨 2 司令塔");
+        assert_eq!(label(&rows[0]), "\u{25be} Orchestrator");
+        assert_eq!(label(&rows[1]), " 🟨 2 Orchestrator");
         assert_eq!(label(&rows[2]), "\u{25be} 未分類");
+    }
+
+    /// v0.1.72: 見出し「Orchestrator」(12 桁) は、ふつうの幅 (既定 28・最小 16 の内側)
+    /// では切れずに出る。たためば件数も入る。狭すぎるときは幅を超えずに末尾を `…`。
+    #[test]
+    fn the_orchestrator_header_fits_and_is_cut_only_when_too_narrow() {
+        let name = Bucket::Parent.name();
+        // ▾ + 空白 + 12 桁 = 14 桁。
+        assert_eq!(header_label(name, 1, false, 14), "\u{25be} Orchestrator");
+        assert_eq!(header_label(name, 1, false, 26), "\u{25be} Orchestrator");
+        // たたむと「 (1)」の 4 桁が付く (18 桁)。
+        assert_eq!(header_label(name, 1, true, 18), "\u{25b8} Orchestrator (1)");
+        // 狭いと名前の末尾が `…`、件数は残す。
+        let l = header_label(name, 1, true, 14);
+        assert!(l.contains('…') && l.ends_with(" (1)"), "{l:?}");
+        let l = header_label(name, 1, false, 13);
+        assert!(l.ends_with('…') && l.starts_with("\u{25be} Orch"), "{l:?}");
+        for w in 0..30 {
+            for folded in [false, true] {
+                let l = header_label(name, 1, folded, w);
+                assert!(width_of(&l) <= w, "w={w} {l:?}");
+            }
+        }
     }
 
     /// グループの順: 名前の付いたものは最初に出た順 → 雑務 → 未分類 → 保留。
@@ -741,7 +768,10 @@ mod tests {
 }
 
 // Version History
-// ver0.5 - 2026-12-13 - v0.1.71 (親タブ P2): Bucket::Parent (見出し「親」・PARENT_GROUP)。
+// ver0.6 - 2026-12-13 - v0.1.72: 見出しの呼び名を Orchestrator に (PARENT_GROUP)。v0.1.71 の
+//                       「親」は OLD_PARENT_GROUP に残す (AI のグループ名ではじく)。
+//                       見出しが狭い幅で切れても幅を超えないテストを足した。
+// ver0.5- 2026-12-13 - v0.1.71 (親タブ P2): Bucket::Parent (見出し「親」・PARENT_GROUP)。
 //                       どのグループよりも上 (rank 0、ほかは 1 つずつ下げた)。bucket_of に
 //                       parent を足し、親は保留とグループより優先 (印を外せば元へ戻る)。
 //                       親だけがあるときも見出しを出す (has_groups は変えずに満たす)。

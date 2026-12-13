@@ -97,6 +97,7 @@ pub struct Request {
 }
 
 /// 「このセッションのタブを親タブにして／外して」(`ccnest --parent [--off]`・v0.1.71)。
+/// 画面の呼び名は Orchestrator (v0.1.72。依頼・返事の項目名は parent のまま)。
 /// タブはセッションで決める (`--close` と同じ: 候補のどれかを持つタブがちょうど 1 つの
 /// ときだけ)。候補が無い依頼は送らない ([`parent_request`]・`CCNEST_PANE` では決めない)。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,7 +160,7 @@ pub fn pick_parent_pane(
 pub fn format_parent_reply(pid: u32, reply: &Reply) -> Result<String> {
     if let Some(e) = &reply.error {
         return Err(anyhow!(
-            "ccnest {pid}: 親タブを変えられません: {e} (何も変えていません)"
+            "ccnest {pid}: Orchestrator を変えられません: {e} (何も変えていません)"
         ));
     }
     let Some(p) = &reply.parent else {
@@ -169,26 +170,26 @@ pub fn format_parent_reply(pid: u32, reply: &Reply) -> Result<String> {
             ));
         }
         return Err(anyhow!(
-            "ccnest {pid}: 返事に親タブの結果がありません (何も変えていません)"
+            "ccnest {pid}: 返事に Orchestrator の結果がありません (何も変えていません)"
         ));
     };
     let sid = &p.session.to_string()[..8];
     let text = match (p.on, p.changed) {
         (true, true) if p.cleared.is_empty() => {
-            format!("タブ「{}」を親タブにしました", p.tab_title)
+            format!("タブ「{}」を Orchestrator にしました", p.tab_title)
         }
         (true, true) => format!(
-            "タブ「{}」を親タブにしました (前の親「{}」の印は外しました)",
+            "タブ「{}」を Orchestrator にしました (前の Orchestrator「{}」の印は外しました)",
             p.tab_title,
             p.cleared.join("」「")
         ),
         (true, false) => format!(
-            "タブ「{}」はもう親タブです (何も変えていません)",
+            "タブ「{}」はもう Orchestrator です (何も変えていません)",
             p.tab_title
         ),
-        (false, true) => format!("タブ「{}」の親タブの印を外しました", p.tab_title),
+        (false, true) => format!("タブ「{}」の Orchestrator の印を外しました", p.tab_title),
         (false, false) => format!(
-            "タブ「{}」は親タブではありません (何も変えていません)",
+            "タブ「{}」は Orchestrator ではありません (何も変えていません)",
             p.tab_title
         ),
     };
@@ -2159,7 +2160,7 @@ mod tests {
     fn format_parent_reply_is_one_line() {
         let reply = |on, changed, cleared: &[&str]| Reply {
             parent: Some(ParentReply {
-                tab_title: "司令塔".to_string(),
+                tab_title: "統括".to_string(),
                 session: id(A),
                 on,
                 changed,
@@ -2171,27 +2172,32 @@ mod tests {
         assert_eq!(
             t,
             format!(
-                "ccnest 42: タブ「司令塔」を親タブにしました (セッション {})",
+                "ccnest 42: タブ「統括」を Orchestrator にしました (セッション {})",
                 &A[..8]
             )
         );
-        let t = format_parent_reply(42, &reply(true, true, &["前の親"])).unwrap();
-        assert!(t.contains("前の親「前の親」の印は外しました"), "{t}");
+        let t = format_parent_reply(42, &reply(true, true, &["前"])).unwrap();
+        assert!(
+            t.contains("(前の Orchestrator「前」の印は外しました)"),
+            "{t}"
+        );
         let t = format_parent_reply(42, &reply(true, false, &[])).unwrap();
-        assert!(t.contains("もう親タブです"), "{t}");
+        assert!(t.contains("タブ「統括」はもう Orchestrator です"), "{t}");
         let t = format_parent_reply(42, &reply(false, true, &[])).unwrap();
-        assert!(t.contains("親タブの印を外しました"), "{t}");
+        assert!(
+            t.contains("タブ「統括」の Orchestrator の印を外しました"),
+            "{t}"
+        );
         let t = format_parent_reply(42, &reply(false, false, &[])).unwrap();
-        assert!(t.contains("親タブではありません"), "{t}");
+        assert!(
+            t.contains("タブ「統括」は Orchestrator ではありません"),
+            "{t}"
+        );
         for on in [true, false] {
             for changed in [true, false] {
-                assert_eq!(
-                    format_parent_reply(1, &reply(on, changed, &["x"]))
-                        .unwrap()
-                        .lines()
-                        .count(),
-                    1
-                );
+                let t = format_parent_reply(1, &reply(on, changed, &["x"])).unwrap();
+                assert_eq!(t.lines().count(), 1, "{t}");
+                assert!(!t.contains('親'), "画面の文に「親」を残さない: {t}");
             }
         }
         let refused = Reply {
@@ -2200,8 +2206,17 @@ mod tests {
         };
         let msg = format_parent_reply(42, &refused).unwrap_err().to_string();
         assert!(
-            msg.contains("ありません") && msg.contains("何も変えていません"),
+            msg.contains("Orchestrator を変えられません")
+                && msg.contains("ありません")
+                && msg.contains("何も変えていません"),
             "{msg}"
+        );
+        let empty = format_parent_reply(42, &Reply::default())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            empty.contains("返事に Orchestrator の結果がありません") || empty.contains("古い版"),
+            "{empty}"
         );
     }
 
@@ -2556,3 +2571,6 @@ mod tests {
 //                       (left out when absent, so plain --list prints the same bytes as v0.1.71).
 //                       fill_last_replies: the sender reads each attention, awake pane's last reply
 //                       (tail 4,000 chars) and its open decision items (status::waiting_items).
+// ver0.7 - 2026-12-13 - v0.1.72: format_parent_reply says "Orchestrator" instead of 親タブ
+//                       (「タブ「…」を Orchestrator にしました」「Orchestrator を変えられません」…).
+//                       The JSON fields (parent) are unchanged.

@@ -58,12 +58,14 @@ $callsFile = Join-Path $work 'haiku-calls.txt'
 $screenFile = Join-Path $work 'screen.txt'
 $utf8 = New-Object Text.UTF8Encoding $false
 function U($codes) { -join ($codes | ForEach-Object { [char]$_ }) }
-$PARENT = U 0x89AA                                         # the parent header
+# v0.1.72: the on-screen name of the parent is "Orchestrator" (the old header was U+89AA).
+$PARENT = 'Orchestrator'                                   # the parent header
+$OLDPARENT = U 0x89AA                                      # the v0.1.71 word (must not be on screen)
 $UNGROUPED = U 0x672A, 0x5206, 0x985E                      # ungrouped
-$MAKE = U 0x89AA, 0x30BF, 0x30D6, 0x306B, 0x3059, 0x308B   # make parent
-$TAKEOFF = U 0x89AA, 0x30BF, 0x30D6, 0x3092, 0x5916, 0x3059 # take parent off
+$MAKE = 'Orchestrator ' + (U 0x306B, 0x3059, 0x308B)       # make parent
+$TAKEOFF = 'Orchestrator ' + (U 0x3092, 0x5916, 0x3059)    # take parent off
 $OLDVER = U 0x53E4, 0x3044, 0x7248                            # old version
-$PREV = U 0x524D, 0x306E, 0x89AA                           # previous parent
+$PREV = (U 0x524D, 0x306E) + ' Orchestrator'               # previous parent
 $NOTAB = U 0x3042, 0x308A, 0x307E, 0x305B, 0x3093          # (there) is not
 $UNKNOWN = U 0x5206, 0x304B, 0x308A, 0x307E, 0x305B, 0x3093 # cannot tell
 $NOTPARENT = U 0x3067, 0x306F, 0x3042, 0x308A, 0x307E, 0x305B, 0x3093 # is not (the parent)
@@ -254,6 +256,8 @@ try {
   $hs = HeaderOf $s 'Spike'; $hd = HeaderOf $s 'dance'
   Check ($hs -gt 3 -and $hd -gt $hs) "then Spike, then dance (rows $hs, $hd)"
   Check ((GroupOf $s 'bravo') -eq 'Spike' -and (GroupOf $s 'cc') -eq 'Spike' -and (GroupOf $s 'delta') -eq 'dance') "bravo, cc under Spike; delta under dance"
+  Check ($s[2].Side -ceq "$OPEN $PARENT") "the header reads '$OPEN $PARENT' in full (not cut): '$($s[2].Side)'"
+  Check (@($s | Where-Object { $_.Text.Contains($OLDPARENT) }).Count -eq 0) "the old word is nowhere on the screen"
 
   "2. AI groups: echo is asked and goes to Spike; alpha (the parent) is never asked"
   $s = Wait-For $h.Cc 45 { param($x) (GroupOf $x 'echo') -eq 'Spike' }
@@ -330,7 +334,7 @@ try {
   Run-Ccnest @('--parent', '--to', $h.Cc, '--session', $nobody)
   Check ($last.Code -eq 1 -and $last.Err.Contains($NOTAB) -and $last.Err -match $nobody.Substring(0, 8)) "an unknown session: exit 1, names it"
   Run-Ccnest @('--parent', '--off', '--to', $h.Cc, '--session', $ids.bravo)
-  Check ($last.Code -eq 0 -and $last.Out.Contains($NOTPARENT)) "--off on bravo (not the parent): exit 0, says it is not the parent"
+  Check ($last.Code -eq 0 -and $last.Out.Contains("Orchestrator $NOTPARENT")) "--off on bravo (not the parent): exit 0, says it is not the Orchestrator"
   $dead = (Start-Process cmd.exe -ArgumentList '/c', 'exit' -WindowStyle Hidden -PassThru -Wait).Id
   Run-Ccnest @('--parent', '--to', $dead, '--session', $ids.bravo)
   Check ($last.Code -eq 1 -and $last.Err -match "pid $dead") "a pid that is not running: exit 1"
@@ -383,3 +387,5 @@ try {
 #                       `--parent [--off]` (also from the parent command line) and the
 #                       right-click menu, one parent per window, the group kept, --list parent,
 #                       the tab bar puts it first, refusals, -OldExe answers "old version".
+# ver0.2 - 2026-12-13 - v0.1.72: the on-screen name is "Orchestrator" (header, menu items, the
+#                       --parent reply); checks the header is not cut and the old word is gone.
