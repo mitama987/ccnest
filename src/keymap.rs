@@ -18,8 +18,14 @@ pub enum Action {
     FocusRight,
     FocusUp,
     FocusDown,
+    /// 一覧 (タブバー) の順に次のタブへ (Alt+↓・Ctrl+Tab)。
     NextTab,
+    /// 一覧の順に前のタブへ (Alt+↑・Ctrl+Shift+Tab)。
     PrevTab,
+    /// 次の 🟨 (対応が必要) のタブへ (Alt+→)。🟢・保留・claude なしは飛ばす。
+    NextAttentionTab,
+    /// 前の 🟨 のタブへ (Alt+←)。
+    PrevAttentionTab,
     ToggleSidebar,
     ToggleFileTree,
     SidebarSection(u8),
@@ -98,9 +104,11 @@ pub fn resolve(ev: &KeyEvent, sidebar_focused: bool) -> Action {
     }
     if alt {
         match ev.code {
-            // Tab navigation on Alt+left/right.
-            KeyCode::Left => return Action::PrevTab,
-            KeyCode::Right => return Action::NextTab,
+            // v0.1.67: Alt+↑↓ = 全部のタブ、Alt+←→ = 🟨 のタブだけ。
+            KeyCode::Up => return Action::PrevTab,
+            KeyCode::Down => return Action::NextTab,
+            KeyCode::Left => return Action::PrevAttentionTab,
+            KeyCode::Right => return Action::NextAttentionTab,
             _ => {}
         }
     }
@@ -284,14 +292,38 @@ mod tests {
         );
     }
 
+    /// v0.1.67: Alt+↑↓ = 全部のタブを一覧の順に回る。Alt+←→ = 🟨 のタブだけ。
+    /// サイドバーにフォーカスがあっても同じ。
     #[test]
-    fn alt_arrow_switches_tabs() {
+    fn alt_up_down_switch_tabs_and_alt_left_right_jump_to_attention_tabs() {
+        for focused in [false, true] {
+            assert_eq!(
+                resolve(&key(KeyCode::Down, KeyModifiers::ALT), focused),
+                Action::NextTab
+            );
+            assert_eq!(
+                resolve(&key(KeyCode::Up, KeyModifiers::ALT), focused),
+                Action::PrevTab
+            );
+            assert_eq!(
+                resolve(&key(KeyCode::Right, KeyModifiers::ALT), focused),
+                Action::NextAttentionTab
+            );
+            assert_eq!(
+                resolve(&key(KeyCode::Left, KeyModifiers::ALT), focused),
+                Action::PrevAttentionTab
+            );
+        }
+        // Ctrl+Tab / Ctrl+Shift+Tab は全部のタブのまま。
         assert_eq!(
-            resolve(&key(KeyCode::Right, KeyModifiers::ALT), false),
+            resolve(&key(KeyCode::Tab, KeyModifiers::CONTROL), false),
             Action::NextTab
         );
         assert_eq!(
-            resolve(&key(KeyCode::Left, KeyModifiers::ALT), false),
+            resolve(
+                &key(KeyCode::Tab, KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+                false
+            ),
             Action::PrevTab
         );
     }
@@ -398,3 +430,7 @@ mod tests {
 // ver0.3 - 2026-12-12 - Ctrl+5 resolves to Action::SidebarSection(4): the
 //                       sidebar gained Sessions as its first section (v0.1.63),
 //                       so Ctrl+1..Ctrl+5 = Sessions / Files / Claude / Git / Panes.
+// ver0.4 - 2026-12-13 - v0.1.67: Alt+Up / Alt+Down = PrevTab / NextTab (every tab in
+//                       list order, what Alt+Left/Right used to do). Alt+Left /
+//                       Alt+Right = new PrevAttentionTab / NextAttentionTab (only
+//                       the tabs that need you, 🟨). Ctrl+Tab stays NextTab.

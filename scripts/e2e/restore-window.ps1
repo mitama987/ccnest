@@ -82,6 +82,7 @@ $stateDir = Join-Path $work 'windows'
 $restoredDir = Join-Path $stateDir 'restored'
 New-Item -ItemType Directory -Force $stateDir | Out-Null
 $env:CCNEST_WINDOW_STATE_DIR = $stateDir
+$env:CCNEST_UI_PREFS = Join-Path $env:TEMP "ccnest-e2e-ui-$PID.json"
 $holds = Join-Path $work 'tab-holds.json'
 $names = Join-Path $work 'tab-names.json'
 $env:CCNEST_TAB_HOLDS = $holds

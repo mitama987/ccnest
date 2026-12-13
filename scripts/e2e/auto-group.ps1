@@ -84,7 +84,7 @@ $seed = '{"' + $ids.delta + '":{"group":"dance","by":"user","at":1},"' + $ids.ec
 [IO.File]::WriteAllText($groupsFile, $seed, $utf8)
 
 function Write-Run($file, $names, $autoOff, $retrySec = 600) {
-  $lines = @('@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_USAGE=off', "set CCNEST_AUTO_GROUP_RETRY_SEC=$retrySec")
+  $lines = @('@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_UI_PREFS=%TEMP%\ccnest-e2e-ui-%RANDOM%.json', 'set CCNEST_USAGE=off', "set CCNEST_AUTO_GROUP_RETRY_SEC=$retrySec")
   if ($autoOff) { $lines += 'set CCNEST_AUTO_GROUP=off' }
   $resume = ($names | ForEach-Object { "--resume $($ids[$_])" }) -join ' '
   $lines += @("set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$(Join-Path $work 'tab-holds.json')", "set CCNEST_TAB_GROUPS=$groupsFile", "set CCNEST_CLAUDE_BIN=$shim", "set `"PATH=$binDir;%PATH%`"", "`"$exe`" `"$work`" $resume")

@@ -142,6 +142,17 @@ pub struct TabDrag {
     pub floating: bool,
 }
 
+/// 左のサイドバーの右の枠線を左ボタンで押して引いている最中の状態 (v0.1.68)。
+/// 引いている間はポインタの桁にガイドの縦線を出すだけで、幅は離したときに決める
+/// (幅が変わるたびにペインの大きさを Claude へ送らないため)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidebarResize {
+    /// 押したときのポインタの桁。ここで離したら (動かしていない) 何も変えない。
+    pub press_x: i32,
+    /// いまのポインタの桁 (ガイドの縦線を出す桁)。
+    pub pointer_x: i32,
+}
+
 /// `CCNEST_TAB_ANIM=off` (または `0`) でタブのアニメーションを止める
 /// (浮かせない・すべらせない = v0.1.37 と同じ即時の並べ替え)。初回だけ評価。
 pub fn tab_anim_enabled() -> bool {
@@ -349,6 +360,22 @@ pub fn neighbor_in_order(order: &[usize], active: usize, dir: i32) -> usize {
     order[(pos as i32 + dir).rem_euclid(n) as usize]
 }
 
+/// 純粋関数: `order` の上で `active` から `dir` (+1 / -1) の向きに 1 つずつ進み
+/// (端は反対の端へ回る)、`active` 以外で `pred` が真の最初のタブ。無ければ None。
+/// `active` が `order` に無いときも None (v0.1.67 Alt+←→ = 🟨 のタブだけを回る)。
+pub fn neighbor_matching(
+    order: &[usize],
+    active: usize,
+    dir: i32,
+    pred: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let pos = order.iter().position(|i| *i == active)?;
+    let n = order.len() as i32;
+    (1..n)
+        .map(|step| order[(pos as i32 + dir * step).rem_euclid(n) as usize])
+        .find(|i| *i != active && pred(*i))
+}
+
 /// 閉じたタブの控え (Ctrl+Shift+T で開き直す用)。
 pub struct ClosedTab {
     pub title: String,
@@ -447,6 +474,12 @@ pub struct App {
     /// タブがついてくるので、動かすたびに `idx` も更新する。
     /// ボタンを離すか、別の操作でタブの並びが変わったら None。
     pub tab_drag: Option<TabDrag>,
+    /// 左のサイドバーの右の枠線を引いている最中の状態 (`tab_drag` と同じ持ち方)。
+    /// 離すか、別のボタン・ホイール・窓のリサイズが来たら None。
+    pub sidebar_resize: Option<SidebarResize>,
+    /// 見た目の覚え書き (`ui.json`・サイドバーの幅) の置き場。起動時に
+    /// [`crate::ui_prefs::store_path`] で決める (テストは一時フォルダ)。
+    pub ui_prefs_path: Option<PathBuf>,
     /// cwd -> (ブランチ名, 最終探索時刻)。複数ペインが同じ cwd を共有しがちなので、
     /// リポジトリ探索の重複を避けるため App 側に持つ。`refresh_pane_state` が
     /// 現存ペインの cwd だけで作り直すので、ペインを閉じてもエントリが残らない。
@@ -732,7 +765,83 @@ impl App {
 
         // タブ名とグループの頼みは同じ 1 本の列 (claude を同時に 2 つ起こさない)。
         let haiku = Haiku::from_env();
+        // サイドバーの幅は、前に枠線を引いて離したときに覚えた幅で始める。
+        let ui_prefs_path = crate::ui_prefs::store_path();
+        let mut sidebar = SidebarState::new(cwd.clone());
+        if let Some(p) = ui_prefs_path.as_deref() {
+            sidebar.width = crate::ui_prefs::load_sidebar_width(p);
+        }
         Ok(Self {
+            cwd: cwd.clone(),
+            tabs: vec![tab],
+            active_tab: 0,
+            panes,
+            next_pane_id: first_id + 1,
+            sidebar,
+            sidebar_focused: false,
+            quit: false,
+            exit_reason: None,
+            status: None,
+            notice: None,
+            renaming_tab: None,
+            rename_fresh: false,
+            naming_group: false,
+            last_tab_click: None,
+            last_ctrl_c: None,
+            last_quit_press: None,
+            selection: None,
+            last_left_click: None,
+            click_anchor: None,
+            last_wheel_at: None,
+            pending_arrow: None,
+            pending_mouse: None,
+            mouse_local_drag: false,
+            context_menu: None,
+            tab_drag: None,
+            sidebar_resize: None,
+            ui_prefs_path,
+            branch_cache: HashMap::new(),
+            last_key_write_us: None,
+            last_burst_wait_us: 0,
+            echo_pending: None,
+            last_forwarded_move: None,
+            usage_cell: UsageCell::default(),
+            usage: None,
+            jp_titler: JpTitler::from_env(&haiku),
+            auto_grouper: AutoGrouper::from_env(&haiku),
+            pending_resumes,
+            closed_tabs: Vec::new(),
+            inbox: Inbox::open_own(),
+            pending_closes: Vec::new(),
+            wake_tx,
+            wake_rx: Some(wake_rx),
+        })
+    }
+
+    /// テスト用: プロセスを起こさない (眠ったペイン 1 つの) 窓。claude の頼み・
+    /// 窓どうしの受け口は持たない。`ui_prefs_path` は呼ぶ側が一時フォルダを渡す
+    /// (本物の `ui.json` を読み書きしない)。
+    #[cfg(test)]
+    pub(crate) fn for_test(cwd: PathBuf, ui_prefs_path: Option<PathBuf>) -> Self {
+        let first_id = 1 as PaneId;
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        let mut panes = HashMap::new();
+        panes.insert(
+            first_id,
+            Pane::dormant(first_id, &cwd, Uuid::nil(), wake_tx.clone()),
+        );
+        let tab = Tab {
+            title: folder_title(&cwd),
+            user_title: None,
+            parked: false,
+            working_since: None,
+            held: false,
+            topic: None,
+            layout: Layout::Leaf(first_id),
+            focused: first_id,
+            slide: None,
+        };
+        Self {
             cwd: cwd.clone(),
             tabs: vec![tab],
             active_tab: 0,
@@ -759,6 +868,8 @@ impl App {
             mouse_local_drag: false,
             context_menu: None,
             tab_drag: None,
+            sidebar_resize: None,
+            ui_prefs_path,
             branch_cache: HashMap::new(),
             last_key_write_us: None,
             last_burst_wait_us: 0,
@@ -766,15 +877,31 @@ impl App {
             last_forwarded_move: None,
             usage_cell: UsageCell::default(),
             usage: None,
-            jp_titler: JpTitler::from_env(&haiku),
-            auto_grouper: AutoGrouper::from_env(&haiku),
-            pending_resumes,
+            jp_titler: JpTitler::disabled(),
+            auto_grouper: AutoGrouper::disabled(),
+            pending_resumes: VecDeque::new(),
             closed_tabs: Vec::new(),
-            inbox: Inbox::open_own(),
+            inbox: None,
             pending_closes: Vec::new(),
             wake_tx,
             wake_rx: Some(wake_rx),
-        })
+        }
+    }
+
+    /// サイドバーの右の枠線を引いて離したときの新しい幅 `width` を入れる。
+    /// 覚えた幅と同じなら何もしない (false)。替わったら、ペインの折り返しが
+    /// 変わるので選択を捨て (Ctrl+ホイールと同じ)、`ui.json` に保存して true。
+    /// ペインの大きさは次の描画の `sync_pane_sizes` が 1 回だけ送る。
+    pub fn set_sidebar_width(&mut self, width: u16) -> bool {
+        if self.sidebar.width == width {
+            return false;
+        }
+        self.sidebar.width = width;
+        self.selection = None;
+        if let Some(p) = self.ui_prefs_path.as_deref() {
+            crate::ui_prefs::save_sidebar_width(p, width);
+        }
+        true
     }
 
     /// 開き待ちの再開セッションを 1 つだけ新しいタブで開く。アクティブタブは
@@ -1744,6 +1871,22 @@ impl App {
         self.active_tab = neighbor_in_order(&self.tab_order(), self.active_tab, -1);
     }
 
+    /// 一覧の順で `dir` (+1 次 / -1 前) の向きにある、次の 🟨 のタブへ
+    /// ([`App::tab_needs_attention`]・保留と claude なしは飛ばす)。動けたら true。
+    /// 今いるタブ以外に 🟨 が無ければ動かず false (v0.1.67 Alt+←→)。
+    pub fn next_attention_tab(&mut self, dir: i32) -> bool {
+        let target = neighbor_matching(&self.tab_order(), self.active_tab, dir, |i| {
+            self.tab_needs_attention(i)
+        });
+        match target {
+            Some(i) => {
+                self.active_tab = i;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// タブの状態 = (claude ペインがあるか, 配下の全ペインの状態の畳み込み)。
     /// タブバーのマーカーと「右へ寄せるか」で共用。
     pub fn tab_status(&self, tab: &Tab) -> (bool, ClaudeStatus) {
@@ -1791,11 +1934,9 @@ impl App {
 
     /// 左の一覧の行の並び (見出し + タブ)。たたんだグループは見出しだけ。
     pub fn session_entries(&self) -> Vec<crate::sidebar::sessions::Entry> {
-        crate::sidebar::sessions::entries(
-            &self.session_groups(),
-            |i| self.tab_needs_attention(i),
-            |b| self.sidebar.is_folded(b.name()),
-        )
+        crate::sidebar::sessions::entries(&self.session_groups(), |b| {
+            self.sidebar.is_folded(b.name())
+        })
     }
 
     /// タブ `idx` が 🟨 (対応が必要) か。保留のタブは数えない (灰色の ●)。
@@ -2745,6 +2886,55 @@ mod tests {
         assert_eq!(neighbor_in_order(&[0], 0, 1), 0);
     }
 
+    /// v0.1.67 Alt+←→: 並びの上で `pred` が真の次のタブ (自分は除く・端は回る)。
+    #[test]
+    fn neighbor_matching_skips_tabs_that_do_not_match_and_wraps() {
+        let order = [1, 4, 0, 2, 3];
+        let yellow = |i: usize| (1..=3).contains(&i);
+        assert_eq!(
+            neighbor_matching(&order, 1, 1, yellow),
+            Some(2),
+            "4, 0 を飛ばす"
+        );
+        assert_eq!(neighbor_matching(&order, 2, 1, yellow), Some(3));
+        assert_eq!(
+            neighbor_matching(&order, 3, 1, yellow),
+            Some(1),
+            "右端から左端へ回る"
+        );
+        assert_eq!(
+            neighbor_matching(&order, 1, -1, yellow),
+            Some(3),
+            "左端から右端へ回る"
+        );
+        assert_eq!(
+            neighbor_matching(&order, 2, -1, yellow),
+            Some(1),
+            "0, 4 を飛ばす"
+        );
+        // 自分が 🟨 でなくても、次の 🟨 へ飛ぶ。
+        assert_eq!(neighbor_matching(&order, 4, 1, yellow), Some(2));
+        assert_eq!(neighbor_matching(&order, 4, -1, yellow), Some(1));
+    }
+
+    #[test]
+    fn neighbor_matching_is_none_without_another_match() {
+        let order = [1, 4, 0, 2, 3];
+        assert_eq!(
+            neighbor_matching(&order, 2, 1, |i| i == 2),
+            None,
+            "自分だけ"
+        );
+        assert_eq!(neighbor_matching(&order, 2, -1, |_| false), None);
+        assert_eq!(
+            neighbor_matching(&order, 9, 1, |_| true),
+            None,
+            "並びに無い"
+        );
+        assert_eq!(neighbor_matching(&[0], 0, 1, |_| true), None);
+        assert_eq!(neighbor_matching(&[], 0, 1, |_| true), None);
+    }
+
     #[test]
     fn active_after_move_table() {
         assert_eq!(active_after_move(0, 0, 2), 2, "動かしたタブについていく");
@@ -3084,3 +3274,14 @@ mod tests {
 //                        A reply that gives no name (failed / empty / prose) is noted
 //                        (group_retry_later) and asked again after the wait, up to 3
 //                        times (AutoGrouper::note_failure / release_retries).
+// ver0.31 - 2026-12-13 - v0.1.67: pure neighbor_matching (next tab in the order, either way,
+//                        wrapping, that passes pred; None when none / active not in order) and
+//                        App::next_attention_tab(dir) for Alt+Left/Right (tab_needs_attention:
+//                        held and claude-less tabs are skipped). session_entries no longer
+//                        counts attention (headers show no 🟨 count).
+// ver0.32 - 2026-12-13 - v0.1.68: SidebarResize (press_x / pointer_x) and App.sidebar_resize
+//                        while the sidebar's right border is dragged; App.ui_prefs_path
+//                        (ui_prefs::store_path at start) and the sidebar starts at the width
+//                        stored in ui.json; set_sidebar_width (no-op when unchanged; else
+//                        clears the selection and saves). App::for_test (cfg(test): one
+//                        dormant pane, no claude helpers) for handle_mouse / draw tests.

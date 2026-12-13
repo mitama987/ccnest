@@ -38,7 +38,7 @@ Set-Content $shim @(
 ) -Encoding ASCII
 $run = Join-Path $work 'run.cmd'
 Set-Content $run @(
-  '@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off', 'set CCNEST_USAGE=off', 'set CCNEST_TAB_GROUP=off',
+  '@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_UI_PREFS=%TEMP%\ccnest-e2e-ui-%RANDOM%.json', 'set CCNEST_SIDEBAR=off', 'set CCNEST_USAGE=off', 'set CCNEST_TAB_GROUP=off',
   "set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$(Join-Path $work 'tab-holds.json')",
   "set CCNEST_STATUS_TRACE=$trace", "set CCNEST_CLAUDE_BIN=$shim",
   "`"$exe`""
@@ -110,7 +110,7 @@ try {
   Check ($p[3].Scroll -gt 0) "and the pane is still scrolled up (scroll=$($p[3].Scroll))"
 
   "C. go to bravo; alpha and bravo end their turns with '1 shell'"
-  [void](Send $cc 'altleft')
+  [void](Send $cc 'altup')
   Start-Sleep -Seconds 3   # one tick on bravo first (bravo = viewed)
   foreach ($k in 'bg1', 'bg2', 'done1', 'done2') { New-Item -ItemType File (Join-Path $work $k) | Out-Null }
   $p = Wait-For 10 { param($x) $x[1].Detected -eq 'Background' -and $x[2].Detected -eq 'Background' }
@@ -122,13 +122,13 @@ try {
   Check ($p[1].Status -eq 'NeedsAttention') "alpha stays NeedsAttention over the next ticks (status=$($p[1].Status))"
 
   "D. open alpha"
-  [void](Send $cc 'altleft')
+  [void](Send $cc 'altup')
   $p = Wait-For 8 { param($x) $x[1].Status -eq 'Background' }
   "   " + (Show $p)
   Check ($p[1].Status -eq 'Background' -and $p[1].Unseen -eq 'false') "alpha: Background, not unseen"
 
   "E. back to bravo"
-  [void](Send $cc 'altright')
+  [void](Send $cc 'altdown')
   Start-Sleep -Seconds 5
   $p = Panes
   "   " + (Show $p)

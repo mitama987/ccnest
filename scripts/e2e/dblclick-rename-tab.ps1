@@ -137,6 +137,12 @@ public static class K {
         foreach ($c in ($n[0] + 1)..$n[2]) { [K]::Mouse($c, $n[3], 1, 1); Start-Sleep -Milliseconds 40 }
         [K]::Mouse($n[2], $n[3], 0, 0)
       }
+      # press:c,r / pull:c0,c1,r / release:c,r = the drag split in three, so the screen can be
+      # read while the button is still down (sidebar-resize.ps1, v0.1.68). pull moves one
+      # column at a time from c0 (exclusive) to c1, either way, with the left button held.
+      'press' { [K]::Mouse($n[0], $n[1], 1, 0) }
+      'pull' { foreach ($c in @($n[0]..$n[1] | Select-Object -Skip 1)) { [K]::Mouse($c, $n[2], 1, 1); Start-Sleep -Milliseconds 40 } }
+      'release' { [K]::Mouse($n[0], $n[1], 0, 0) }
       'type' { foreach ($ch in $arg.ToCharArray()) { [K]::Key([int16][char]::ToUpper($ch), $ch, 0); Start-Sleep -Milliseconds 80 } }
       'typeu' { foreach ($ch in (Uni $arg).ToCharArray()) { [K]::Key(0, $ch, 0); Start-Sleep -Milliseconds 80 } }
       'burstu' { [K]::Burst((Uni $arg), $false) }
@@ -153,7 +159,10 @@ public static class K {
       'up' { [K]::Key(0x26, [char]0, 0x100) }
       # Alt+<letter> (Alt+C = hold): uChar is the plain letter, 0x2 = LEFT_ALT.
       'alt' { $u = [char]::ToUpper($arg[0]); [K]::Key([int16]$u, [char]::ToLower($arg[0]), 0x2) }
-      # Alt+Right / Alt+Left (next / previous tab). 0x2 = LEFT_ALT, 0x100 = ENHANCED_KEY.
+      # Alt+Down / Alt+Up (next / previous tab, v0.1.67). 0x2 = LEFT_ALT, 0x100 = ENHANCED_KEY.
+      'altdown' { [K]::Key(0x28, [char]0, 0x102) }
+      'altup' { [K]::Key(0x26, [char]0, 0x102) }
+      # Alt+Right / Alt+Left (next / previous tab that needs you = yellow, v0.1.67).
       'altright' { [K]::Key(0x27, [char]0, 0x102) }
       'altleft' { [K]::Key(0x25, [char]0, 0x102) }
       'sleep' { Start-Sleep -Milliseconds $n[0] }
@@ -214,7 +223,7 @@ function Write-Run($file, $extraArgs) {
   Set-Content $file @(
     '@echo off',
     'set CCNEST_PID=',
-    'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off',
+    'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_UI_PREFS=%TEMP%\ccnest-e2e-ui-%RANDOM%.json', 'set CCNEST_SIDEBAR=off',
     'set CCNEST_USAGE=off',
     'set CCNEST_INPUT_TRACE=1',
     "set CCNEST_TAB_NAMES=$store",

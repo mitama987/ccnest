@@ -11,7 +11,7 @@
 #  A. Alt+C on echo (front, idle) -> its Claude is stopped; the status bar says so
 #  B. click the held tab -> the last screen is still shown, the frame says "on hold";
 #     nothing is started (looking costs no memory)
-#  C. Alt+Left / Alt+Right through the sleeping tab -> nothing is started
+#  C. Alt+Up / Alt+Down through the sleeping tab -> nothing is started
 #  D. Enter in the sleeping pane -> its Claude is started again with --resume <same id>;
 #     the tab is still on hold
 #  E. Alt+C (release) -> nothing more is started; Alt+C (hold again) -> stopped again;
@@ -60,7 +60,7 @@ Set-Content $shim @(
 ) -Encoding ASCII
 function Write-Run($path, $tail) {
   $l = @(
-    '@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off', 'set CCNEST_USAGE=off', 'set CCNEST_INPUT_TRACE=1',
+    '@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_UI_PREFS=%TEMP%\ccnest-e2e-ui-%RANDOM%.json', 'set CCNEST_SIDEBAR=off', 'set CCNEST_USAGE=off', 'set CCNEST_INPUT_TRACE=1',
     "set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$holds", "set CCNEST_CLAUDE_BIN=$shim"
   )
   if ($Off) { $l += 'set CCNEST_HOLD_SLEEP=off' }
@@ -189,10 +189,10 @@ try {
     Check ($s.Body.Contains('SHIM 5 done')) "the last screen is still shown"
     Check (-not ((Running $cc) -contains $ids[4])) "nothing was started"
 
-    "C. Alt+Left / Alt+Right through the sleeping tab"
+    "C. Alt+Up / Alt+Down through the sleeping tab"
     $n0 = TraceLen
-    [void](Send $cc 'altleft')
-    $s = Send $cc 'altright'
+    [void](Send $cc 'altup')
+    $s = Send $cc 'altdown'
     Check ((Col $s '5:echo') -ge 0 -and $s.Frame.Contains($ON_HOLD)) "back on the sleeping tab"
     Check ((TraceSince $n0 'wake_pane').Count -eq 0 -and -not ((Running $cc) -contains $ids[4])) "nothing was started"
 

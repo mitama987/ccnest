@@ -197,7 +197,8 @@ PowerShell 5.1 reads it with any console code page:
 | `Ctrl+W` | Close the focused pane (SIGTERM) |
 | `Ctrl+Shift+T` | Reopen the tab you closed last (resumes its Claude conversation; press again for older ones, up to 20). In Windows Terminal, unbind WT's own `ctrl+shift+t` first (see below) |
 | `Ctrl+V` | Paste the clipboard into the focused pane: an image (screenshot, a browser's "Copy image", Paint) is handed to Claude Code as `Alt+V` so it shows an `[Image #N]` chip; text is pasted as before. In Windows Terminal, unbind WT's own `ctrl+v` first (see below); `Ctrl+Shift+V` stays WT's text paste |
-| `Alt + ←` / `Alt + →` | Previous / next tab |
+| `Alt + ↑` / `Alt + ↓` | Previous / next tab |
+| `Alt + ←` / `Alt + →` | Previous / next tab that needs you (🟨). Green (🟢), held and shell-only tabs are skipped; when no other tab needs you, nothing moves and the status bar says `ほかに対応が必要なタブはありません` for 2 s. In Windows Terminal, `Alt` + arrow keys (all four) are WT's own "move between panes" keys: they reach ccnest while the WT tab has a single pane, otherwise unbind them in WT |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Previous / next tab (alias) |
 | `F2` | Rename the current tab (Enter to commit, Esc to cancel) |
 | `Ctrl + ← → ↑ ↓` | Move pane focus |
@@ -325,8 +326,9 @@ named tabs, at once. A parked tab is still one click away, and the
 active tab always shows its name, even while parked. Tabs only change
 sides on the 2-second status tick — never at the moment you click, and
 not while you drag a tab, rename one, or have just clicked one — so a
-double-click never lands on a different tab. `Alt+←` / `Alt+→` and
-`Ctrl+Tab` follow the order shown in the tab bar. Dragging reorders
+double-click never lands on a different tab. `Alt+↑` / `Alt+↓` and
+`Ctrl+Tab` follow the order shown in the tab bar (`Alt+←` / `Alt+→` too,
+stopping only on 🟨 tabs). Dragging reorders
 within a group only. Tab numbers are the real tab order, so they are
 not consecutive on screen. Set `CCNEST_TAB_GROUP=off` to turn this off.
 
@@ -354,7 +356,7 @@ dialog, and no half-written prompt), and no key was sent to it in the
 last 5 seconds. Otherwise it is left running, and the bottom line of
 the status bar tells you which of the two happened. A stopped pane
 keeps its last screen: open the tab to read it, pass through it with
-`Alt+←` / `Alt+→` — nothing is started. The frame title says
+`Alt+↑` / `Alt+↓` — nothing is started. The frame title says
 `保留中: Claude 停止・Alt+C で再開`. Press `Alt+C` again (it releases
 the hold), or type any key into the pane (the key itself is dropped), and
 Claude starts again with `claude --resume <session id>`: the
@@ -506,9 +508,24 @@ cwd: C:\work\…\my-app │ Fable 5.1 │ ⎇ main │ 5h 42% ⏳2h10m · wk 18%
 
 ## Sidebar
 
-The left sidebar (28 cells wide) is shown at start (`Ctrl+B` toggles the
-whole sidebar, `Ctrl+F` toggles the file tree view specifically). It has
-five sections:
+The left sidebar (28 cells wide by default) is shown at start (`Ctrl+B`
+toggles the whole sidebar, `Ctrl+F` toggles the file tree view
+specifically). It has five sections:
+
+**Width** (since v0.1.68). Drag the sidebar's right border with the left
+button to change its width. While you drag, only an orange guide line
+follows the pointer; the sidebar and the panes change when you release
+(width = the column you release on + 1), so the panes' size is sent to
+Claude once, not on every column. The width stays between 16 cells and
+"window width − 40" (in a window too narrow for both, 16 wins); shrinking
+the window narrows the sidebar without forgetting its width. A press
+without moving, or another button / the wheel / a window resize during the
+drag, changes nothing. Every section (Files, …) uses the same width. The
+width is saved in `%APPDATA%\ccnest\ui.json` (`{"sidebar_width": N}`, other
+keys are kept) when you release, and windows opened afterwards start with
+it (windows already open keep their width until they are reopened). A
+missing / broken file or a value below 16 means 28. `CCNEST_UI_PREFS=<path>`
+moves the file. The list still closes in a window narrower than 90 cells.
 
 - **Sessions** (since v0.1.63, the default) — every tab of the window,
   one per line, in the order of the tab bar (🟨 first, then 🟢, then
@@ -532,25 +549,26 @@ five sections:
   The list then shows one header per group:
 
   ```
-  ▾ Spike               🟨2
+  ▾ Spike
    🟨 3 note記事とフォーム
    🟨 8 Spike記事
   ▾ ダンススクール
    🟢11 テスト環境を開く
-  ▸ 雑務 (4)            🟨3
+  ▸ 雑務 (4)
   ▸ 保留 (1)
   ```
 
   Groups come in the order they first appear, then `雑務`, then
   `未分類` (tabs without a group), then `保留` (every held tab, whatever
   its group). Inside a group 🟨 tabs are above 🟢 ones (a tab moves down
-  after it has been green for 4 s, as in the tab bar); `Alt+←/→` and
-  `Ctrl+Tab` follow this order while the list is shown. The number on the
-  right of a header is how many of its tabs need you (none = no number).
+  after it has been green for 4 s, as in the tab bar); `Alt+↑/↓`,
+  `Alt+←/→` (🟨 tabs only) and `Ctrl+Tab` follow this order while the list
+  is shown. Headers show the group's name only (the 🟨 count was dropped in
+  v0.1.67; `Alt+←/→` jumps to the tabs that need you).
   There is one blank line above each header (since v0.1.66).
-  Click a header to fold the group (`▸ 雑務 (4)`, the 🟨 count stays);
+  Click a header to fold the group (`▸ 雑務 (4)`);
   folding is remembered per window. When a tab of a folded group comes to
-  the front (`Alt+←/→`, …) its group opens. With no group at all (every
+  the front (`Alt+↑/↓`, `Alt+←/→`, …) its group opens. With no group at all (every
   tab 未分類 and none held) there are no headers and the list looks as in
   v0.1.63. Groups are remembered per session in
   `%APPDATA%\ccnest\tab-groups.json` (`{ group, by: "user" | "ai", at }`,
@@ -687,3 +705,5 @@ ver0.1.63 - 2026-12-12 - A sessions list on the left: the sidebar (now 28 cells 
 ver0.1.64 - 2026-12-12 - Groups in the sessions list: right-click a row for `<group> へ移す` / `新しいグループ…` (the name is typed like a tab name) / `グループから外す`. The list shows a header per group (`▾ Spike  🟨2`, folded `▸ 雑務 (4)  🟨3`; click to fold, remembered per window; the front tab's group opens when the tab comes to the front), groups in first-seen order then 雑務, 未分類 and 保留 (held tabs), 🟨 above 🟢 inside a group, and `Alt+←/→` / `Ctrl+Tab` follow that order. No header while no tab has a group (the v0.1.63 look). Groups are stored per session in `%APPDATA%\ccnest\tab-groups.json` (`{ group, by: "user" | "ai", at }`, 500 entries, `CCNEST_TAB_GROUPS=<path>`) and come back with `Ctrl+Shift+T`, `--resume`, `--add` and `--restore`. In a window narrower than 90 cells `Ctrl+1` no longer moves the keyboard to the hidden list.
 ver0.1.65 - 2026-12-12 - Automatic groups in the sessions list: once a Claude tab's name is settled and its session has no entry in `tab-groups.json`, `claude -p --model haiku` is asked once for a group (input: the groups of this window, the tab's name, the `ai-title` and the last request; answer: a product / project name or `雑務`, folded onto an existing group's spelling apart from case, width and spaces) and the answer is saved as `by: "ai"`; the row moves on the 2 s tick. Sessions grouped or taken out by hand, or already grouped by the AI, are never asked again; held and shell-only tabs are not asked; an empty or failed answer stays `未分類` for the run. Right-click → `グループを付け直す` drops the entry and asks again. The tab-name and group requests share one worker thread (`claude::haiku`), so only one `claude -p` runs at a time. `CCNEST_AUTO_GROUP=off` turns it off; `CCNEST_JP_TITLES=<path>` moves the tab-name cache. E2E `scripts/e2e/auto-group.ps1` (fake Haiku first on `PATH`, no window) and `auto-group-real.ps1` (real claude, once); every other E2E script now runs with `CCNEST_AUTO_GROUP=off`, and `jp-tab-title.ps1` no longer opens a console window or writes the real name cache. `scripts/dev/try_group_prompt.py` tries the prompt on the real tabs.
 ver0.1.66 - 2026-12-12 - The sessions list leaves one blank line above each group header (not above the first row; a list without groups stays tight), so groups are easier to tell apart. Scrolling counts the drawn lines.
+ver0.1.67 - 2026-12-13 - Tab keys split in two: `Alt+↑` / `Alt+↓` now go to the previous / next tab (every tab, in the order of the sessions list or the tab bar — what `Alt+←` / `Alt+→` did until now), and `Alt+←` / `Alt+→` go to the previous / next tab that needs you (🟨): green, held and shell-only tabs are skipped, the walk wraps at the ends, a folded group opens when its tab comes to the front, and when no other tab needs you nothing moves and the status bar says `ほかに対応が必要なタブはありません` for 2 s. `Ctrl+Tab` / `Ctrl+Shift+Tab` stay on every tab. The same keys work while the sidebar has the keyboard; `Alt+↑↓` never enter the wheel phantom-arrow check. Group headers of the sessions list no longer show the 🟨 count on the right (`▾ Spike`, folded `▸ 雑務 (3)`). The status bar hint shows `Alt+↑↓:tab  Alt+←→:🟨` before `Alt+F:rename`. E2E `scripts/e2e/alt-arrow-nav.ps1` (fake claude, no window); the E2E scripts that switched tabs with `Alt+←/→` use `Alt+↑/↓`.
+ver0.1.68 - 2026-12-13 - Drag the sidebar's right border to change its width: an orange guide line follows the pointer while you drag and the width (= released column + 1, between 16 and window width − 40; 16 wins in a narrow window) is applied on release, so the panes' size is sent to Claude once. A press without moving, or another button / the wheel / a window resize during the drag, changes nothing; mouse-mode children (Claude Code) get none of the press / drag / release. The width is saved in `%APPDATA%\ccnest\ui.json` (`{"sidebar_width": N}`, unknown keys kept; `CCNEST_UI_PREFS=<path>` moves it) and new windows start with it; a narrower window narrows the sidebar without forgetting the width. The status bar hint now ends with `Alt+↑↓:tab  Alt+←→:🟨` (after `Ctrl+Q:quit`) so a narrow window still shows the older hints. E2E `scripts/e2e/sidebar-resize.ps1` (no window; `-Wt` takes screenshots); every E2E script points `CCNEST_UI_PREFS` at a temp file.

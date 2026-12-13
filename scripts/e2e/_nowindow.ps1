@@ -2,6 +2,13 @@
 # (CREATE_NO_WINDOW) and wait for it. `Start-Process -WindowStyle Hidden` still creates a
 # (hidden) console window that can become the foreground window and take the user's keyboard
 # input; ProcessStartInfo.CreateNoWindow does not. Returns the process id.
+
+# v0.1.68: the throw-away ccnest must not read the user's real %APPDATA%\ccnest\ui.json (a
+# sidebar width the user dragged would move every column the scripts read). Point it at a
+# per-run temp file unless the script already chose one. The scripts that start ccnest
+# through a .bat (Windows Terminal) also put `set CCNEST_UI_PREFS=...` into the .bat.
+if (-not $env:CCNEST_UI_PREFS) { $env:CCNEST_UI_PREFS = Join-Path $env:TEMP "ccnest-e2e-ui-$PID.json" }
+
 function Start-NoWindow([string]$File, [string[]]$ArgList, [int]$TimeoutMs = 120000) {
   $si = New-Object Diagnostics.ProcessStartInfo $File, ($ArgList -join ' ')
   $si.UseShellExecute = $false; $si.CreateNoWindow = $true
@@ -16,3 +23,5 @@ function Start-NoWindow([string]$File, [string[]]$ArgList, [int]$TimeoutMs = 120
 # Version History
 # ver0.1 - 2026-12-12 - New (v0.1.64): Start-NoWindow, used instead of Start-Process
 #                       -WindowStyle Hidden by the scripts the session-groups work re-ran.
+# ver0.2 - 2026-12-13 - v0.1.68: sets CCNEST_UI_PREFS to a temp file (when unset) so the
+#                       throw-away ccnest never reads the real ui.json.

@@ -12,10 +12,10 @@
 #   modecon = the fake runs `mode con cols=100` inside the pane (ConPTY size changed from inside)
 #   esc     = the fake only writes ESC[8;<rows>;100t to its output (a relayed resize request)
 #             For both: wait 3 s (the size stays wrong: nothing else puts it back), Ctrl+T
-#             (new tab), Alt+Left (back to the fake's tab) -> the size is back within 3 s,
+#             (new tab), Alt+Up (back to the fake's tab) -> the size is back within 3 s,
 #             then the fake draws its rows.
 #   still   = the fake changes nothing and the tab stays in front: nothing is re-sent and the
-#             raw ConPTY output does not grow over -WatchSec s; then Ctrl+T / Alt+Left: the
+#             raw ConPTY output does not grow over -WatchSec s; then Ctrl+T / Alt+Up: the
 #             rows are still one per line (a re-send to an unchanged ConPTY is harmless).
 # For each: whether ConPTY sent ESC[8;..t to ccnest (CCNEST_PTY_DUMP raw file), the console
 # size the fake sees, the size read from outside (AttachConsole in a child process) at the
@@ -159,7 +159,7 @@ try {
     Set-Content $shim @('@echo off', "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$fakePs`" -Mode $mode -Log `"$log`" -Go `"$go`"") -Encoding ASCII
     $run = Join-Path $work "run-$mode.cmd"
     Set-Content $run @(
-      '@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_SIDEBAR=off', 'set CCNEST_USAGE=off', 'set CCNEST_INPUT_TRACE=1',
+      '@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_UI_PREFS=%TEMP%\ccnest-e2e-ui-%RANDOM%.json', 'set CCNEST_SIDEBAR=off', 'set CCNEST_USAGE=off', 'set CCNEST_INPUT_TRACE=1',
       "set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$(Join-Path $work 'tab-holds.json')",
       "set CCNEST_CLAUDE_BIN=$shim", "set CCNEST_PTY_DUMP=$dump", "`"$exe`""
     ) -Encoding ASCII
@@ -177,8 +177,8 @@ try {
       Send-Keys $cc 'ctrl:t'
       Start-Sleep -Milliseconds 1500
       $nKeys = TraceLen
-      Send-Keys $cc 'altleft'
-      $leftLine = TraceSince $nKeys 'Key\(Left' | Select-Object -First 1
+      Send-Keys $cc 'altup'
+      $leftLine = TraceSince $nKeys 'Key\(Up' | Select-Object -First 1
       $leftAt = if ($leftLine) { TraceTime $leftLine } else { $null }
       Start-Sleep -Seconds 3
     } else {
@@ -200,12 +200,12 @@ try {
       $changed = ($shifted.W -ne $start.W)
       $stayed = $beforeSwitch.Count -gt 0 -and @($beforeSwitch | Where-Object { $_.W -eq $start.W }).Count -eq 0
       "   sizes seen before the tab switch : " + ((@($beforeSwitch | ForEach-Object { "$($_.W)x$($_.H)" }) | Select-Object -Unique) -join ', ') + " ($($beforeSwitch.Count) samples over ~3 s)"
-      "   Alt+Left reached ccnest at       : " + $(if ($leftAt) { $leftAt.ToString('HH:mm:ss.fff') } else { 'not in the trace' })
+      "   Alt+Up reached ccnest at         : " + $(if ($leftAt) { $leftAt.ToString('HH:mm:ss.fff') } else { 'not in the trace' })
       if ($leftAt) {
         $back = $ticks | Where-Object { $_.T -gt $leftAt -and $_.W -eq $start.W -and $_.H -eq $start.H } | Select-Object -First 1
       }
-      "   sizes seen after Alt+Left        : " + ((@($ticks | Where-Object { $leftAt -and $_.T -gt $leftAt } | ForEach-Object { "$($_.W)x$($_.H)" }) | Select-Object -Unique) -join ', ')
-      if ($back) { "   back to the pane size after      : {0:N0} ms (from Alt+Left)" -f ($back.T - $leftAt).TotalMilliseconds }
+      "   sizes seen after Alt+Up          : " + ((@($ticks | Where-Object { $leftAt -and $_.T -gt $leftAt } | ForEach-Object { "$($_.W)x$($_.H)" }) | Select-Object -Unique) -join ', ')
+      if ($back) { "   back to the pane size after      : {0:N0} ms (from Alt+Up)" -f ($back.T - $leftAt).TotalMilliseconds }
     }
     "   size when the rows were drawn    : $($drawn.W)x$($drawn.H)"
     # The fake's pid: the powershell.exe under ccnest that runs the shim script and wrote the log
@@ -240,11 +240,11 @@ try {
       $len1 = (Get-Item $dump).Length
       Send-Keys $cc 'ctrl:t'
       Start-Sleep -Milliseconds 1500
-      Send-Keys $cc 'altleft'
+      Send-Keys $cc 'altup'
       Start-Sleep -Seconds 2
       $switchResync = TraceSince $n2 'pane_resync'
       $grewSwitch = (Get-Item $dump).Length - $len1
-      "   after Ctrl+T / Alt+Left          : pane_resync $($switchResync.Count), dump grew $grewSwitch bytes (both tabs repaint)"
+      "   after Ctrl+T / Alt+Up            : pane_resync $($switchResync.Count), dump grew $grewSwitch bytes (both tabs repaint)"
       $scSwitch = Screen-Rows $cc
       Show-Rows $scSwitch
     }
@@ -261,7 +261,7 @@ try {
       Check $scSwitch.Aligned "rows still one per line after the tab switch"
     } else {
       Check ($changed -and $stayed) "the size stayed wrong for ~3 s before the tab switch (no other path puts it back)"
-      Check ($back -ne $null -and ($back.T - $leftAt).TotalMilliseconds -le 3000) "the fake console is back to the pane size within 3 s of Alt+Left"
+      Check ($back -ne $null -and ($back.T - $leftAt).TotalMilliseconds -le 3000) "the fake console is back to the pane size within 3 s of Alt+Up"
       Check ($drawn.W -eq $start.W -and $drawn.H -eq $start.H) "the rows were drawn at the pane size"
       Check ($outside -match "^$($start.W) $($start.H) ") "read from outside: $($start.W)x$($start.H)"
       Check $sc.Aligned "ccnest shows one row per line, L01..L06 in order"
