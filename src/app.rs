@@ -221,8 +221,12 @@ pub fn bracketed_paste(text: &str) -> Vec<u8> {
 ///
 /// 間をおくのは、貼り付けと同じ書き込みで続けて `\r` を送ると、Claude Code が
 /// 貼り付けの処理を終える前に Enter を読み、送信されない／貼り付けの一部 (改行) として
-/// 食われることがあるため。値は本物の claude で測って決めた
-/// (`scripts/e2e/send-tab-real.ps1`・測った結果は VERSION_HISTORY_ARCHIVE の v0.1.69)。
+/// 食われるおそれがあるため (Enter は常に貼り付けとは別の書き込みで、次のループ以降)。
+/// 2026-12-13 に本物の claude (sonnet) で測った (`scripts/e2e/send-tab-real.ps1 -EnterMs`):
+/// 0・100・300 ms のどれでも、短い文も 5,928 文字・200 行の貼り付けも 1 通で送信され
+/// 返事が来た (食われた Enter は 0 回)。300 ms は、重い機械や上限 16,000 文字の貼り付けへの
+/// 余裕として残す。送る側は Enter を待たずに戻り、その間タブは `enter_pending` で
+/// 次の送信を断るので、遅れは見えない。
 pub const SEND_ENTER_DELAY: Duration = Duration::from_millis(300);
 
 /// 貼ってから Enter までの間。`CCNEST_SEND_ENTER_MS=<ミリ秒>` で変えられる (測る用)。

@@ -139,6 +139,50 @@ Requests are small JSON files under `%APPDATA%\ccnest\requests\<pid>\`, picked
 up on the 2 second tick; the folder is removed when the window exits, and
 folders of dead pids are removed the next time a ccnest starts.
 
+### List the tabs of a running window
+
+```sh
+ccnest --list [--to <pid>]
+```
+
+Prints the tabs of a running window (`--to <pid>`, else `CCNEST_PID`) as a JSON
+array, ASCII only like `--closed-windows`. One entry per tab, in tab order:
+`number` (the `N` of `N:name`, from 1), `title` (the name shown on the tab),
+`group` (the sessions-list group, or `null`), `held`, `parent` (always `false`
+for now), `active` (the front tab) and `panes`: `session_id`, `status`
+(`busy` / `background` / `attention` / `shell`, the window's latest judgement
+from its 2 second tick), `asleep` (on hold with Claude stopped), `sendable` and,
+when not sendable, `not_sendable`: `shell`, `asleep`, `enter_pending` (a text
+sent a moment ago is still waiting for its Enter) or `dialog_or_draft` (a
+permission / question / plan dialog is open, or the input box has text). The
+screen is read at that moment for `sendable`.
+
+### Send a message to another tab
+
+```sh
+ccnest --send --session <uuid> --text "message" [--to <pid>]
+ccnest --send --session <uuid> --text-file message.txt [--to <pid>]
+```
+
+Types the text into the input box of the tab whose Claude session is `<uuid>`
+and presses Enter, the same as typing it there: the text is pasted
+(bracketed paste, so a text of several lines arrives as one message) and Enter
+follows 300 ms later. The window picks the tab the same way as
+`--close --session` — only when exactly one tab has that session. Nothing is
+written, and the command exits with code 1 and the reason, when the session
+has no tab or two tabs, the pane runs a shell, the tab is on hold and asleep,
+or the screen is not an empty input box (a dialog is open or something is
+half typed). A tab that is working gets the text too: Claude Code reads it
+after the current work, and the reply line says so. The text is trimmed
+(`\r\n` becomes `\n`); empty text and more than 16,000 characters are
+refused, and so is the sender's own session (found in its parent command
+lines, as `--close` does). Every send is logged as one line in
+`%APPDATA%\ccnest\sends.log` (time, tab name, session id, characters, the
+first 80 characters on one line; `CCNEST_SENDS_LOG=<path>` moves it), and the
+window's status bar says which tab it went to. A window older than v0.1.69
+can not read `--send` / `--list`; the command says so and sends nothing —
+restart that window.
+
 ### Reopen a closed window
 
 ```sh
@@ -709,3 +753,4 @@ ver0.1.66 - 2026-12-12 - The sessions list leaves one blank line above each grou
 ver0.1.67 - 2026-12-13 - Tab keys split in two: `Alt+↑` / `Alt+↓` now go to the previous / next tab (every tab, in the order of the sessions list or the tab bar — what `Alt+←` / `Alt+→` did until now), and `Alt+←` / `Alt+→` go to the previous / next tab that needs you (🟨): green, held and shell-only tabs are skipped, the walk wraps at the ends, a folded group opens when its tab comes to the front, and when no other tab needs you nothing moves and the status bar says `ほかに対応が必要なタブはありません` for 2 s. `Ctrl+Tab` / `Ctrl+Shift+Tab` stay on every tab. The same keys work while the sidebar has the keyboard; `Alt+↑↓` never enter the wheel phantom-arrow check. Group headers of the sessions list no longer show the 🟨 count on the right (`▾ Spike`, folded `▸ 雑務 (3)`). The status bar hint shows `Alt+↑↓:tab  Alt+←→:🟨` before `Alt+F:rename`. E2E `scripts/e2e/alt-arrow-nav.ps1` (fake claude, no window); the E2E scripts that switched tabs with `Alt+←/→` use `Alt+↑/↓`.
 ver0.1.68 - 2026-12-13 - Drag the sidebar's right border to change its width: an orange guide line follows the pointer while you drag and the width (= released column + 1, between 16 and window width − 40; 16 wins in a narrow window) is applied on release, so the panes' size is sent to Claude once. A press without moving, or another button / the wheel / a window resize during the drag, changes nothing; mouse-mode children (Claude Code) get none of the press / drag / release. The width is saved in `%APPDATA%\ccnest\ui.json` (`{"sidebar_width": N}`, unknown keys kept; `CCNEST_UI_PREFS=<path>` moves it) and new windows start with it; a narrower window narrows the sidebar without forgetting the width. The status bar hint now ends with `Alt+↑↓:tab  Alt+←→:🟨` (after `Ctrl+Q:quit`) so a narrow window still shows the older hints. E2E `scripts/e2e/sidebar-resize.ps1` (no window; `-Wt` takes screenshots); every E2E script points `CCNEST_UI_PREFS` at a temp file.
 ver0.1.69 - 2026-12-13 - "Nothing to decide" is also read when it is written `無い` / `ない` (`・今は無い`, `・特にない`) or starts with `何も` (`・何もなし`). Until now only `なし` / `無し` / `ありません` / `None` were read, so a report whose decision section began with `・今は無い` kept the tab 🟨 while a background agent was still running. A section whose first item can be answered now is still 🟨, whatever the later items say. E2E `scripts/e2e/decision-none-wording.ps1` (no window; `-Expect red -Exe <older exe>` shows the 🟨).
+ver0.1.69 - 2026-12-13 - `ccnest --list [--to <pid>]` prints the running window's tabs as ASCII-only JSON (number, name, group, held, parent, active, and per pane the session id, status busy / background / attention / shell, asleep, sendable and the reason when not). `ccnest --send --session <uuid> (--text <text> | --text-file <path>) [--to <pid>]` pastes the text into that session's tab (exactly one tab must have it) and presses Enter 300 ms later, so a multi-line text arrives as one message; it is refused, writing nothing, for a shell pane, a sleeping (held) pane, a dialog or a half-typed input box, an unknown session, a session in two tabs, the sender's own session, empty text or more than 16,000 characters. A working tab gets the text too (read after the current work). Sends are logged in `%APPDATA%\ccnest\sends.log` (`CCNEST_SENDS_LOG`) and shown in the status bar; a window older than v0.1.69 is reported as an old version. A pane's screen now starts at the pseudo console's size (40 x 140, was 24 x 80), so a tab opened in the background and never shown has a readable screen (its status and the empty-input-box check were wrong before). E2E `scripts/e2e/send-tab.ps1` (fake claude, `-OldExe`) and `scripts/e2e/send-tab-real.ps1` (the real claude).

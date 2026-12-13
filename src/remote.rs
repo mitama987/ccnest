@@ -2029,7 +2029,7 @@ mod tests {
 //                       / Reply.tabs (TabInfo / PaneInfo / PaneState). pick_session_pane
 //                       (SessionPick: the session -> pane core shared by pick_close_pane and
 //                       pick_send_pane), send_check / NotSendable (shell, asleep, pending Enter,
-//                       not at an empty prompt), check_send_text (trim, 16,000 chars),
+//                       not at an empty prompt), check_send_text (trim, CRLF / CR -> LF, 16,000 chars),
 //                       check_not_self, format_send_reply / format_list_reply (an old window
 //                       answers with neither send nor tabs -> "old version"), sends.log
 //                       (CCNEST_SENDS_LOG, sends_log_line, append_sends_log).
