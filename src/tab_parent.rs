@@ -257,7 +257,11 @@ mod tests {
         assert!(is_parent(&path, "new"));
         assert!(!is_parent(&path, "plain2"));
         let mut p = load(&path);
-        assert_eq!(apply_carry(&mut p, &moved, 10), 0, "もう写してあれば何もしない");
+        assert_eq!(
+            apply_carry(&mut p, &moved, 10),
+            0,
+            "もう写してあれば何もしない"
+        );
     }
 
     /// 写すものが無ければファイルを作らない。

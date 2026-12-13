@@ -84,6 +84,109 @@ pub struct Request {
     pub send: Option<SendRequest>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub list: bool,
+    /// 親タブにする／外す (v0.1.71)。v0.1.70 以前の窓はこれを知らずに「空の足す依頼」と
+    /// して読み、`parent` の無い返事を返す ([`format_parent_reply`] が「古い版」と言う)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ParentRequest>,
+}
+
+/// 「このセッションのタブを親タブにして／外して」(`ccnest --parent [--off]`・v0.1.71)。
+/// タブはセッションで決める (`--close` と同じ: 候補のどれかを持つタブがちょうど 1 つの
+/// ときだけ)。候補が無い依頼は送らない ([`parent_request`]・`CCNEST_PANE` では決めない)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParentRequest {
+    pub sessions: Vec<Uuid>,
+    /// true = 親にする、false = 外す (`--off`)。
+    pub on: bool,
+}
+
+/// `--parent` を受け付けたときの返事 (v0.1.71)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParentReply {
+    /// そのタブの表示名。
+    pub tab_title: String,
+    /// 一致したセッション。
+    pub session: Uuid,
+    /// 親にした (true)・外した (false)。
+    pub on: bool,
+    /// 何か変わったか (もう親だった／もともと親でなかったら false)。
+    pub changed: bool,
+    /// 印が外れたほかのタブ (前の親) の名前。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleared: Vec<String>,
+}
+
+/// 純粋 (送る側): `--parent` の依頼を組む。セッションの候補 (`--session` か、親プロセスを
+/// たどって拾ったもの) が無ければ断る (どのタブか決められない)。
+pub fn parent_request(sessions: Vec<Uuid>, on: bool) -> Result<ParentRequest> {
+    if sessions.is_empty() {
+        return Err(anyhow!(
+            "どのタブか分かりません。--session <uuid> を付けるか、ccnest のタブの中の claude から打ってください (何も変えていません)"
+        ));
+    }
+    Ok(ParentRequest { sessions, on })
+}
+
+/// 純粋 (窓側): `--parent` のタブ。セッションの候補のどれかを持つタブがちょうど 1 つの
+/// ときだけ、その (ペイン, 一致したセッション)。
+pub fn pick_parent_pane(
+    sessions: &[Uuid],
+    panes: &[(usize, PaneId, Uuid)],
+) -> Result<(PaneId, Uuid), String> {
+    if sessions.is_empty() {
+        return Err("どのタブか決める目印 (セッション) がありません".to_string());
+    }
+    match pick_session_pane(sessions, panes) {
+        SessionPick::One { pane, session } => Ok((pane, session)),
+        SessionPick::NoTab => Err(format!(
+            "セッション {} のタブはこの窓にありません",
+            short_ids(sessions)
+        )),
+        SessionPick::ManyTabs(n) => Err(format!(
+            "セッション {} のタブがこの窓に {n} 個あります (どれか決められません)",
+            short_ids(sessions)
+        )),
+    }
+}
+
+/// `--parent` の返事の表示: 1 行 (どのタブを親にした／外した)。断られた・古い窓は Err。
+pub fn format_parent_reply(pid: u32, reply: &Reply) -> Result<String> {
+    if let Some(e) = &reply.error {
+        return Err(anyhow!(
+            "ccnest {pid}: 親タブを変えられません: {e} (何も変えていません)"
+        ));
+    }
+    let Some(p) = &reply.parent else {
+        if old_window_reply(reply) {
+            return Err(anyhow!(
+                "ccnest {pid}: この窓は古い版で --parent を読めません。窓を開き直してください (何も変えていません)"
+            ));
+        }
+        return Err(anyhow!(
+            "ccnest {pid}: 返事に親タブの結果がありません (何も変えていません)"
+        ));
+    };
+    let sid = &p.session.to_string()[..8];
+    let text = match (p.on, p.changed) {
+        (true, true) if p.cleared.is_empty() => {
+            format!("タブ「{}」を親タブにしました", p.tab_title)
+        }
+        (true, true) => format!(
+            "タブ「{}」を親タブにしました (前の親「{}」の印は外しました)",
+            p.tab_title,
+            p.cleared.join("」「")
+        ),
+        (true, false) => format!(
+            "タブ「{}」はもう親タブです (何も変えていません)",
+            p.tab_title
+        ),
+        (false, true) => format!("タブ「{}」の親タブの印を外しました", p.tab_title),
+        (false, false) => format!(
+            "タブ「{}」は親タブではありません (何も変えていません)",
+            p.tab_title
+        ),
+    };
+    Ok(format!("ccnest {pid}: {text} (セッション {sid})"))
 }
 
 fn is_false(b: &bool) -> bool {
@@ -261,7 +364,7 @@ pub struct TabInfo {
     /// 左の一覧のグループ。無ければ null。
     pub group: Option<String>,
     pub held: bool,
-    /// 親タブか (P2 で使う。今は常に false)。
+    /// 親タブか (v0.1.71 から。それより前の窓は常に false)。
     pub parent: bool,
     /// 今前面のタブか。
     pub active: bool,
@@ -374,6 +477,9 @@ pub struct Reply {
     /// `--list` の答え (v0.1.70 から)。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tabs: Option<Vec<TabInfo>>,
+    /// `--parent` を受け付けた (v0.1.71 から)。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ParentReply>,
 }
 
 impl Reply {
@@ -764,10 +870,14 @@ pub fn format_close_reply(pid: u32, request: &CloseRequest, reply: &Reply) -> Re
     ))
 }
 
-/// 古い窓 (v0.1.70 以前) が `send` / `list` の依頼に返す返事か: `send` も `tabs` も
-/// `close` も無く、断りも無い (空の足す依頼として読んだ)。
+/// 古い窓が `send` / `list` (v0.1.70 より前) や `parent` (v0.1.71 より前) の依頼に返す
+/// 返事か: `send` も `tabs` も `close` も `parent` も無く、断りも無い (空の足す依頼として読んだ)。
 fn old_window_reply(reply: &Reply) -> bool {
-    reply.error.is_none() && reply.send.is_none() && reply.tabs.is_none() && reply.close.is_none()
+    reply.error.is_none()
+        && reply.send.is_none()
+        && reply.tabs.is_none()
+        && reply.close.is_none()
+        && reply.parent.is_none()
 }
 
 /// `--send` の返事の表示。送れたら 1 行 (どのタブへ・何文字・状態)、断られたら理由
@@ -1746,6 +1856,187 @@ mod tests {
         );
     }
 
+    /// v0.1.71 `--parent`: 依頼の JSON (sessions と on)。足す・閉じる・送る依頼の JSON には
+    /// `parent` を出さない。返事も往復する。
+    #[test]
+    fn parent_request_and_reply_roundtrip_as_json() {
+        let req = Request {
+            parent: Some(parent_request(vec![id(A)], false).unwrap()),
+            ..Request::default()
+        };
+        let json = serde_json::to_string(&req).unwrap();
+        assert!(
+            json.contains(r#""parent":{"sessions":[""#) && json.contains(r#""on":false"#),
+            "{json}"
+        );
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+        assert!(!serde_json::to_string(&send_req(A, "x"))
+            .unwrap()
+            .contains("parent"));
+        assert!(!serde_json::to_string(&Request::default())
+            .unwrap()
+            .contains("parent"));
+        let reply = Reply {
+            parent: Some(ParentReply {
+                tab_title: "司令塔".to_string(),
+                session: id(A),
+                on: true,
+                changed: true,
+                cleared: vec!["前".to_string()],
+            }),
+            ..Reply::default()
+        };
+        let back: Reply = serde_json::from_str(&serde_json::to_string(&reply).unwrap()).unwrap();
+        assert_eq!(back, reply);
+        // cleared が空なら JSON に出さない (読むときは空)。
+        let none = ParentReply {
+            cleared: Vec::new(),
+            ..reply.parent.clone().unwrap()
+        };
+        let json = serde_json::to_string(&none).unwrap();
+        assert!(!json.contains("cleared"), "{json}");
+        assert_eq!(serde_json::from_str::<ParentReply>(&json).unwrap(), none);
+    }
+
+    /// 候補のセッションが無い `--parent` は送る前に断る (CCNEST_PANE では決めない)。
+    #[test]
+    fn parent_request_needs_a_session() {
+        let msg = parent_request(Vec::new(), true).unwrap_err().to_string();
+        assert!(
+            msg.contains("--session") && msg.contains("何も変えていません"),
+            "{msg}"
+        );
+        let r = parent_request(vec![id(A), id(B)], true).unwrap();
+        assert_eq!((r.sessions.len(), r.on), (2, true));
+    }
+
+    /// 窓側: 候補のどれかを持つタブがちょうど 1 つのときだけ。0 個・2 個以上・候補なしは断る。
+    #[test]
+    fn pick_parent_pane_takes_exactly_one_tab() {
+        let panes = vec![
+            (0, 1, id(A)),
+            (1, 2, id(B)),
+            (1, 5, id(C)),
+            (2, 3, id(D)),
+            (3, 4, id(D)),
+        ];
+        assert_eq!(pick_parent_pane(&[id(B)], &panes), Ok((2, id(B))));
+        assert_eq!(
+            pick_parent_pane(&[id(C), id(B)], &panes),
+            Ok((2, id(B))),
+            "同じタブの 2 ペインは 1 タブ"
+        );
+        let e = pick_parent_pane(&[Uuid::nil()], &panes).unwrap_err();
+        assert!(e.contains("ありません"), "{e}");
+        let e = pick_parent_pane(&[id(D)], &panes).unwrap_err();
+        assert!(e.contains("2 個"), "{e}");
+        let e = pick_parent_pane(&[id(A), id(D)], &panes).unwrap_err();
+        assert!(e.contains("3 個"), "{e}");
+        assert!(pick_parent_pane(&[], &panes).is_err());
+    }
+
+    /// 返事の表示は 1 行 (どのタブを親にした／外した・前の親・セッションの先頭 8 文字)。
+    #[test]
+    fn format_parent_reply_is_one_line() {
+        let reply = |on, changed, cleared: &[&str]| Reply {
+            parent: Some(ParentReply {
+                tab_title: "司令塔".to_string(),
+                session: id(A),
+                on,
+                changed,
+                cleared: cleared.iter().map(|s| s.to_string()).collect(),
+            }),
+            ..Reply::default()
+        };
+        let t = format_parent_reply(42, &reply(true, true, &[])).unwrap();
+        assert_eq!(
+            t,
+            format!(
+                "ccnest 42: タブ「司令塔」を親タブにしました (セッション {})",
+                &A[..8]
+            )
+        );
+        let t = format_parent_reply(42, &reply(true, true, &["前の親"])).unwrap();
+        assert!(t.contains("前の親「前の親」の印は外しました"), "{t}");
+        let t = format_parent_reply(42, &reply(true, false, &[])).unwrap();
+        assert!(t.contains("もう親タブです"), "{t}");
+        let t = format_parent_reply(42, &reply(false, true, &[])).unwrap();
+        assert!(t.contains("親タブの印を外しました"), "{t}");
+        let t = format_parent_reply(42, &reply(false, false, &[])).unwrap();
+        assert!(t.contains("親タブではありません"), "{t}");
+        for on in [true, false] {
+            for changed in [true, false] {
+                assert_eq!(
+                    format_parent_reply(1, &reply(on, changed, &["x"]))
+                        .unwrap()
+                        .lines()
+                        .count(),
+                    1
+                );
+            }
+        }
+        let refused = Reply {
+            error: Some("セッション 7f460491 のタブはこの窓にありません".to_string()),
+            ..Reply::default()
+        };
+        let msg = format_parent_reply(42, &refused).unwrap_err().to_string();
+        assert!(
+            msg.contains("ありません") && msg.contains("何も変えていません"),
+            "{msg}"
+        );
+    }
+
+    /// v0.1.70 の窓の依頼の形 (send / list はあるが parent は無い)。
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct V170Request {
+        #[serde(default)]
+        resumes: Vec<ResumeSpec>,
+        #[serde(default)]
+        close: Option<CloseRequest>,
+        #[serde(default)]
+        send: Option<SendRequest>,
+        #[serde(default)]
+        list: bool,
+    }
+
+    /// v0.1.70 以前の窓は `--parent` の依頼を「空の足す依頼」として読み (何も開かない)、
+    /// parent の無い返事を返す → 送る側は「古い版・開き直して」と言う。
+    #[test]
+    fn old_windows_read_parent_as_an_empty_add() {
+        let req = Request {
+            parent: Some(parent_request(vec![id(A)], true).unwrap()),
+            ..Request::default()
+        };
+        let json = serde_json::to_string(&req).unwrap();
+        let old: V170Request = serde_json::from_str(&json).unwrap();
+        assert!(old.resumes.is_empty() && old.close.is_none() && old.send.is_none() && !old.list);
+        let old168: V168Request = serde_json::from_str(&json).unwrap();
+        assert!(old168.resumes.is_empty() && old168.close.is_none());
+        let old_reply: Reply =
+            serde_json::from_str(&serde_json::to_string(&V168Reply::default()).unwrap()).unwrap();
+        let msg = format_parent_reply(16096, &old_reply)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            msg.contains("古い版")
+                && msg.contains("開き直して")
+                && msg.contains("何も変えていません"),
+            "{msg}"
+        );
+        // 新しい返事 (parent あり) は古い窓の返事ではない。
+        assert!(!old_window_reply(&Reply {
+            parent: Some(ParentReply {
+                tab_title: String::new(),
+                session: id(A),
+                on: false,
+                changed: false,
+                cleared: Vec::new(),
+            }),
+            ..Reply::default()
+        }));
+    }
+
     /// 送れたら 1 行 (タブ名・文字数・状態)。実行中なら「今の作業のあとに読まれます」。
     /// 断られたら理由つきのエラー。
     #[test]
@@ -2033,3 +2324,10 @@ mod tests {
 //                       check_not_self, format_send_reply / format_list_reply (an old window
 //                       answers with neither send nor tabs -> "old version"), sends.log
 //                       (CCNEST_SENDS_LOG, sends_log_line, append_sends_log).
+// ver0.5 - 2026-12-13 - v0.1.71 (親タブ P2) `ccnest --parent [--off] [--session <uuid>]`:
+//                       Request.parent (ParentRequest { sessions, on }) / Reply.parent
+//                       (ParentReply: tab_title, session, on, changed, cleared). parent_request
+//                       (sender: refuses without a session candidate), pick_parent_pane (window:
+//                       exactly one tab), format_parent_reply (one line; an old window answers
+//                       with no parent -> "old version, reopen the window"). old_window_reply
+//                       also checks parent. TabInfo.parent is filled by the window now.

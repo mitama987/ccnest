@@ -62,6 +62,11 @@ pub struct Cli {
     /// `--text <文>` / `--text-file <path>` の文 (ファイルはここで読む・整えるのは
     /// 送る直前の `remote::check_send_text`)。
     pub send_text: Option<String>,
+    /// `--parent`: 動いている窓の、このタブ (`--session` か、親プロセスをたどって拾った
+    /// セッションのタブ) を親タブにする (v0.1.71)。
+    pub parent: bool,
+    /// `--off`: `--parent` で、親タブにする代わりに印を外す。
+    pub off: bool,
 }
 
 impl Cli {
@@ -173,6 +178,10 @@ where
             cli.list = true;
         } else if arg == "--send" {
             cli.send = true;
+        } else if arg == "--parent" {
+            cli.parent = true;
+        } else if arg == "--off" {
+            cli.off = true;
         } else if arg == "--text" {
             let value = it.next().ok_or_else(|| anyhow!("--text needs <text>"))?;
             set_send_text(&mut cli, value)?;
@@ -249,6 +258,24 @@ where
     if cli.send_text.is_some() {
         return Err(anyhow!("--text / --text-file are only valid with --send"));
     }
+    if cli.parent {
+        let alone = Cli {
+            parent: true,
+            off: cli.off,
+            to: cli.to,
+            sessions: cli.sessions.clone(),
+            ..Cli::default()
+        };
+        if cli != alone {
+            return Err(anyhow!(
+                "--parent cannot be combined with --add / --close / --send / --list / --resume / --restore / --after / a folder (only --off, --session and --to)"
+            ));
+        }
+        return Ok(cli);
+    }
+    if cli.off {
+        return Err(anyhow!("--off is only valid with --parent"));
+    }
     if cli.close {
         if cli.add
             || !cli.resumes.is_empty()
@@ -282,7 +309,9 @@ where
         return Err(anyhow!("--after is only valid with --close"));
     }
     if !cli.sessions.is_empty() {
-        return Err(anyhow!("--session is only valid with --close or --send"));
+        return Err(anyhow!(
+            "--session is only valid with --close, --send or --parent"
+        ));
     }
     if cli.add {
         if cli.resumes.is_empty() && !cli.restoring() {
@@ -296,7 +325,9 @@ where
             ));
         }
     } else if cli.to.is_some() {
-        return Err(anyhow!("--to is only valid with --add, --list or --send"));
+        return Err(anyhow!(
+            "--to is only valid with --add, --list, --send or --parent"
+        ));
     }
     Ok(cli)
 }
@@ -885,6 +916,46 @@ mod tests {
         assert!(parse(&["--close", "--session", ID]).is_ok());
     }
 
+    /// v0.1.71 `--parent [--off] [--session <uuid>]... [--to <pid>]`。
+    #[test]
+    fn parent_with_off_session_and_to() {
+        let cli = parse(&["--parent"]).unwrap();
+        assert!(cli.parent && !cli.off && cli.sessions.is_empty() && cli.to.is_none());
+        let cli = parse(&["--parent", "--off"]).unwrap();
+        assert!(cli.parent && cli.off);
+        let arg = format!("--session={ID2}");
+        let cli = parse(&["--off", "--session", ID, &arg, "--to=42", "--parent"]).unwrap();
+        assert!(cli.parent && cli.off);
+        assert_eq!(cli.sessions.len(), 2);
+        assert_eq!(cli.to, Some(42));
+        assert!(!cli.close && !cli.send && !cli.list && !cli.add);
+    }
+
+    /// `--parent` の誤用・`--off` の単独は窓に頼む前にエラー。
+    #[test]
+    fn parent_errors() {
+        assert!(parse(&["--off"]).is_err(), "--parent なしの --off");
+        assert!(parse(&["--close", "--off"]).is_err());
+        assert!(parse(&["--parent", "--session"]).is_err());
+        assert!(parse(&["--parent", "--session", "not-a-uuid"]).is_err());
+        for extra in [
+            &["--close"][..],
+            &["--add"],
+            &["--resume", ID2],
+            &["--restore"],
+            &["--after", "3"],
+            &[r"C:\work"],
+            &["--closed-windows"],
+            &["--list"],
+            &["--send", "--session", ID, "--text", "x"],
+            &["--text", "x"],
+        ] {
+            let mut args = vec!["--parent"];
+            args.extend_from_slice(extra);
+            assert!(parse(&args).is_err(), "{extra:?}");
+        }
+    }
+
     /// 既存の起動 (--add 無し) は add=false のまま。
     #[test]
     fn plain_launch_is_not_add() {
@@ -925,3 +996,7 @@ mod tests {
 //                       <uuid> (--text <text> | --text-file <path>) [--to <pid>]` (Cli.send /
 //                       Cli.send_text; exactly one --session; the file is read here). --session
 //                       is valid with --close or --send; --to with --add, --list or --send.
+// ver0.9 - 2026-12-13 - v0.1.71: `--parent [--off] [--session <uuid>]... [--to <pid>]` (Cli.parent /
+//                       Cli.off): make the tab the parent tab (or take the mark off) in a running
+//                       window. Only --off / --session / --to go with it; --off only with --parent.
+//                       --session is valid with --close, --send or --parent; --to also with --parent.

@@ -1013,7 +1013,7 @@ fn draw_sessions(
 ) {
     // 前面が替わったら、そのタブのグループを開く (たたんであっても)。
     if let Some(tab) = app.tabs.get(app.active_tab) {
-        let bucket = sessions::bucket_of(tab.topic.as_deref(), tab.held);
+        let bucket = sessions::bucket_of(tab.topic.as_deref(), tab.held, tab.parent);
         app.sidebar
             .open_group_of_new_front(app.active_tab, bucket.name());
     }
@@ -2895,3 +2895,5 @@ mod tests {
 //                        wide, full height). While app.sidebar_resize is set, an orange
 //                        guide line (theme.border_claude `│`) is drawn at the pointer's column
 //                        over the sidebar's height, below the context menu.
+// ver0.32 - 2026-12-13 - v0.1.71: the sessions list puts a parent tab in Bucket::Parent
+//                        (bucket_of(topic, held, parent)) = the 「親」 header on top.
