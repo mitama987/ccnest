@@ -1,11 +1,11 @@
-﻿# King (親タブ・v0.1.71 P2。画面の呼び名は v0.1.72 で King) の見た目を
+﻿# Orchestrator (親タブ・v0.1.71 P2。画面の呼び名は v0.1.72 で Orchestrator) の見た目を
 # Windows Terminal の実画面で撮る (前と後の 2 枚)。
 # session-groups-wt.ps1 と同じ作り: 使い捨ての ccnest を WT の新しい窓で 1 回だけ起こし、
 # PrintWindow(PW_RENDERFULLCONTENT) で撮る (ほかの窓に隠れていても撮れる・前面に出たら元の窓へ戻す)。
 # 名前・グループは一時フォルダに先に書いておき、7 個のセッションを --resume で開く (偽 claude)。
-#   Spike 2 本 / King (ccnest) / ダンススクール 2 本 / ccnest 1 本 / 未分類 1 本
-# 1 枚目 (前): King なし。2 枚目 (後): `ccnest --parent --to <この窓> --session <King>`
-# のあと、見出し「▾ King」の下にそのタブが一番上に出る。画面の行を読んで確かめてから撮る。
+#   Spike 2 本 / Orchestrator (ccnest) / ダンススクール 2 本 / ccnest 1 本 / 未分類 1 本
+# 1 枚目 (前): Orchestrator なし。2 枚目 (後): `ccnest --parent --to <この窓> --session <Orchestrator>`
+# のあと、見出し「▾ Orchestrator」の下にそのタブが一番上に出る。画面の行を読んで確かめてから撮る。
 # ゆうさんの ccnest と %APPDATA%\ccnest には触らない (宛先は必ず --to <使い捨ての pid>)。
 param(
   [string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\ccnest.exe'),
@@ -45,14 +45,14 @@ Set-Content $shim @(
 $tabs = @(
   @{ Name = 'note記事とフォーム'; Group = 'Spike' },
   @{ Name = 'Spike記事'; Group = 'Spike' },
-  @{ Name = 'King'; Group = 'ccnest' },
+  @{ Name = 'Orchestrator'; Group = 'ccnest' },
   @{ Name = 'テスト環境を開く'; Group = 'ダンススクール' },
   @{ Name = '入金の確認'; Group = 'ダンススクール' },
   @{ Name = 'ccnestのタブを縮める'; Group = 'ccnest' },
   @{ Name = 'ココナラ出品案'; Group = $null }
 )
-$PARENT_NAME = 'King'
-$HEADER = 'King'
+$PARENT_NAME = 'Orchestrator'
+$HEADER = 'Orchestrator'
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 $namesJ = [ordered]@{}; $groupsJ = [ordered]@{}; $ids = @(); $parentId = $null
 foreach ($t in $tabs) {
@@ -171,7 +171,7 @@ try {
   if ($side[2] -cne "$([char]0x25BE) $HEADER" -or $side[3] -notmatch "\d+ $PARENT_NAME$") { throw "the parent is not on top: '$($side[2])' / '$($side[3])'" }
   if (@($side | Where-Object { $_.Contains('親') }).Count -ne 0) { throw 'the old word 親 is still in the list' }
   # 返事の日本語はコンソールの文字コードで化けることがあるので、英字の部分だけ見る。
-  if ("$out" -notmatch "King") { throw "the --parent reply does not say King: $out" }
+  if ("$out" -notmatch "Orchestrator") { throw "the --parent reply does not say Orchestrator: $out" }
   Take-Shot $hwnd $After
   'PASS'
 } finally {
@@ -188,5 +188,5 @@ try {
 #                       Windows Terminal window: 7 sessions opened with --resume (Spike /
 #                       ccnest / ダンススクール / 未分類), then `--parent --to <pid> --session`
 #                       puts 司令塔 under the 親 header on top.
-# ver0.2 - 2026-12-13 - v0.1.72: the header is 「▾ King」 (checked in full, no 親 left),
-#                       the sample tab is named King, the reply says "King".
+# ver0.2 - 2026-12-13 - v0.1.72: the header is 「▾ Orchestrator」 (checked in full, no 親 left),
+#                       the sample tab is named Orchestrator, the reply says "Orchestrator".

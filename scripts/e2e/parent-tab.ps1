@@ -34,7 +34,7 @@
 #     is still empty
 # Window T (CCNEST_SIDEBAR=off = the tab bar, AI groups off): xray, yankee, zulu
 #  9. `--parent --session <zulu>`: the tab bar starts with "1:zulu" (moved to the front)
-# 9b. (v0.1.72) foxtrot has no name: the last user text starts with the King's mark
+# 9b. (v0.1.72) foxtrot has no name: the last user text starts with the Orchestrator's mark
 #     line -> the tab is named after the next line; a text with only the mark (new or old)
 #     keeps the name; the old mark is skipped too; a text without the mark is as before
 # 10. (-OldExe <exe> ..., e.g. the v0.1.70 ccnest.exe) a window of an older version answers
@@ -61,14 +61,14 @@ $callsFile = Join-Path $work 'haiku-calls.txt'
 $screenFile = Join-Path $work 'screen.txt'
 $utf8 = New-Object Text.UTF8Encoding $false
 function U($codes) { -join ($codes | ForEach-Object { [char]$_ }) }
-# v0.1.72: the on-screen name of the parent is "King" (the old header was U+89AA).
-$PARENT = 'King'                                   # the parent header
+# v0.1.72: the on-screen name of the parent is "Orchestrator" (the old header was U+89AA).
+$PARENT = 'Orchestrator'                                   # the parent header
 $OLDPARENT = U 0x89AA                                      # the v0.1.71 word (must not be on screen)
 $UNGROUPED = U 0x672A, 0x5206, 0x985E                      # ungrouped
-$MAKE = 'King ' + (U 0x306B, 0x3059, 0x308B)       # make parent
-$TAKEOFF = 'King ' + (U 0x3092, 0x5916, 0x3059)    # take parent off
+$MAKE = 'Orchestrator ' + (U 0x306B, 0x3059, 0x308B)       # make parent
+$TAKEOFF = 'Orchestrator ' + (U 0x3092, 0x5916, 0x3059)    # take parent off
 $OLDVER = U 0x53E4, 0x3044, 0x7248                            # old version
-$PREV = (U 0x524D, 0x306E) + ' King'               # previous parent
+$PREV = (U 0x524D, 0x306E) + ' Orchestrator'               # previous parent
 $NOTAB = U 0x3042, 0x308A, 0x307E, 0x305B, 0x3093          # (there) is not
 $UNKNOWN = U 0x5206, 0x304B, 0x308A, 0x307E, 0x305B, 0x3093 # cannot tell
 $NOTPARENT = U 0x3067, 0x306F, 0x3042, 0x308A, 0x307E, 0x305B, 0x3093 # is not (the parent)
@@ -110,9 +110,9 @@ function New-Session($name) {
 }
 $ids = [ordered]@{}
 foreach ($n in @('alpha', 'bravo', 'cc', 'delta', 'echo', 'xray', 'yankee', 'zulu', 'oscar')) { $ids[$n] = New-Session $n }
-# v0.1.72: the mark the King puts on the first line of a sent text. A tab with no name
+# v0.1.72: the mark the Orchestrator puts on the first line of a sent text. A tab with no name
 # (no custom-title, no AI title) is named after the last user text; the mark must not be it.
-$MARK = (U 0xFF08) + 'King ' + (U 0x304B, 0x3089, 0x30FB, 0x3086, 0x3046, 0x3055, 0x3093, 0x306E, 0x6307, 0x793A, 0xFF09)
+$MARK = (U 0xFF08) + 'Orchestrator ' + (U 0x304B, 0x3089, 0x30FB, 0x3086, 0x3046, 0x3055, 0x3093, 0x306E, 0x6307, 0x793A, 0xFF09)
 $OLDMARK = (U 0xFF08, 0x89AA, 0x30BF, 0x30D6, 0x304B, 0x3089, 0x30FB, 0x3086, 0x3046, 0x3055, 0x3093, 0x306E, 0x6307, 0x793A, 0xFF09)
 function User-Line($id, $text) { '{"type":"user","message":{"role":"user","content":' + ($text | ConvertTo-Json -Compress) + '},"sessionId":"' + $id + '"}' }
 function Add-UserText($id, $text) { [IO.File]::AppendAllText((Join-Path $projDir "$id.jsonl"), (User-Line $id $text) + "`n", $utf8) }
@@ -347,7 +347,7 @@ try {
   Run-Ccnest @('--parent', '--to', $h.Cc, '--session', $nobody)
   Check ($last.Code -eq 1 -and $last.Err.Contains($NOTAB) -and $last.Err -match $nobody.Substring(0, 8)) "an unknown session: exit 1, names it"
   Run-Ccnest @('--parent', '--off', '--to', $h.Cc, '--session', $ids.bravo)
-  Check ($last.Code -eq 0 -and $last.Out.Contains("King $NOTPARENT")) "--off on bravo (not the parent): exit 0, says it is not the King"
+  Check ($last.Code -eq 0 -and $last.Out.Contains("Orchestrator $NOTPARENT")) "--off on bravo (not the parent): exit 0, says it is not the Orchestrator"
   $dead = (Start-Process cmd.exe -ArgumentList '/c', 'exit' -WindowStyle Hidden -PassThru -Wait).Id
   Run-Ccnest @('--parent', '--to', $dead, '--session', $ids.bravo)
   Check ($last.Code -eq 1 -and $last.Err -match "pid $dead") "a pid that is not running: exit 1"
@@ -371,13 +371,13 @@ try {
   "9b. a tab without a name (foxtrot): the mark on the first line of a sent text is not its name"
   $s = Wait-For $h.Cc 10 { param($x) $x[0].Text -match '4:foxtrot-task' }
   "   [0] " + $s[0].Text
-  Check ($s[0].Text -match '\b4:foxtrot-task' -and -not $s[0].Text.Contains('King')) "the mark line is skipped: the tab is named after the next line (foxtrot-task)"
+  Check ($s[0].Text -match '\b4:foxtrot-task' -and -not $s[0].Text.Contains('Orchestrator')) "the mark line is skipped: the tab is named after the next line (foxtrot-task)"
   Add-UserText $ids.foxtrot $MARK
   Add-UserText $ids.foxtrot "$OLDMARK`n`n"
   Start-Sleep -Seconds 5
   $s = Send $h.Cc 'sleep:200'
   "   [0] " + $s[0].Text
-  Check ($s[0].Text -match '\b4:foxtrot-task' -and -not $s[0].Text.Contains('King') -and -not $s[0].Text.Contains($OLDPARENT)) "a text with only the mark (new and old) keeps the name"
+  Check ($s[0].Text -match '\b4:foxtrot-task' -and -not $s[0].Text.Contains('Orchestrator') -and -not $s[0].Text.Contains($OLDPARENT)) "a text with only the mark (new and old) keeps the name"
   Add-UserText $ids.foxtrot "$OLDMARK`ngolf-task"
   $s = Wait-For $h.Cc 10 { param($x) $x[0].Text -match '4:golf-task' }
   "   [0] " + $s[0].Text
@@ -419,7 +419,7 @@ try {
 #                       `--parent [--off]` (also from the parent command line) and the
 #                       right-click menu, one parent per window, the group kept, --list parent,
 #                       the tab bar puts it first, refusals, -OldExe answers "old version".
-# ver0.2 - 2026-12-13 - v0.1.72: the on-screen name is "King" (header, menu items, the
+# ver0.2 - 2026-12-13 - v0.1.72: the on-screen name is "Orchestrator" (header, menu items, the
 #                       --parent reply); checks the header is not cut and the old word is gone.
-#                       9b: a tab without a name (foxtrot) is not named after the King's
+#                       9b: a tab without a name (foxtrot) is not named after the Orchestrator's
 #                       mark line (new / old mark skipped, mark only keeps the name, plain text as before).

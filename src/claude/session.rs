@@ -208,11 +208,11 @@ const EXCLUDED_TASK_PREFIXES: &[&str] = &[
     "[Request interrupted",
 ];
 
-/// King (親タブ) から `ccnest --send` で届いた文の 1 行目に付く印 (v0.1.72)。
+/// Orchestrator (親タブ) から `ccnest --send` で届いた文の 1 行目に付く印 (v0.1.72)。
 /// 印はタブの名前・AI の題の材料にしない (送るたびに、名前の無いタブの名前が印に
 /// 変わっていた)。今の印と、v0.1.72 より前の印 (「親タブから」) の両方をはじく。
 const SENT_MARKERS: &[&str] = &[
-    "（King から・ゆうさんの指示）",
+    "（Orchestrator から・ゆうさんの指示）",
     "（親タブから・ゆうさんの指示）",
 ];
 
@@ -245,7 +245,7 @@ fn task_line(text: &str) -> Option<&str> {
 
 /// user 行から「本当のユーザー発話」だけを取り出す。tool_result のみの行、
 /// isMeta 行、コマンド/リマインダのラッパ行、中断通知は除外する。
-/// 採用時は最初の text の先頭行 (King から送った文は印の次の行・
+/// 採用時は最初の text の先頭行 (Orchestrator から送った文は印の次の行・
 /// [`task_line`]) を trim し、[`TASK_MAX_CHARS`] で打ち切る。
 fn user_task_text(entry: &Entry) -> Option<String> {
     if entry.is_meta == Some(true) {
@@ -1302,12 +1302,12 @@ mod tests {
         );
     }
 
-    // v0.1.72: King から送った文は、1 行目の印を飛ばして次の行 (ゆうさんの
+    // v0.1.72: Orchestrator から送った文は、1 行目の印を飛ばして次の行 (ゆうさんの
     // 言葉) を名前の材料にする。今の印と昔の印 (親タブから) のどちらも。
     #[test]
     fn sent_marker_line_is_skipped_for_the_next_line() {
         for mark in [
-            "（King から・ゆうさんの指示）",
+            "（Orchestrator から・ゆうさんの指示）",
             "（親タブから・ゆうさんの指示）",
         ] {
             let jsonl = format!(
@@ -1343,7 +1343,7 @@ mod tests {
     fn sent_marker_only_keeps_the_previous_task() {
         let jsonl = r#"
 {"type":"user","message":{"role":"user","content":"前の依頼"}}
-{"type":"user","message":{"role":"user","content":"（King から・ゆうさんの指示）"}}
+{"type":"user","message":{"role":"user","content":"（Orchestrator から・ゆうさんの指示）"}}
 {"type":"user","message":{"role":"user","content":"（親タブから・ゆうさんの指示）\n\n"}}
 "#;
         assert_eq!(
@@ -1351,7 +1351,7 @@ mod tests {
             Some("前の依頼")
         );
         // 最初の発話が印だけなら、名前の候補は無いまま。
-        let jsonl = r#"{"type":"user","message":{"role":"user","content":"（King から・ゆうさんの指示）"}}"#;
+        let jsonl = r#"{"type":"user","message":{"role":"user","content":"（Orchestrator から・ゆうさんの指示）"}}"#;
         assert_eq!(session_info_from_str(jsonl).task, None);
     }
 
@@ -1361,13 +1361,13 @@ mod tests {
     fn text_without_a_leading_marker_is_unchanged() {
         assert_eq!(task_line("ふつうの依頼\n2 行目"), Some("ふつうの依頼"));
         assert_eq!(
-            task_line("先に言葉\n（King から・ゆうさんの指示）"),
+            task_line("先に言葉\n（Orchestrator から・ゆうさんの指示）"),
             Some("先に言葉")
         );
         assert_eq!(task_line("  \n  "), None);
         // 印と同じ行に続きがあれば、その続き。
         assert_eq!(
-            task_line("（King から・ゆうさんの指示） 同じ行の依頼\n次"),
+            task_line("（Orchestrator から・ゆうさんの指示） 同じ行の依頼\n次"),
             Some("同じ行の依頼")
         );
         // 似ているが別の括弧書きは印ではない。
@@ -1805,8 +1805,8 @@ mod tests {
 //                       last_reply (tail 256 KB doubling to 8 MB, then the whole file),
 //                       find_session_dir (cwd folder, else projects/*/<id>.jsonl newest) and
 //                       last_reply_of (follows continued-in with restore::follow_chain).
-// ver0.11 - 2026-12-13 - v0.1.72: the mark that the King puts on the first line of a sent
-//                       text (SENT_MARKERS: 「（King から・ゆうさんの指示）」 and the older
+// ver0.11 - 2026-12-13 - v0.1.72: the mark that the Orchestrator puts on the first line of a sent
+//                       text (SENT_MARKERS: 「（Orchestrator から・ゆうさんの指示）」 and the older
 //                       「（親タブから・ゆうさんの指示）」) is not a task: task_line skips it and takes
 //                       the next non-empty line (or the rest of the same line); a text with only
 //                       the mark is not a task (the previous one stays). The tab name, the AI title
