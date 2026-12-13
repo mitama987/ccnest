@@ -465,14 +465,9 @@ mod tests {
         assert_eq!(settle(&"あ".repeat(41), &[]), None, "説明文は捨てる");
         assert_eq!(settle("未分類", &[]), None);
         assert_eq!(settle("保留", &[]), None);
-        // v0.1.72: 見出し「Orchestrator」と同じ名前は使わない (大文字小文字・全角も)。
+        // v0.1.72: 見出し「King」と同じ名前は使わない (大文字小文字・全角も)。
         // v0.1.71 の見出し「親」もはじいたまま。
-        for name in [
-            "Orchestrator",
-            "orchestrator",
-            "ＯＲＣＨＥＳＴＲＡＴＯＲ",
-            "親",
-        ] {
+        for name in ["King", "king", "ＫＩＮＧ", "親"] {
             assert_eq!(settle(name, &[]), None, "{name}");
         }
     }
@@ -680,5 +675,5 @@ mod tests {
 // ver0.3 - 2026-12-13 - v0.1.71 (親タブ P2): Candidate.parent — a parent tab is never
 //                       asked for a group (wants_group is false). settle refuses 「親」
 //                       (the parent header) like 「未分類」/「保留」.
-// ver0.4 - 2026-12-13 - v0.1.72: settle refuses PARENT_GROUP (now 「Orchestrator」, folded so
+// ver0.4 - 2026-12-13 - v0.1.72: settle refuses PARENT_GROUP (now 「King」, folded so
 //                       case / full-width also match) and still the old 「親」 (OLD_PARENT_GROUP).

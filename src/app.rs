@@ -65,8 +65,8 @@ pub struct Tab {
     /// `tab_holds` にセッション id ごとに保存する。`parked` は裏で更新し続ける
     /// (保留を外した瞬間に正しい組へ入るように)。
     pub held: bool,
-    /// 親タブ (ほかのタブへ指示を配る統括のタブ・v0.1.71)。画面の呼び名は Orchestrator
-    /// (v0.1.72)。左の一覧の一番上 (見出し「Orchestrator」)。
+    /// 親タブ (ほかのタブへ指示を配る統括のタブ・v0.1.71)。画面の呼び名は King
+    /// (v0.1.72)。左の一覧の一番上 (見出し「King」)。
     /// 1 つの窓で 1 タブだけ。`tab_parent` にセッション id ごとに保存する (右クリックの
     /// メニューか `ccnest --parent` で付ける)。`topic` は消さない (外せば元のグループへ)。
     pub parent: bool,
@@ -740,9 +740,9 @@ pub fn tab_menu_items(
     }
     items.push(MenuItem {
         label: if parent {
-            "Orchestrator を外す"
+            "King を外す"
         } else {
-            "Orchestrator にする"
+            "King にする"
         }
         .into(),
         action: MenuAction::SetParent(!parent),
@@ -789,15 +789,15 @@ pub struct ParentChange {
 pub fn parent_notice(title: &str, on: bool, change: &ParentChange) -> String {
     match (on, change.changed) {
         (true, true) if change.cleared.is_empty() => {
-            format!("タブ「{title}」を Orchestrator にしました")
+            format!("タブ「{title}」を King にしました")
         }
         (true, true) => format!(
-            "タブ「{title}」を Orchestrator にしました (前の Orchestrator「{}」の印は外しました)",
+            "タブ「{title}」を King にしました (前の King「{}」の印は外しました)",
             change.cleared.join("」「")
         ),
-        (true, false) => format!("タブ「{title}」はもう Orchestrator です"),
-        (false, true) => format!("タブ「{title}」の Orchestrator の印を外しました"),
-        (false, false) => format!("タブ「{title}」は Orchestrator ではありません"),
+        (true, false) => format!("タブ「{title}」はもう King です"),
+        (false, true) => format!("タブ「{title}」の King の印を外しました"),
+        (false, false) => format!("タブ「{title}」は King ではありません"),
     }
 }
 
@@ -1403,7 +1403,7 @@ impl App {
         self.tab_drag = None;
         self.last_tab_click = None;
         // 上のタブバーのとき (左の一覧を出していない) だけ、先頭 (番号 1) へ動かす。
-        // 一覧では見出し「Orchestrator」が一番上に出るので動かさない (ほかのタブの番号と
+        // 一覧では見出し「King」が一番上に出るので動かさない (ほかのタブの番号と
         // グループの並びを変えない)。
         let mut at = idx;
         if on && idx != 0 && !self.sidebar.sessions_list_shown() && self.move_tab(idx, 0) {
@@ -2941,7 +2941,7 @@ mod tests {
                 ("雑務 へ移す".to_string(), true),
                 ("新しいグループ…".to_string(), true),
                 ("グループから外す".to_string(), true),
-                ("Orchestrator にする".to_string(), true),
+                ("King にする".to_string(), true),
             ]
         );
         assert_eq!(
@@ -2961,12 +2961,12 @@ mod tests {
             vec![
                 ("新しいグループ…".to_string(), true),
                 ("グループから外す".to_string(), false),
-                ("Orchestrator にする".to_string(), true),
+                ("King にする".to_string(), true),
             ]
         );
     }
 
-    /// v0.1.71: いちばん下に「Orchestrator にする」。親の行では「Orchestrator を外す」
+    /// v0.1.71: いちばん下に「King にする」。親の行では「King を外す」
     /// (v0.1.72 で呼び名を「親タブ」から変えた)。
     #[test]
     fn tab_menu_offers_to_set_or_take_off_the_parent() {
@@ -2974,13 +2974,13 @@ mod tests {
         let last = items.last().unwrap();
         assert_eq!(
             (last.label.as_ref(), &last.action, last.enabled),
-            ("Orchestrator を外す", &MenuAction::SetParent(false), true)
+            ("King を外す", &MenuAction::SetParent(false), true)
         );
         let items = tab_menu_items(&["Spike".to_string()], None, None, false);
         let last = items.last().unwrap();
         assert_eq!(
             (last.label.as_ref(), &last.action),
-            ("Orchestrator にする", &MenuAction::SetParent(true))
+            ("King にする", &MenuAction::SetParent(true))
         );
         assert!(
             items.iter().all(|i| !i.label.contains('親')),
@@ -3016,23 +3016,23 @@ mod tests {
         };
         assert_eq!(
             parent_notice("統括", true, &ch(true, &[])),
-            "タブ「統括」を Orchestrator にしました"
+            "タブ「統括」を King にしました"
         );
         assert_eq!(
             parent_notice("統括", true, &ch(true, &["前"])),
-            "タブ「統括」を Orchestrator にしました (前の Orchestrator「前」の印は外しました)"
+            "タブ「統括」を King にしました (前の King「前」の印は外しました)"
         );
         assert_eq!(
             parent_notice("a", true, &ch(false, &[])),
-            "タブ「a」はもう Orchestrator です"
+            "タブ「a」はもう King です"
         );
         assert_eq!(
             parent_notice("a", false, &ch(true, &[])),
-            "タブ「a」の Orchestrator の印を外しました"
+            "タブ「a」の King の印を外しました"
         );
         assert_eq!(
             parent_notice("a", false, &ch(false, &[])),
-            "タブ「a」は Orchestrator ではありません"
+            "タブ「a」は King ではありません"
         );
     }
 
@@ -3048,7 +3048,7 @@ mod tests {
                 ("新しいグループ…".to_string(), true),
                 ("グループから外す".to_string(), true),
                 ("グループを付け直す".to_string(), true),
-                ("Orchestrator にする".to_string(), true),
+                ("King にする".to_string(), true),
             ]
         );
         assert_eq!(items[2].action, MenuAction::Regroup);
@@ -3696,7 +3696,7 @@ mod tests {
         Uuid::from_u128(n)
     }
 
-    /// 左の一覧を出しているときは、親にしてもタブを動かさない (見出し「Orchestrator」が一番上・
+    /// 左の一覧を出しているときは、親にしてもタブを動かさない (見出し「King」が一番上・
     /// ほかのタブの番号を変えない)。
     #[test]
     fn set_parent_tab_keeps_the_position_while_the_sessions_list_is_shown() {
@@ -3791,12 +3791,7 @@ mod tests {
             (p.tab_title.as_str(), p.session, p.on, p.changed),
             ("b", sid(2), true, true)
         );
-        assert!(app
-            .notice
-            .as_ref()
-            .unwrap()
-            .0
-            .contains("Orchestrator にしました"));
+        assert!(app.notice.as_ref().unwrap().0.contains("King にしました"));
         let tabs = app.list_tabs();
         assert!(tabs[0].parent && tabs[0].title == "b" && tabs[0].number == 1);
         assert_eq!(tabs.iter().filter(|t| t.parent).count(), 1);
@@ -4071,7 +4066,7 @@ mod tests {
 // ver0.35 - 2026-12-13 - v0.1.72 (P4) `--list --last`: list_tabs_for(last) adds the start folder
 //                        (PaneInfo.cwd) of the panes remote::wants_last_reply picks; the window
 //                        never reads a session log (the command does).
-// ver0.36 - 2026-12-13 - v0.1.72: the on-screen name of the parent tab is "Orchestrator":
-//                        tab_menu_items (「Orchestrator にする」/「Orchestrator を外す」) and
-//                        parent_notice (「タブ「…」を Orchestrator にしました」 etc.). Inner names
+// ver0.36 - 2026-12-13 - v0.1.72: the on-screen name of the parent tab is "King":
+//                        tab_menu_items (「King にする」/「King を外す」) and
+//                        parent_notice (「タブ「…」を King にしました」 etc.). Inner names
 //                        (parent, SetParent, tab-parent.json) are unchanged.
