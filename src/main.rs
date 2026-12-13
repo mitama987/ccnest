@@ -36,6 +36,14 @@ fn main() -> Result<()> {
         // こちらも新しい窓は開かない。打ったペインのあるタブを閉じてもらう。
         std::process::exit(run_close(&cli));
     }
+    if cli.list {
+        // 動いている窓のタブの一覧を JSON で出すだけ。
+        std::process::exit(run_list(&cli));
+    }
+    if cli.send {
+        // 動いている窓の、そのセッションのタブへ文を送るだけ。
+        std::process::exit(run_send(&cli));
+    }
     // `--restore` / `--restore-file`: 戻す段取りは raw mode に入る前に決める
     // (名指しの一覧が読めなければ、窓を開く前にエラーで終わる)。
     let restore = if cli.restoring() {
@@ -257,6 +265,78 @@ fn send_close(cli: &Cli) -> Result<String> {
     remote::format_close_reply(pid, &close, &reply)
 }
 
+/// 宛先の窓 (`--to` → 環境変数 `CCNEST_PID`) の pid と依頼フォルダ。動いていなければエラー。
+fn target_inbox(cli: &Cli) -> Result<(u32, PathBuf)> {
+    let env = std::env::var(remote::PID_ENV).ok();
+    let pid = remote::resolve_target(cli.to, env.as_deref())?;
+    let root = remote::requests_root().context("no data dir for ccnest requests")?;
+    if !remote::pid_alive(pid) {
+        anyhow::bail!("pid {pid} の ccnest は動いていません");
+    }
+    Ok((pid, remote::inbox_dir(&root, pid)))
+}
+
+/// `ccnest --list [--to <pid>]` (v0.1.69): 動いている窓のタブの一覧を JSON (配列・ASCII
+/// だけ) で標準出力に出す。終了コードは出せたら 0、それ以外 (窓が無い・古い版) は 1。
+fn run_list(cli: &Cli) -> i32 {
+    let result = target_inbox(cli).and_then(|(pid, dir)| {
+        let request = remote::Request {
+            list: true,
+            ..remote::Request::default()
+        };
+        let reply = remote::send_request(&dir, &request, ADD_TIMEOUT)?;
+        remote::format_list_reply(pid, &reply)
+    });
+    match result {
+        Ok(json) => {
+            let mut out = io::stdout().lock();
+            let _ = out.write_all(json.as_bytes());
+            let _ = out.write_all(b"\n");
+            let _ = out.flush();
+            0
+        }
+        Err(e) => {
+            eprintln!("ccnest --list: {e:#}");
+            1
+        }
+    }
+}
+
+/// `ccnest --send --session <uuid> (--text <文> | --text-file <path>) [--to <pid>]`
+/// (v0.1.69): 動いている窓の、そのセッションのタブの入力欄へ文を貼って Enter を押して
+/// もらう。送る前に、文 (空・上限) と自分自身宛てでないかを見る。終了コードは送れたら 0、
+/// 断られたら 1 (理由を出す・何も送っていない)。
+fn run_send(cli: &Cli) -> i32 {
+    match send_text(cli) {
+        Ok(text) => {
+            println!("{text}");
+            0
+        }
+        Err(e) => {
+            eprintln!("ccnest --send: {e:#}");
+            1
+        }
+    }
+}
+
+fn send_text(cli: &Cli) -> Result<String> {
+    let session = *cli
+        .sessions
+        .first()
+        .context("--send needs --session <uuid>")?;
+    let text = remote::check_send_text(cli.send_text.as_deref().unwrap_or_default())?;
+    let (pid, dir) = target_inbox(cli)?;
+    // 送り手のセッション (親プロセスのコマンドラインから)。自分のタブへは送らない。
+    let own = ccnest::ancestry::session_ids_from_ancestors(Some(pid));
+    remote::check_not_self(&own, session)?;
+    let request = remote::Request {
+        send: Some(remote::SendRequest { session, text }),
+        ..remote::Request::default()
+    };
+    let reply = remote::send_request(&dir, &request, ADD_TIMEOUT)?;
+    remote::format_send_reply(pid, &reply)
+}
+
 /// 窓側は 2 秒 tick で拾う。tick が重い瞬間 (git の走査など) を見込んで余裕を持つ。
 const ADD_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -341,3 +421,8 @@ fn write_crash_log(info: &std::panic::PanicHookInfo<'_>) -> Option<PathBuf> {
 //                       list to windows/restored/ once App::with_resumes succeeded and show a
 //                       notice; `--add --restore*` sends them to a running window and moves the
 //                       list after its reply; `--closed-windows` prints the list (ASCII JSON).
+// ver0.8 - 2026-12-13 - v0.1.69: `--list [--to <pid>]` (run_list: the running window's tabs as
+//                       ASCII JSON) and `--send --session <uuid> (--text | --text-file) [--to]`
+//                       (run_send: checks the text and refuses the sender's own session found
+//                       through ancestry, then asks the window to paste it and press Enter).
+//                       target_inbox() resolves --to / CCNEST_PID and checks the pid is alive.

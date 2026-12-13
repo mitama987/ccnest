@@ -55,6 +55,13 @@ pub struct Cli {
     pub restore_prompt: Option<String>,
     /// `--closed-windows`: 閉じた窓の一覧を JSON で出して終わる。
     pub closed_windows: bool,
+    /// `--list`: 動いている窓のタブの一覧を JSON で出して終わる (v0.1.69)。
+    pub list: bool,
+    /// `--send`: 動いている窓の、`--session` のタブの入力欄へ文を貼って Enter (v0.1.69)。
+    pub send: bool,
+    /// `--text <文>` / `--text-file <path>` の文 (ファイルはここで読む・整えるのは
+    /// 送る直前の `remote::check_send_text`)。
+    pub send_text: Option<String>,
 }
 
 impl Cli {
@@ -162,6 +169,24 @@ where
             cli.restore_prompt = Some(read_restore_prompt(value, &read_file)?);
         } else if arg == "--closed-windows" {
             cli.closed_windows = true;
+        } else if arg == "--list" {
+            cli.list = true;
+        } else if arg == "--send" {
+            cli.send = true;
+        } else if arg == "--text" {
+            let value = it.next().ok_or_else(|| anyhow!("--text needs <text>"))?;
+            set_send_text(&mut cli, value)?;
+        } else if let Some(value) = arg.strip_prefix("--text=") {
+            set_send_text(&mut cli, value.to_string())?;
+        } else if arg == "--text-file" {
+            let value = it
+                .next()
+                .ok_or_else(|| anyhow!("--text-file needs <path>"))?;
+            let text = read_file(Path::new(&value))?;
+            set_send_text(&mut cli, text)?;
+        } else if let Some(value) = arg.strip_prefix("--text-file=") {
+            let text = read_file(Path::new(value))?;
+            set_send_text(&mut cli, text)?;
         } else if arg.starts_with("--") {
             return Err(anyhow!("unknown option: {arg}"));
         } else if cli.cwd.is_none() {
@@ -181,6 +206,48 @@ where
             ));
         }
         return Ok(cli);
+    }
+    if cli.list {
+        let alone = Cli {
+            list: true,
+            to: cli.to,
+            ..Cli::default()
+        };
+        if cli != alone {
+            return Err(anyhow!(
+                "--list takes no other option or folder except --to <pid> (it only prints the tabs)"
+            ));
+        }
+        return Ok(cli);
+    }
+    if cli.send {
+        let session = match cli.sessions.as_slice() {
+            [one] => *one,
+            _ => {
+                return Err(anyhow!(
+                    "--send needs exactly one --session <uuid> (the tab to send to)"
+                ))
+            }
+        };
+        let Some(text) = cli.send_text.clone() else {
+            return Err(anyhow!("--send needs --text <text> or --text-file <path>"));
+        };
+        let alone = Cli {
+            send: true,
+            to: cli.to,
+            sessions: vec![session],
+            send_text: Some(text),
+            ..Cli::default()
+        };
+        if cli != alone {
+            return Err(anyhow!(
+                "--send cannot be combined with --add / --close / --resume / --restore / --after / --list / a folder (only --session, --text / --text-file and --to)"
+            ));
+        }
+        return Ok(cli);
+    }
+    if cli.send_text.is_some() {
+        return Err(anyhow!("--text / --text-file are only valid with --send"));
     }
     if cli.close {
         if cli.add
@@ -215,7 +282,7 @@ where
         return Err(anyhow!("--after is only valid with --close"));
     }
     if !cli.sessions.is_empty() {
-        return Err(anyhow!("--session is only valid with --close"));
+        return Err(anyhow!("--session is only valid with --close or --send"));
     }
     if cli.add {
         if cli.resumes.is_empty() && !cli.restoring() {
@@ -229,9 +296,20 @@ where
             ));
         }
     } else if cli.to.is_some() {
-        return Err(anyhow!("--to is only valid with --add"));
+        return Err(anyhow!("--to is only valid with --add, --list or --send"));
     }
     Ok(cli)
+}
+
+/// `--text` / `--text-file` の文を入れる。2 回目 (両方・同じものを 2 回) は断る。
+fn set_send_text(cli: &mut Cli, text: String) -> Result<()> {
+    if cli.send_text.is_some() {
+        return Err(anyhow!(
+            "give the text once: --text <text> or --text-file <path>, not both"
+        ));
+    }
+    cli.send_text = Some(text);
+    Ok(())
 }
 
 fn parse_after(value: &str) -> Result<u64> {
@@ -700,6 +778,113 @@ mod tests {
         );
     }
 
+    /// `--list [--to <pid>]`: ほかの指定は取らない。
+    #[test]
+    fn list_alone_or_with_to() {
+        let cli = parse(&["--list"]).unwrap();
+        assert!(cli.list && !cli.send && cli.to.is_none());
+        let cli = parse(&["--to", "123", "--list"]).unwrap();
+        assert!(cli.list);
+        assert_eq!(cli.to, Some(123), "順番は問わない");
+        assert!(parse(&["--list", r"C:\work"]).is_err());
+        assert!(parse(&["--list", "--add", "--resume", ID]).is_err());
+        assert!(parse(&["--list", "--close"]).is_err());
+        assert!(parse(&["--list", "--session", ID]).is_err());
+        assert!(parse(&["--list", "--send", "--session", ID, "--text", "x"]).is_err());
+        assert!(parse(&["--list", "--restore"]).is_err());
+        assert!(parse(&["--list", "--closed-windows"]).is_err());
+        assert!(parse(&["--list", "--text", "x"]).is_err());
+    }
+
+    /// `--send --session <uuid> (--text <文> | --text-file <path>) [--to <pid>]`。
+    #[test]
+    fn send_with_text_or_text_file() {
+        let cli = parse(&["--send", "--session", ID, "--text", "こんにちは\n2 行目"]).unwrap();
+        assert!(cli.send && !cli.close && !cli.list);
+        assert_eq!(cli.sessions, [Uuid::parse_str(ID).unwrap()]);
+        assert_eq!(cli.send_text.as_deref(), Some("こんにちは\n2 行目"));
+        assert_eq!(cli.to, None);
+        let arg = format!("--session={ID}");
+        let cli = parse(&["--to=42", &arg, "--text=-- dash ok", "--send"]).unwrap();
+        assert_eq!(cli.to, Some(42));
+        assert_eq!(
+            cli.send_text.as_deref(),
+            Some("-- dash ok"),
+            "文はそのまま (オプションに見えても)"
+        );
+        let cli = parse_with_file(
+            &["--send", "--session", ID, "--text-file", r"C:\x\msg.txt"],
+            "\u{feff}ファイルの文\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            cli.send_text.as_deref(),
+            Some("\u{feff}ファイルの文\r\n"),
+            "読んだまま (整えるのは送る直前)"
+        );
+        let cli = parse_with_file(&["--send", "--session", ID, "--text-file=m.txt"], "x").unwrap();
+        assert_eq!(cli.send_text.as_deref(), Some("x"));
+    }
+
+    /// `--send` の誤用は送る前にエラー。
+    #[test]
+    fn send_errors() {
+        assert!(parse(&["--send", "--text", "x"]).is_err(), "--session なし");
+        assert!(
+            parse(&["--send", "--session", ID, "--session", ID2, "--text", "x"]).is_err(),
+            "--session は 1 つだけ"
+        );
+        assert!(parse(&["--send", "--session", ID]).is_err(), "文なし");
+        assert!(
+            parse_with_file(
+                &[
+                    "--send",
+                    "--session",
+                    ID,
+                    "--text",
+                    "x",
+                    "--text-file",
+                    "m.txt"
+                ],
+                "y"
+            )
+            .is_err(),
+            "--text と --text-file の両方"
+        );
+        assert!(parse(&["--send", "--session", ID, "--text", "a", "--text", "b"]).is_err());
+        assert!(parse(&["--send", "--session", ID, "--text"]).is_err());
+        assert!(parse(&["--send", "--session", ID, "--text-file"]).is_err());
+        let unreadable = parse_args_with(
+            ["--send", "--session", ID, "--text-file", "nope.txt"]
+                .iter()
+                .map(|s| s.to_string()),
+            |_| Err(anyhow!("cannot read")),
+        );
+        assert!(unreadable.is_err(), "読めないファイル");
+        for extra in [
+            &["--close"][..],
+            &["--add"],
+            &["--resume", ID2],
+            &["--restore"],
+            &["--after", "3"],
+            &[r"C:\work"],
+            &["--closed-windows"],
+        ] {
+            let mut args = vec!["--send", "--session", ID, "--text", "x"];
+            args.extend_from_slice(extra);
+            assert!(parse(&args).is_err(), "{extra:?}");
+        }
+        assert!(parse(&["--text", "x"]).is_err(), "--send なしの --text");
+        assert!(parse_with_file(&["--text-file", "m.txt"], "x").is_err());
+        assert!(parse(&["--close", "--text", "x"]).is_err());
+        assert!(
+            parse(&["--to", "5", "--close"]).is_err(),
+            "--close はこれまでどおり --to を取らない"
+        );
+        // --session は --close でもこれまでどおり通る。
+        assert!(parse(&["--close", "--session", ID]).is_ok());
+    }
+
     /// 既存の起動 (--add 無し) は add=false のまま。
     #[test]
     fn plain_launch_is_not_add() {
@@ -736,3 +921,7 @@ mod tests {
 //                       `--closed-windows` (alone). `--add` accepts --restore*
 //                       instead of --resume; --restore* cannot be combined with
 //                       --resume / --close, nor with each other.
+// ver0.8 - 2026-12-13 - v0.1.69: `--list [--to <pid>]` (Cli.list, alone) and `--send --session
+//                       <uuid> (--text <text> | --text-file <path>) [--to <pid>]` (Cli.send /
+//                       Cli.send_text; exactly one --session; the file is read here). --session
+//                       is valid with --close or --send; --to with --add, --list or --send.

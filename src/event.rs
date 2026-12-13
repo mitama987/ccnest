@@ -280,6 +280,11 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
             dirty = true;
             input_dirty = true;
         }
+        // `ccnest --send` で貼った文の Enter を、期限が来たら書く (貼ってから
+        // `app::send_enter_delay` 後)。2 秒 tick では粗すぎるので毎周見る。
+        if app.process_pending_sends(Instant::now()) {
+            dirty = true;
+        }
 
         if last_refresh.elapsed() >= refresh_every {
             // 非表示のサイドバーのために毎 tick フル git status walk
@@ -3554,30 +3559,12 @@ fn handle_paste(app: &mut App, text: &str) {
     paste_to_pane(app, focused_id, text);
 }
 
-/// ペースト内容を bracketed-paste マーカー `ESC [200~ ... ESC [201~` で包んで
-/// 指定ペインの PTY へ書き込む。Claude CLI 等の bracketed-paste 対応
-/// 子プロセスは、この区切りを見て「貼り付け」と認識し、途中に含まれる改行を
-/// 送信トリガとして扱わずに `[Pasted text +N lines]` のプレースホルダへまとめる。
+/// ペースト内容を bracketed-paste で指定ペインの PTY へ書き込む ([`App::paste_to_pane`]・
+/// v0.1.69 で `ccnest --send` と共用するため App へ移した。動きは同じ)。
 /// コンテキストメニューの「貼り付け」は右クリックされたペイン (フォーカスとは
 /// 限らない) を対象にするため、pid を明示的に受け取る。
 fn paste_to_pane(app: &App, pid: PaneId, text: &str) {
-    let Some(pane) = app.panes.get(&pid) else {
-        return;
-    };
-    pane.scroll_to_bottom();
-    let mut buf = Vec::with_capacity(text.len() + 12);
-    buf.extend_from_slice(b"\x1b[200~");
-    // CRLF を LF に正規化しておく（bracketed-paste 内でも CR が送信扱いになる
-    // 実装があり得るため事前に潰す）。
-    for ch in text.chars() {
-        if ch == '\r' {
-            continue;
-        }
-        let mut tmp = [0u8; 4];
-        buf.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
-    }
-    buf.extend_from_slice(b"\x1b[201~");
-    pane.write(&buf);
+    app.paste_to_pane(pid, text);
 }
 
 fn is_ctrl_c(k: &KeyEvent) -> bool {
@@ -6762,3 +6749,7 @@ mod sidebar_resize_tests {
 //                        try_forward_mouse. Another button / the wheel / Event::Resize
 //                        cancel it. sync_pane_sizes traces "pane_resize pane=N RxC" and the
 //                        release "sidebar_width from=A to=B" with CCNEST_INPUT_TRACE.
+// ver0.36 - 2026-12-13 - v0.1.69 `ccnest --send`: every loop turn calls
+//                        app.process_pending_sends() next to expire_notice (the Enter after a
+//                        pasted text is due send_enter_delay() later; the 2 s tick is too
+//                        coarse). paste_to_pane() now calls App::paste_to_pane (same bytes).
