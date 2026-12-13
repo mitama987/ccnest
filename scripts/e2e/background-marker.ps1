@@ -74,10 +74,13 @@ set "CCNEST_JP_TITLE=off"
 set "CCNEST_AUTO_GROUP=off"
 set "CCNEST_WINDOW_STATE=off"
 set "CCNEST_UI_PREFS=%TEMP%\ccnest-e2e-ui-%RANDOM%.json"
+set "CCNEST_TAB_PARENT=%TEMP%\ccnest-e2e-parent-%RANDOM%.json"
 set "CCNEST_SIDEBAR=off"
 set "CCNEST_CLAUDE_PERMISSION_MODE=off"
 set "ANTHROPIC_MODEL=$Model"
 set "CCNEST_STATUS_TRACE=$traceFile"
+rem v0.1.72: the real claude's hooks must not log this tab to the real Trello / Google Calendar
+set "WORKLOG_OFF=1"
 "$exe"
 "@ | Set-Content $runCmd -Encoding ASCII
 

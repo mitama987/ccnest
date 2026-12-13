@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use crate::claude::haiku::{Haiku, Job};
 use crate::claude::jp_title::clean_title;
-use crate::sidebar::sessions::{HELD_GROUP, UNGROUPED};
+use crate::sidebar::sessions::{HELD_GROUP, OLD_PARENT_GROUP, PARENT_GROUP, UNGROUPED};
 
 /// グループを決める文面。改行を入れない (claude が `.cmd` のときも 1 つの引数で
 /// 渡せるように)。2026-12-12 に実物のタブで試して決めた
@@ -159,7 +159,12 @@ pub fn settle(raw: &str, existing: &[String]) -> Option<String> {
         }
     }
     let key = fold(&name);
-    if key.is_empty() || key == fold(UNGROUPED) || key == fold(HELD_GROUP) {
+    if key.is_empty()
+        || key == fold(UNGROUPED)
+        || key == fold(HELD_GROUP)
+        || key == fold(PARENT_GROUP)
+        || key == fold(OLD_PARENT_GROUP)
+    {
         return None;
     }
     Some(
@@ -180,6 +185,8 @@ pub struct Candidate {
     pub claude: bool,
     /// 保留 (Alt+C) のタブ。
     pub held: bool,
+    /// 親タブ (v0.1.71)。親は自動のグループ分けに頼まない (一覧の一番上に固定)。
+    pub parent: bool,
     /// 眠っている (保留で claude を落とした) タブ。
     pub asleep: bool,
     /// タブの名前が決まった (手で付けた名前・`/rename`・日本語の名前のどれか)。
@@ -193,7 +200,14 @@ pub struct Candidate {
 /// 純粋関数: このタブのグループを (記録を見に行く前に) 頼む候補か。
 /// 記録 (`tab-groups.json`) の有無は呼び出し側がこのあとで見る。
 pub fn wants_group(c: &Candidate) -> bool {
-    c.enabled && c.claude && !c.held && !c.asleep && c.name_settled && !c.handled && c.allow
+    c.enabled
+        && c.claude
+        && !c.held
+        && !c.parent
+        && !c.asleep
+        && c.name_settled
+        && !c.handled
+        && c.allow
 }
 
 /// 返事 1 件 (セッション id と、Haiku の標準出力。失敗は None)。
@@ -451,6 +465,16 @@ mod tests {
         assert_eq!(settle(&"あ".repeat(41), &[]), None, "説明文は捨てる");
         assert_eq!(settle("未分類", &[]), None);
         assert_eq!(settle("保留", &[]), None);
+        // v0.1.72: 見出し「Orchestrator」と同じ名前は使わない (大文字小文字・全角も)。
+        // v0.1.71 の見出し「親」もはじいたまま。
+        for name in [
+            "Orchestrator",
+            "orchestrator",
+            "ＯＲＣＨＥＳＴＲＡＴＯＲ",
+            "親",
+        ] {
+            assert_eq!(settle(name, &[]), None, "{name}");
+        }
     }
 
     #[test]
@@ -459,6 +483,7 @@ mod tests {
             enabled: true,
             claude: true,
             held: false,
+            parent: false,
             asleep: false,
             name_settled: true,
             handled: false,
@@ -475,6 +500,7 @@ mod tests {
                 ..ok
             },
             Candidate { held: true, ..ok },
+            Candidate { parent: true, ..ok },
             Candidate { asleep: true, ..ok },
             Candidate {
                 name_settled: false,
@@ -651,3 +677,8 @@ mod tests {
 //                       CCNEST_AUTO_GROUP_RETRY_SEC changes the wait (for the E2E).
 //                       One failed call no longer leaves the tab ungrouped until
 //                       the window is closed (seen once in the real check).
+// ver0.3 - 2026-12-13 - v0.1.71 (親タブ P2): Candidate.parent — a parent tab is never
+//                       asked for a group (wants_group is false). settle refuses 「親」
+//                       (the parent header) like 「未分類」/「保留」.
+// ver0.4 - 2026-12-13 - v0.1.72: settle refuses PARENT_GROUP (now 「Orchestrator」, folded so
+//                       case / full-width also match) and still the old 「親」 (OLD_PARENT_GROUP).

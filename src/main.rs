@@ -44,6 +44,10 @@ fn main() -> Result<()> {
         // 動いている窓の、そのセッションのタブへ文を送るだけ。
         std::process::exit(run_send(&cli));
     }
+    if cli.parent {
+        // 動いている窓の、このタブを親タブにする／外すだけ。
+        std::process::exit(run_parent(&cli));
+    }
     // `--restore` / `--restore-file`: 戻す段取りは raw mode に入る前に決める
     // (名指しの一覧が読めなければ、窓を開く前にエラーで終わる)。
     let restore = if cli.restoring() {
@@ -276,15 +280,29 @@ fn target_inbox(cli: &Cli) -> Result<(u32, PathBuf)> {
     Ok((pid, remote::inbox_dir(&root, pid)))
 }
 
-/// `ccnest --list [--to <pid>]` (v0.1.70): 動いている窓のタブの一覧を JSON (配列・ASCII
-/// だけ) で標準出力に出す。終了コードは出せたら 0、それ以外 (窓が無い・古い版) は 1。
+/// `ccnest --list [--last] [--to <pid>]` (v0.1.70): 動いている窓のタブの一覧を JSON (配列・
+/// ASCII だけ) で標準出力に出す。終了コードは出せたら 0、それ以外 (窓が無い・古い版) は 1。
+///
+/// `--last` (v0.1.72): 🟨 のペインに、最後の返答の本文 (`last_reply`) と判断待ちの項目
+/// (`waiting`) を付ける。会話ログはここ (送る側) で読む (窓のイベントループでは読まない)。
+/// 窓は会話ログの場所を決める起動フォルダだけを返す (v0.1.71 以前の窓は返さないので、
+/// `~/.claude/projects/*/<id>.jsonl` を探す)。
 fn run_list(cli: &Cli) -> i32 {
     let result = target_inbox(cli).and_then(|(pid, dir)| {
         let request = remote::Request {
             list: true,
+            last: cli.last,
             ..remote::Request::default()
         };
-        let reply = remote::send_request(&dir, &request, ADD_TIMEOUT)?;
+        let mut reply = remote::send_request(&dir, &request, ADD_TIMEOUT)?;
+        if cli.last {
+            if let Some(tabs) = reply.tabs.as_mut() {
+                let root = ccnest::claude::session::claude_projects_root();
+                remote::fill_last_replies(tabs, |sid, cwd| {
+                    ccnest::claude::session::last_reply_of(root.as_deref()?, cwd, sid)
+                });
+            }
+        }
         remote::format_list_reply(pid, &reply)
     });
     match result {
@@ -335,6 +353,42 @@ fn send_text(cli: &Cli) -> Result<String> {
     };
     let reply = remote::send_request(&dir, &request, ADD_TIMEOUT)?;
     remote::format_send_reply(pid, &reply)
+}
+
+/// `ccnest --parent [--off] [--session <uuid>]... [--to <pid>]` (v0.1.71): 動いている窓
+/// (`--to` → 環境変数 `CCNEST_PID`) の、このタブを親タブにする (`--off` なら印を外す)。
+/// タブは `--close` と同じくセッションで決める (`--session`、無ければ親プロセスをたどって
+/// 拾う)。候補が無ければ窓に頼まずに断る (`CCNEST_PANE` では決めない)。返事は 1 行。
+/// 終了コードは受け付けられたら 0、それ以外 (候補なし・見つからない・古い窓) は 1。
+fn run_parent(cli: &Cli) -> i32 {
+    match send_parent(cli) {
+        Ok(text) => {
+            println!("{text}");
+            0
+        }
+        Err(e) => {
+            eprintln!("ccnest --parent: {e:#}");
+            1
+        }
+    }
+}
+
+fn send_parent(cli: &Cli) -> Result<String> {
+    let env = std::env::var(remote::PID_ENV).ok();
+    let pid = remote::resolve_target(cli.to, env.as_deref())?;
+    let sessions = if cli.sessions.is_empty() {
+        ccnest::ancestry::session_ids_from_ancestors(Some(pid))
+    } else {
+        cli.sessions.clone()
+    };
+    let parent = remote::parent_request(sessions, !cli.off)?;
+    let (pid, dir) = target_inbox(cli)?;
+    let request = remote::Request {
+        parent: Some(parent),
+        ..remote::Request::default()
+    };
+    let reply = remote::send_request(&dir, &request, ADD_TIMEOUT)?;
+    remote::format_parent_reply(pid, &reply)
 }
 
 /// 窓側は 2 秒 tick で拾う。tick が重い瞬間 (git の走査など) を見込んで余裕を持つ。
@@ -426,3 +480,9 @@ fn write_crash_log(info: &std::panic::PanicHookInfo<'_>) -> Option<PathBuf> {
 //                       (run_send: checks the text and refuses the sender's own session found
 //                       through ancestry, then asks the window to paste it and press Enter).
 //                       target_inbox() resolves --to / CCNEST_PID and checks the pid is alive.
+// ver0.9 - 2026-12-13 - v0.1.71: `--parent [--off] [--session <uuid>]... [--to <pid>]` (run_parent:
+//                       sessions from --session or ancestry; refuses before asking the window when
+//                       there is no candidate; one-line reply via remote::format_parent_reply).
+// ver0.10 - 2026-12-13 - v0.1.72: `--list --last`: run_list asks the window with Request.last and
+//                       fills last_reply / waiting from the session logs on this side
+//                       (remote::fill_last_replies + session::last_reply_of), never in the window.

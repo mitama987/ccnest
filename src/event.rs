@@ -2385,7 +2385,12 @@ fn open_tab_context_menu(app: &mut App, idx: usize, mx: i32, my: i32) {
     use crate::app::{tab_menu_items, ContextMenu, MenuTarget};
     let current = app.tabs[idx].topic.clone();
     let regroup = app.auto_grouper.enabled().then(|| app.can_regroup(idx));
-    let items = tab_menu_items(&app.group_names(), current.as_deref(), regroup);
+    let items = tab_menu_items(
+        &app.group_names(),
+        current.as_deref(),
+        regroup,
+        app.tabs[idx].parent,
+    );
     let highlighted = first_enabled(&items).unwrap_or(0);
     if input_trace_enabled() {
         let labels: Vec<&str> = items.iter().map(|i| i.label.as_ref()).collect();
@@ -2437,6 +2442,18 @@ fn execute_menu_action(
                         trace_append_line(&format!("regroup_tab idx={idx} asked={asked}"));
                     }
                 }
+                MenuAction::SetParent(on) => {
+                    let title = app.tab_display_name(idx);
+                    if let Some(change) = app.set_parent_tab(idx, on) {
+                        app.set_notice(crate::app::parent_notice(&title, on, &change));
+                        if input_trace_enabled() {
+                            trace_append_line(&format!(
+                                "parent_tab idx={idx} on={on} now={}",
+                                change.idx
+                            ));
+                        }
+                    }
+                }
                 MenuAction::Copy | MenuAction::Paste => {}
             }
             return;
@@ -2446,7 +2463,8 @@ fn execute_menu_action(
         MenuAction::MoveToGroup(_)
         | MenuAction::NewGroup
         | MenuAction::Ungroup
-        | MenuAction::Regroup => {}
+        | MenuAction::Regroup
+        | MenuAction::SetParent(_) => {}
         crate::app::MenuAction::Copy => {
             // Ctrl+C コピーと同一フロー。グリッド識別ガードは extract 側。
             if let Some(sel) = app.selection.filter(|s| s.pane_id == pid) {
@@ -6753,3 +6771,7 @@ mod sidebar_resize_tests {
 //                        app.process_pending_sends() next to expire_notice (the Enter after a
 //                        pasted text is due send_enter_delay() later; the 2 s tick is too
 //                        coarse). paste_to_pane() now calls App::paste_to_pane (same bytes).
+// ver0.37 - 2026-12-13 - v0.1.71 (親タブ P2): the tab row's right-click menu gets
+//                        「親タブにする」/「親タブを外す」 (tab_menu_items(.., parent)); the item
+//                        calls App::set_parent_tab and shows parent_notice. Traces
+//                        "parent_tab idx=N on=B now=M" with CCNEST_INPUT_TRACE.

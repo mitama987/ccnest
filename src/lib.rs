@@ -12,6 +12,7 @@ pub mod sidebar;
 pub mod tab_groups;
 pub mod tab_holds;
 pub mod tab_names;
+pub mod tab_parent;
 pub mod ui;
 pub mod ui_prefs;
 pub mod wake;

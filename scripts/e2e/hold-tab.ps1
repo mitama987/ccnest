@@ -34,6 +34,7 @@ Get-ChildItem env: | Where-Object { ($_.Name -like 'CLAUDE*' -or $_.Name -like '
 # v0.1.58: the throw-away window must not write the real %APPDATA%\ccnest\windows.
 $env:CCNEST_WINDOW_STATE = 'off'
 $env:CCNEST_UI_PREFS = Join-Path $env:TEMP "ccnest-e2e-ui-$PID.json"
+$env:CCNEST_TAB_PARENT = Join-Path $env:TEMP "ccnest-e2e-parent-$PID.json"
 $env:CCNEST_SIDEBAR = 'off'
 $exe = (Resolve-Path $Exe).Path
 $inner = Join-Path $PSScriptRoot 'dblclick-rename-tab.ps1'

@@ -388,9 +388,10 @@ pub fn prepare_add(target: u32, file: Option<&Path>, prompt: Option<&str>) -> Re
     })
 }
 
-/// id が変わったセッションへ保留・手で付けた名前・グループを写し、保留のタブに
-/// あったセッションを保留にする (眠ったまま・保留のまま戻す)。ストアのパスは
-/// `CCNEST_TAB_HOLDS` / `CCNEST_TAB_NAMES` / `CCNEST_TAB_GROUPS` に従う。
+/// id が変わったセッションへ保留・手で付けた名前・グループ・親タブの印を写し、保留の
+/// タブにあったセッションを保留にする (眠ったまま・保留のまま戻す)。ストアのパスは
+/// `CCNEST_TAB_HOLDS` / `CCNEST_TAB_NAMES` / `CCNEST_TAB_GROUPS` / `CCNEST_TAB_PARENT`
+/// に従う。
 pub fn carry_marks(plan: &Plan, now: i64) {
     carry_marks_at(
         crate::tab_holds::store_path().as_deref(),
@@ -399,6 +400,21 @@ pub fn carry_marks(plan: &Plan, now: i64) {
         now,
     );
     carry_groups_at(crate::tab_groups::store_path().as_deref(), plan, now);
+    carry_parent_at(crate::tab_parent::store_path().as_deref(), plan, now);
+}
+
+/// id が変わったセッションへ親タブの印を写す (v0.1.71)。新しい id にもう印があれば
+/// そのまま。
+pub fn carry_parent_at(parent: Option<&Path>, plan: &Plan, now: i64) {
+    let Some(path) = parent else {
+        return;
+    };
+    let moved: Vec<(String, String)> = plan
+        .moved
+        .iter()
+        .map(|(old, new)| (old.to_string(), new.to_string()))
+        .collect();
+    crate::tab_parent::carry(path, &moved, now);
 }
 
 /// id が変わったセッションへグループを写す (付けた人 `by` もそのまま)。新しい id に
@@ -796,6 +812,22 @@ mod tests {
         );
     }
 
+    /// v0.1.71: id が変わったら親タブの印も写す (印の無いセッションは写さない)。
+    #[test]
+    fn carry_parent_copies_the_parent_mark_to_the_new_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("tab-parent.json");
+        crate::tab_parent::set_parent(&parent, &[id(1).to_string()], &[], 10);
+        let p = Plan {
+            moved: vec![(id(1), id(2)), (id(3), id(4))],
+            ..Plan::default()
+        };
+        carry_parent_at(Some(&parent), &p, 20);
+        assert!(crate::tab_parent::is_parent(&parent, &id(2).to_string()));
+        assert!(!crate::tab_parent::is_parent(&parent, &id(4).to_string()));
+        carry_parent_at(None, &p, 20);
+    }
+
     /// id が変わったらグループも写す (付けた人もそのまま)。新しい id にあれば上書きしない。
     #[test]
     fn carry_groups_copies_the_group_to_the_new_id() {
@@ -945,3 +977,5 @@ mod tests {
 // ver0.2 - 2026-12-12 - v0.1.64: the group of a session (tab_groups) follows a
 //                       changed id too (carry_groups_at, keeps who set it;
 //                       never overwrites a group the new id already has).
+// ver0.3 - 2026-12-13 - v0.1.71: the parent tab mark (tab_parent) follows a changed id
+//                       too (carry_parent_at, called from carry_marks).

@@ -400,36 +400,89 @@ pub fn asks_for_decision(screen_text: &str) -> bool {
     if after.iter().any(|line| line.trim().starts_with(PROMPT)) || superseded_by_later_turn(after) {
         return false;
     }
-    let Some(first) = after.first().map(|line| line.trim()) else {
-        return false;
-    };
-    if first.is_empty() || is_none_item(first) {
-        return false;
-    }
-    decision_items(after)
-        .into_iter()
-        .any(|item| !is_none_item(item) && !is_later_item(item))
+    !open_decision_items(after, true).is_empty()
 }
 
-/// 判断待ちの見出しより後ろ (`after`) にある項目。最初の行は記号が無くても 1 項目。
-/// 2 行目からは箇条書きの記号で始まる行だけを項目とし、記号の無い行は前の項目の
-/// 折り返しとして読み飛ばす。空行・次の見出し (`▼` / `■` / 罫線)・0 桁目の
-/// 記号で始まらない行 (ターンの区切り `●` / `✻` / `❯`) で終わる。
-fn decision_items<'a>(after: &[&'a str]) -> Vec<&'a str> {
-    after
+/// 返答の本文 (会話ログの assistant の text・Markdown の素の文字) の「判断待ち」の節の、
+/// 今答えられる項目 (`ccnest --list --last` の `waiting`・v0.1.72)。
+///
+/// 決まりは画面の [`asks_for_decision`] と同じ: 最後の判断待ちの見出し
+/// ([`is_decision_heading`]・`### ▼ …` や `**▼ …**` も読む) の下の項目。見出しのすぐ下が
+/// 空行・「なし」の類 (`・今はなし`・`・今は無い`) なら無し。「なし」の項目と、
+/// 「〜たら、」で始まる後回しの項目 ([`is_later_item`]) は入れない。節が無ければ空。
+///
+/// 項目は原文のまま (行頭の箇条書きの記号と前後の空白だけ外す)。項目の下に記号の無い
+/// 行が続いていたら、その項目の続きとして改行でつなぐ (画面では折り返しの行)。
+/// 本文には画面のようなターンの区切り (0 桁目の `●` / `✻` / `❯`) が無いので、0 桁目の
+/// 記号の無い行でも節は終わらない (空行・次の見出し・罫線で終わる)。
+pub fn waiting_items(body: &str) -> Vec<String> {
+    let lines: Vec<&str> = body.lines().collect();
+    let Some(heading) = lines
         .iter()
-        .enumerate()
-        .take_while(|(i, line)| {
-            let body = line.trim();
-            let is_bullet = body.starts_with(BULLETS);
-            *i == 0
-                || !(body.is_empty()
-                    || body.starts_with(['▼', '■', '─'])
-                    || (starts_at_column_zero(line) && !is_bullet))
+        .rposition(|line| is_decision_heading(line.trim()))
+    else {
+        return Vec::new();
+    };
+    open_decision_items(&lines[heading + 1..], false)
+        .into_iter()
+        .map(|item| {
+            let mut lines = item.into_iter();
+            let head = lines.next().unwrap_or("");
+            let mut text = strip_bullet(head).to_string();
+            for more in lines {
+                text.push('\n');
+                text.push_str(more);
+            }
+            text
         })
-        .filter(|(i, line)| *i == 0 || line.trim().starts_with(BULLETS))
-        .map(|(_, line)| line.trim())
         .collect()
+}
+
+/// 行頭の箇条書きの記号と空白を外す (`・A` → `A`)。
+fn strip_bullet(item: &str) -> &str {
+    item.trim_start_matches(|c: char| BULLETS.contains(&c) || c.is_whitespace())
+}
+
+/// 判断待ちの見出しより後ろ (`after`) の、今答えられる項目 (1 項目 = 項目の行と続きの行・
+/// どれも trim 済み)。見出しのすぐ下が空行 (中身が無い)・「なし」の類なら無し。
+/// 「なし」の項目と後回しの項目は外す。`screen` は [`decision_items`] へ渡す。
+fn open_decision_items<'a>(after: &[&'a str], screen: bool) -> Vec<Vec<&'a str>> {
+    let Some(first) = after.first().map(|line| line.trim()) else {
+        return Vec::new();
+    };
+    if first.is_empty() || is_none_item(first) {
+        return Vec::new();
+    }
+    decision_items(after, screen)
+        .into_iter()
+        .filter(|item| !is_none_item(item[0]) && !is_later_item(item[0]))
+        .collect()
+}
+
+/// 判断待ちの見出しより後ろ (`after`) にある項目 (1 項目 = 項目の行と、その続きの行・
+/// どれも trim 済み)。最初の行は記号が無くても 1 項目。2 行目からは箇条書きの記号で
+/// 始まる行だけを新しい項目とし、記号の無い行は前の項目の続き (画面では折り返し) と
+/// して読む。空行・次の見出し (`▼` / `■` / 罫線) で終わる。`screen` (画面の文字) の
+/// ときは、0 桁目の記号で始まらない行 (ターンの区切り `●` / `✻` / `❯`) でも終わる。
+fn decision_items<'a>(after: &[&'a str], screen: bool) -> Vec<Vec<&'a str>> {
+    let mut items: Vec<Vec<&'a str>> = Vec::new();
+    for (i, line) in after.iter().enumerate() {
+        let body = line.trim();
+        let is_bullet = body.starts_with(BULLETS);
+        if i > 0
+            && (body.is_empty()
+                || body.starts_with(['▼', '■', '─', '#'])
+                || is_rule(body)
+                || (screen && starts_at_column_zero(line) && !is_bullet))
+        {
+            break;
+        }
+        match items.last_mut() {
+            Some(item) if !is_bullet => item.push(body),
+            _ => items.push(vec![body]),
+        }
+    }
+    items
 }
 
 /// 「レイナの作業が終わってから」の項目か (`・見本ができたら、OK と色を選んでほしい`)。
@@ -445,13 +498,22 @@ fn is_later_item(item: &str) -> bool {
     })
 }
 
+/// 罫線の行か (`---` / `***` / `───`・3 文字以上)。Markdown の `---` を項目と読まない。
+fn is_rule(line: &str) -> bool {
+    line.chars().count() >= 3 && line.chars().all(|c| "-*_─━=".contains(c))
+}
+
 /// `▼ ゆうさんの判断待ち` / `■ 5. ゆうさんの判断待ち` / `判断待ち：` の形か。
 /// 短い行が「判断待ち」(+ コロン) で終わるときだけ真。箇条書きの行は見出しではない。
+/// 会話ログの本文 ([`waiting_items`]) 用に、Markdown の見出し (`### ▼ …`) と太字
+/// (`**▼ …**`) の印も外して読む (画面では Claude Code が外して描く)。
 fn is_decision_heading(line: &str) -> bool {
+    let line = line.trim_start_matches('#').trim_start();
+    let line = line.strip_prefix("**").unwrap_or(line);
     if line.starts_with(BULLETS) || line.chars().count() > DECISION_HEADING_MAX_CHARS {
         return false;
     }
-    let body = line.trim_end_matches([':', '：', ' ', '　']);
+    let body = line.trim_end_matches([':', '：', ' ', '　', '*']);
     DECISION_HEADINGS.iter().any(|word| body.ends_with(word))
 }
 
@@ -1814,6 +1876,90 @@ mod tests {
         }
     }
 
+    // ---- 返答の本文 (会話ログ) の判断待ちの項目 (v0.1.72 `--list --last`) ----
+
+    // 作り物の返答。項目は原文のまま (記号だけ外す)、後回しの項目は入れない
+    const BODY_WITH_DECISION: &str = "\
+結論: 見本はできた。色だけ決めてほしい。
+
+▼ レイナの残り
+・なし
+
+▼ ゆうさんの判断待ち
+・色は **A（青）** と B（緑）のどちらにするか
+・公開日: 12/20 でよいか
+・見本ができたら、OK をもらう
+
+このセッション: まだ閉じないで（ゆうさんの OK 待ち）";
+
+    #[test]
+    fn waiting_items_take_open_items_verbatim() {
+        assert_eq!(
+            waiting_items(BODY_WITH_DECISION),
+            vec![
+                "色は **A（青）** と B（緑）のどちらにするか".to_string(),
+                "公開日: 12/20 でよいか".to_string(),
+            ]
+        );
+    }
+
+    // 節が無い・「なし」の類・見出しのすぐ下が空行・後回しの項目だけ → 空
+    #[test]
+    fn waiting_items_empty_without_open_items() {
+        assert!(waiting_items("了解、進めるね。\n\nこのセッション: 閉じてOK").is_empty());
+        for body in ["・今はなし", "・今は無い", "・ない", "なし", "- None"] {
+            let text = format!("▼ ゆうさんの判断待ち\n{body}\n・A か B か\n");
+            assert!(waiting_items(&text).is_empty(), "{body}");
+        }
+        assert!(waiting_items("▼ ゆうさんの判断待ち\n\n・A か B か").is_empty());
+        let later = "▼ ゆうさんの判断待ち\n・見本ができたら、色を選んでほしい\n・テストが通ってから、公開の OK\n";
+        assert!(waiting_items(later).is_empty());
+        // 2 つ目からの「なし」の項目は外す。「ほかは無い」は画面と同じく「なし」の類と
+        // 読まない (出だしが「なし」の語でない) ので項目に残る
+        let text = "▼ ゆうさんの判断待ち\n・A と B のどちらにするか\n・特になし\n・ほかは無い\n";
+        assert_eq!(
+            waiting_items(text),
+            vec!["A と B のどちらにするか", "ほかは無い"]
+        );
+    }
+
+    // 画面と同じ文で同じ結論: 画面で判断待ちなら本文でも項目があり、なければ無い
+    #[test]
+    fn waiting_items_agree_with_the_screen() {
+        for body in [
+            "▼ ゆうさんの判断待ち\n・A と B のどちらにするか",
+            "▼ ゆうさんの判断待ち\n・今はなし",
+            "▼ ゆうさんの判断待ち\n・見本ができたら、OK をもらう",
+            "■ 5. ゆうさんの判断待ち\n・公開してよいか\n・見本ができたら、色",
+        ] {
+            let indented: String = body.lines().map(|l| format!("  {l}\n")).collect();
+            let screen = screen_waiting(
+                &format!("{indented}\n✻ Cooked for 3s · done 18:08"),
+                SHELLS_FOOTER,
+            );
+            assert_eq!(
+                asks_for_decision(&screen),
+                !waiting_items(body).is_empty(),
+                "{body}"
+            );
+        }
+    }
+
+    // 最後の節が勝つ・Markdown の見出しと太字・続きの行・次の見出しと罫線で終わる
+    #[test]
+    fn waiting_items_markdown_shapes() {
+        let text = "▼ ゆうさんの判断待ち\n・古い項目\n\n### ▼ ゆうさんの判断待ち\n- 新しい項目\n  （理由: 先方の締切）\n- 2 つ目\n---\n- 罫線の後ろは入れない";
+        assert_eq!(
+            waiting_items(text),
+            vec!["新しい項目\n（理由: 先方の締切）", "2 つ目"]
+        );
+        let text = "**▼ ゆうさんの判断待ち**\n・太字の見出し\n## 次の節\n・入れない";
+        assert_eq!(waiting_items(text), vec!["太字の見出し"]);
+        // 本文では 0 桁目の記号の無い行は続きの行 (画面のようなターンの区切りは無い)
+        let text = "▼ 判断待ち：\n・A か B か\n※ どちらでも作れる";
+        assert_eq!(waiting_items(text), vec!["A か B か\n※ どちらでも作れる"]);
+    }
+
     // 判断待ちのあとにユーザーの発話 (❯ …) があれば、もう答えている
     #[test]
     fn decision_answered_by_the_user_is_not_a_decision() {
@@ -2254,6 +2400,11 @@ mod tests {
 }
 
 // Version History
+// - ver1.16 (2026-12-13): v0.1.72 `--list --last` 用に、返答の本文 (会話ログの Markdown) の
+//   判断待ちの項目を返す `waiting_items` を足した。画面の asks_for_decision と同じ決まりを
+//   open_decision_items / decision_items (screen の印で 0 桁目の区切りを見るかだけ変える) に
+//   切り出して共有。見出しは Markdown の `#`・`**` も外して読む。節は `#` の行・罫線
+//   (`---` など・is_rule) でも終わる。項目は続きの行もまとめて持つ。
 // - ver1.15 (2026-12-13): 判断待ちが無いときの言い回しに「無い」「ない」と出だしの「何も」を
 //   足した (DECISION_NONE_WORDS / DECISION_NONE_LEADS)。報告が `・今は無い` で、裏の担当が
 //   動いているのに 🟨 だった (ゆうさんのスクショ)。それまで読めたのは「なし」「無し」

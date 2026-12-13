@@ -5,6 +5,93 @@
 
 ---
 
+## 2026-12-13 — 私待ちのまとめ `ccnest --list --last`・画面の呼び名を Orchestrator に・送った文の印をタブ名にしない（P4・v0.1.72）
+
+ブランチ: `feature/parent-tab-p4`（P2 の先頭 `4105140`＝v0.1.71 から）
+
+### 背景
+承認済みの計画（親タブ）の P4。親タブが「いまゆうさんの返事を待っているタブと、その中身」を 1 回のコマンドで読み、タブごとの判断待ちを並べて、答えを `--send` で配れるようにする。
+
+### 変更
+- `src/claude/session.rs`: `last_reply_in`（純粋・最後の人の発話か続きの合図より後ろの、本体の assistant の text を `\n\n` でつなぐ。thinking・tool_use・`isSidechain`・isMeta・tool_result だけの行・リマインダ・中断の知らせは入れない。その場で済むコマンド（`<command-name>` の後ろに `<local-command-stdout>`）は区切りにしない）・`tail_chars`（末尾 4,000 文字・文字の境目・切ったら先頭に `…`）・`last_reply`（末尾 256 KB から倍々・8 MB を超えたら全文）・`find_session_dir`（`cwd` のフォルダ → 無ければ `projects/*/<id>.jsonl` のいちばん新しい物）・`last_reply_of`（`continued-in` をたどる）
+- `src/pane/status.rs`: `waiting_items`（本文用の入口）。画面の `asks_for_decision` と共通の `open_decision_items`／`decision_items`（`screen` の印で、0 桁目の記号の無い行でターンが区切れるかだけを変える）。見出しは Markdown の `#`・`**` も外して読む。節は Markdown の見出し（`#`）・罫線（`---`）でも終わる。項目は記号だけ外して原文のまま、続きの行は改行でつなぐ
+- `src/remote.rs`: `Request.last`（頼んだときだけ JSON に出る）・`PaneInfo.cwd`／`last_reply`／`waiting`（無ければ出さない）・`wants_last_reply`（attention で起きているペイン）・`fill_last_replies`（送る側で読んで付け、`cwd` は外す）
+- `src/app.rs`: `list_tabs_for(last)`。窓は会話ログを読まず、対象のペインの起動フォルダだけ返す
+- `src/cli.rs`／`src/main.rs`: `--last`（`--list` と一緒のときだけ）。`run_list` が会話ログを読む
+- E2E: 新しい `scripts/e2e/list-last.ps1`（窓なし・偽 claude・作り物の会話ログ・22 項目・`-OldExe` で v0.1.70 の窓の探し直しも）と `scripts/e2e/list-last-real.ps1`（本物の claude・sonnet・2 ターン・10 項目）
+- 本物の claude を起こす台本 11 本に `WORKLOG_OFF=1`（作業記録のフックが本物の Trello／カレンダーにカードと予定を作らない）。`status-marker-wt.ps1` は WT が環境を作り直すことがあるので、`background-marker.ps1` と同じく窓の中の `run.cmd` で環境変数を決める
+- `README.md`: `--list --last` の説明と見本・ver0.1.72
+
+### 計画から変えた点・足した点
+- 会話ログを読むのは送る側（窓のイベントループで読まない）。窓は `--last` のときだけ対象のペインの起動フォルダを返し、出力の前に外す
+- 古い窓（起動フォルダを返さない）には、送る側が `~/.claude/projects/*/<id>.jsonl` を探す
+- その場で済むスラッシュコマンド（`/model` など）は「人が打った発話」に数えない（数えると、判断待ちの返答のあとに `/model` を打っただけで `last_reply` が消える）
+- 項目は行頭の記号（`・` `-`）だけ外す（親が通し番号を付けて並べるため）
+- 「・ほかは無い」は画面と同じく「なし」の類と読まない（出だしが「なし」の語でない）ので項目に残る
+
+### 足した変更 1: 画面の呼び名を Orchestrator に（v0.1.71 は配らずに v0.1.72 にまとめる）
+ゆうさんの決定（2026-12-13）「親じゃなくて統括とかオーケストレーションとか、でかつ英語にしてほしい」。人の目に入る文だけを変え、中の名前は変えない。
+
+| 場所 | 前 | 後 |
+|------|----|----|
+| 左の一覧の見出し（`PARENT_GROUP`） | `▾ 親` | `▾ Orchestrator` |
+| 右クリック | `親タブにする`／`親タブを外す` | `Orchestrator にする`／`Orchestrator を外す` |
+| お知らせ・`--parent` の返事 | `タブ「〇〇」を親タブにしました` | `タブ「〇〇」を Orchestrator にしました` |
+| 〃 | `(前の親「〇〇」の印は外しました)` | `(前の Orchestrator「〇〇」の印は外しました)` |
+| 〃 | `タブ「〇〇」はもう親タブです` | `タブ「〇〇」はもう Orchestrator です` |
+| 〃 | `タブ「〇〇」の親タブの印を外しました` | `タブ「〇〇」の Orchestrator の印を外しました` |
+| 〃 | `タブ「〇〇」は親タブではありません` | `タブ「〇〇」は Orchestrator ではありません` |
+| `--parent` の断り | `親タブを変えられません` | `Orchestrator を変えられません` |
+| 〃 | `返事に親タブの結果がありません` | `返事に Orchestrator の結果がありません` |
+
+- `src/sidebar/sessions.rs`: `PARENT_GROUP = "Orchestrator"`・昔の「親」は `OLD_PARENT_GROUP`。見出しは既定の幅で切れずに出て、狭い幅では幅を超えずに末尾が `…`（テストを足した）
+- `src/claude/group.rs`: AI の答えが `Orchestrator`（大文字小文字・全角も）か昔の「親」なら、グループ名にしない
+- `src/app.rs`（`tab_menu_items`・`parent_notice`）・`src/remote.rs`（`format_parent_reply`）・`src/cli.rs`（`--parent`／`--off` の説明。`--help` の画面は ccnest に無い）
+- 変えていない: `--parent`／`--off`・JSON の `parent`・`tab-parent.json`・`CCNEST_TAB_PARENT`・型と関数の名前・E2E の台本のファイル名
+- `README.md`: 節の名前を「Mark the orchestrator tab」に、人向けの説明を orchestrator tab に
+
+### 足した変更 2: 送った文の印がタブ名にならない
+- 不具合: 手で付けた名前・セッション名・AI の題・端末タイトルが無いタブは、一覧の名前が「最後のユーザー発話の 1 行目」になる。Orchestrator から 1 通送ると、そのタブの名前が送った文の 1 行目の印に変わっていた
+- `src/claude/session.rs`: `SENT_MARKERS`（`（Orchestrator から・ゆうさんの指示）` と昔の `（親タブから・ゆうさんの指示）`）。`task_line` が、最初の空でない行が印なら飛ばして次の空でない行を使う（印と同じ行に続きがあればその続き）。印だけの発話は候補にしない（前の名前のまま）。印の無い発話は今までどおり 1 行目
+- タブ名（`pick_task` の最後の候補）・AI の題（`jp_title::build_input` の「最後の依頼」）・AI のグループ（`group::build_input` の「最後の依頼」）はどれも `SessionInfo.task` を読むので、3 つとも印を使わなくなる
+
+### テスト（足した分）
+- `cargo test`: lib 802 件（＋ほか 9 件）が通る。見出しの幅・AI のグループ名で Orchestrator／親をはじく・右クリックとお知らせと返事の文・印つき → 次の行／印だけ → 前のまま／印の無い発話は今までどおり
+- E2E `parent-tab.ps1`: 見出しが `▾ Orchestrator` のまま切れずに出る・画面に「親」が無い・右クリックの項目・返事の文。9b を足した（名前の無いタブ foxtrot: 印の次の行が名前・印だけでは変わらない・昔の印も飛ばす・印の無い文は今までどおり）。直す前の exe では 9b の 3 項目が落ち、直したあとで PASS
+- 見本 `parent-tab-wt.ps1` の見本のタブ名「司令塔」を「Orchestrator」に。見出しを全文で確かめる。撮り直した見本（前 73,912 bytes・後 73,724 bytes）は、後の画面で左の一番上に `▾ Orchestrator` が切れずに出て、下のお知らせが `タブ「Orchestrator」を Orchestrator にしました`
+- ほかの E2E: `session-sidebar.ps1`・`send-tab.ps1`・`list-last.ps1`・`auto-group.ps1` も PASS
+
+---
+
+## 2026-12-13 — 親の印と一番上 `ccnest --parent`（P2・v0.1.71）
+
+ブランチ: `feature/parent-tab-p2`（main `129d527`＝v0.1.70 から）
+
+### 背景
+※ 画面の呼び名は v0.1.72 で Orchestrator に変えた（v0.1.71 は配らずに v0.1.72 にまとめる）。
+
+承認済みの計画（親タブ）の P2。仕事を配る側のタブ（親）に印を付け、左の一覧の一番上に出す。親は AI の自動グループに回さない。`--list` の `parent` が本当の値になる。P3（まとめ）・P4（自動の見張り）は別の段。
+
+### 変更
+- `src/tab_parent.rs`（新規）: `%APPDATA%\ccnest\tab-parent.json`（セッション id → 時刻・`tab_holds.rs` と同じ形・200 件まで・`CCNEST_TAB_PARENT` で置き場を変えられる）。`set_parent`（この窓のほかのタブの印を外して 1 回で書く）・`remove`・`is_parent`・`opens_as_parent`（窓に親がもういれば、開いたタブは親にしない）・`carry`（セッション id が変わったら印を移す）
+- `src/restore.rs`: `carry_marks` が名前・保留と同じく親の印も新しい id へ移す（`carry_parent_at`）
+- `src/sidebar/sessions.rs`: `Bucket::Parent`（見出し「親」・すべてのグループと「保留」より上）。`bucket_of(topic, held, parent)` は親が先。親だけがグループで残りが未分類のときも見出しを出す
+- `src/claude/group.rs`: `Candidate.parent`。親は `wants_group` で外す。AI の答え「親」はグループ名にしない
+- `src/app.rs`: `Tab.parent`／`ClosedTab.parent`。`set_parent_tab`（窓に 1 つ・純粋関数 `parent_flags_after`・上のタブバーのときだけ `move_tab` で先頭へ）・`parent_notice`・`accept_parent`・右クリックのメニューの最後に「親タブにする」／「親タブを外す」（`MenuAction::SetParent`）・`list_tabs` の `parent`・親は「グループを付け直す」を出さない。開き直し（`Ctrl+Shift+T`・`--resume`・`--add`・`--restore`）で印が戻る
+- `src/remote.rs`: 頼みに `parent`（`ParentRequest { sessions, on }`）、返事に `ParentReply`。`parent_request`（セッションが無ければ断る）・`pick_parent_pane`（ちょうど 1 タブ）・`format_parent_reply`（1 行）。古い窓（v0.1.70 以前）は空の追加として読む →「この窓は古い版で --parent を読めません。窓を開き直してください (何も変えていません)」
+- `src/cli.rs`／`src/main.rs`: `--parent`・`--off`（`--parent` とだけ）。タブは `--session` か、親プロセスのコマンドラインのセッション（`--close` と同じ）。`CCNEST_PANE` は使わない
+- `src/event.rs`・`src/ui/mod.rs`: メニューと一覧の描画
+- E2E: 新しい `scripts/e2e/parent-tab.ps1`（窓なし・偽 claude・偽 Haiku・43 項目・`-OldExe`）。使い捨ての ccnest を起こす既存の台本 42 本と `_nowindow.ps1` に `CCNEST_TAB_PARENT`（本物の tab-parent.json を読まない・書かない）
+- `README.md`: 「Mark the parent tab」の節・一覧の説明・`--list` の `parent`・ver0.1.71
+
+### 計画から変えた点・足した点
+- **先頭へ動かすのは上のタブバーのときだけ**: 左の一覧を出しているときも動かすと、ほかのタブの番号とグループの並び（最初に出た順）が変わり、印を外したあとにグループの順が入れ替わった（E2E で見つけた）。一覧では見出し「親」が一番上に出るので動かさない
+- **開き直しで親が 2 つになるとき**: 窓にもう親がいれば、あとから開いたタブは親にしない（ファイルの印は消さない）
+- **「親」はグループ名にしない**: AI が「親」と答えても未分類のまま（見出しが 2 つにならないように）
+- `--parent` は `--to` と、`--session` の繰り返し（どれか 1 つのタブ）も受ける
+
+---
+
 ## 2026-12-13 — ほかのタブの一覧と、ほかのタブへの送信 `ccnest --list`／`--send`（P1・v0.1.70）
 
 ブランチ: `feature/parent-tab`（main `8581415`＝v0.1.69 から）

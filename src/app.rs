@@ -18,8 +18,8 @@ use crate::pane::status::{
 };
 use crate::pane::{Pane, PaneId};
 use crate::remote::{
-    self, CloseReply, CloseRequest, Inbox, PaneInfo, PaneState, Reply, Request, SendReply,
-    SendRequest, TabInfo,
+    self, CloseReply, CloseRequest, Inbox, PaneInfo, PaneState, ParentReply, ParentRequest, Reply,
+    Request, SendReply, SendRequest, TabInfo,
 };
 use crate::sidebar::SidebarState;
 use crate::wake::{WakeRx, WakeTx};
@@ -65,6 +65,11 @@ pub struct Tab {
     /// `tab_holds` にセッション id ごとに保存する。`parked` は裏で更新し続ける
     /// (保留を外した瞬間に正しい組へ入るように)。
     pub held: bool,
+    /// 親タブ (ほかのタブへ指示を配る統括のタブ・v0.1.71)。画面の呼び名は Orchestrator
+    /// (v0.1.72)。左の一覧の一番上 (見出し「Orchestrator」)。
+    /// 1 つの窓で 1 タブだけ。`tab_parent` にセッション id ごとに保存する (右クリックの
+    /// メニューか `ccnest --parent` で付ける)。`topic` は消さない (外せば元のグループへ)。
+    pub parent: bool,
     /// 左のセッション一覧のグループ (案件・製品の名前・「雑務」)。None = 未分類。
     /// `tab_groups` にセッション id ごとに保存する (右クリックのメニューで付ける)。
     pub topic: Option<String>,
@@ -427,6 +432,8 @@ pub struct ClosedTab {
     pub user_title: Option<String>,
     /// 保留だったか (開き直したタブも保留のまま)。
     pub held: bool,
+    /// 親タブだったか (開き直したとき、窓にほかの親がいなければ親のまま)。
+    pub parent: bool,
     /// グループ (開き直したタブも同じグループ)。
     pub topic: Option<String>,
     /// 閉じる前のタブの位置。
@@ -524,6 +531,9 @@ pub struct App {
     /// 見た目の覚え書き (`ui.json`・サイドバーの幅) の置き場。起動時に
     /// [`crate::ui_prefs::store_path`] で決める (テストは一時フォルダ)。
     pub ui_prefs_path: Option<PathBuf>,
+    /// 親タブの印 (`tab-parent.json`) の置き場 (v0.1.71)。起動時に
+    /// [`crate::tab_parent::store_path`] で決める (テストは一時フォルダ)。
+    pub tab_parent_path: Option<PathBuf>,
     /// cwd -> (ブランチ名, 最終探索時刻)。複数ペインが同じ cwd を共有しがちなので、
     /// リポジトリ探索の重複を避けるため App 側に持つ。`refresh_pane_state` が
     /// 現存ペインの cwd だけで作り直すので、ペインを閉じてもエントリが残らない。
@@ -686,17 +696,21 @@ pub enum MenuAction {
     Ungroup,
     /// 記録を消して AI にグループを付け直させる (`CCNEST_AUTO_GROUP=off` では出さない)。
     Regroup,
+    /// 親タブにする (true)・親タブを外す (false)。v0.1.71。
+    SetParent(bool),
 }
 
 /// 純粋関数: 左の一覧のタブの行を右クリックしたときのメニュー。`groups` = 今ある
 /// グループの名前 (一覧の順・未分類と保留は含めない)、`current` = そのタブの
 /// グループ。今いるグループへの「移す」は出さない。「グループから外す」は
 /// グループに入っているときだけ押せる。`regroup` = 「グループを付け直す」
-/// (None = 自動のグループが無効なので出さない／Some(押せるか))。
+/// (None = 自動のグループが無効なので出さない／Some(押せるか))。`parent` = そのタブが
+/// 親タブか: いちばん下に「親タブにする」(親なら「親タブを外す」) を出す (v0.1.71)。
 pub fn tab_menu_items(
     groups: &[String],
     current: Option<&str>,
     regroup: Option<bool>,
+    parent: bool,
 ) -> Vec<MenuItem> {
     let mut items: Vec<MenuItem> = groups
         .iter()
@@ -724,7 +738,67 @@ pub fn tab_menu_items(
             enabled,
         });
     }
+    items.push(MenuItem {
+        label: if parent {
+            "Orchestrator を外す"
+        } else {
+            "Orchestrator にする"
+        }
+        .into(),
+        action: MenuAction::SetParent(!parent),
+        enabled: true,
+    });
     items
+}
+
+/// 純粋関数: タブ `idx` を親にする (`on`)／外したあとの、各タブの親の印と、印が
+/// 外れたほかのタブ (タブ番号)。1 つの窓で親は 1 タブだけなので、親にするときは
+/// ほかのタブの印を全部外す。外すときはそのタブだけ。
+pub fn parent_flags_after(current: &[bool], idx: usize, on: bool) -> (Vec<bool>, Vec<usize>) {
+    let mut cleared = Vec::new();
+    let flags = current
+        .iter()
+        .enumerate()
+        .map(|(i, &was)| {
+            if i == idx {
+                on
+            } else if on && was {
+                cleared.push(i);
+                false
+            } else {
+                was
+            }
+        })
+        .collect();
+    (flags, cleared)
+}
+
+/// [`App::set_parent_tab`] の結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentChange {
+    /// 付け替えたあとのそのタブの番号 (親にしたら先頭 = 0)。
+    pub idx: usize,
+    /// 何か変わったか (もう親だった／もともと親でなかったら false)。
+    pub changed: bool,
+    /// 印が外れたほかのタブの名前 (前の親)。
+    pub cleared: Vec<String>,
+}
+
+/// 純粋関数: 親の印を付け替えたときのお知らせ (ステータスバー・右クリックと
+/// `--parent` で共用)。
+pub fn parent_notice(title: &str, on: bool, change: &ParentChange) -> String {
+    match (on, change.changed) {
+        (true, true) if change.cleared.is_empty() => {
+            format!("タブ「{title}」を Orchestrator にしました")
+        }
+        (true, true) => format!(
+            "タブ「{title}」を Orchestrator にしました (前の Orchestrator「{}」の印は外しました)",
+            change.cleared.join("」「")
+        ),
+        (true, false) => format!("タブ「{title}」はもう Orchestrator です"),
+        (false, true) => format!("タブ「{title}」の Orchestrator の印を外しました"),
+        (false, false) => format!("タブ「{title}」は Orchestrator ではありません"),
+    }
 }
 
 /// タブに出す名前 (番号・マーカー抜き): 手で付けた名前があればそれ、無ければ
@@ -750,6 +824,11 @@ fn saved_tab_topic(session_id: &Uuid) -> Option<String> {
 fn saved_tab_hold(session_id: &Uuid) -> bool {
     crate::tab_holds::store_path()
         .is_some_and(|path| crate::tab_holds::is_held(&path, &session_id.to_string()))
+}
+
+/// セッション `id` に親タブの印が保存してあるか (`tab_parent`・置き場は `path`)。
+fn saved_tab_parent(path: Option<&Path>, session_id: &Uuid) -> bool {
+    path.is_some_and(|p| crate::tab_parent::is_parent(p, &session_id.to_string()))
 }
 
 /// Derive a tab title from the pane cwd (final path component).
@@ -798,12 +877,14 @@ impl App {
         };
         panes.insert(first_id, first);
 
+        let tab_parent_path = crate::tab_parent::store_path();
         let tab = Tab {
             title: title.unwrap_or_else(|| folder_title(&cwd)),
             user_title: saved_tab_name(&session_id),
             parked: false,
             working_since: None,
             held,
+            parent: saved_tab_parent(tab_parent_path.as_deref(), &session_id),
             topic: saved_tab_topic(&session_id),
             layout: Layout::Leaf(first_id),
             focused: first_id,
@@ -847,6 +928,7 @@ impl App {
             tab_drag: None,
             sidebar_resize: None,
             ui_prefs_path,
+            tab_parent_path,
             branch_cache: HashMap::new(),
             last_key_write_us: None,
             last_burst_wait_us: 0,
@@ -884,11 +966,16 @@ impl App {
             parked: false,
             working_since: None,
             held: false,
+            parent: false,
             topic: None,
             layout: Layout::Leaf(first_id),
             focused: first_id,
             slide: None,
         };
+        // 親の印も `ui.json` と同じ一時フォルダに置く (本物の tab-parent.json に触らない)。
+        let tab_parent_path = ui_prefs_path
+            .as_ref()
+            .map(|p| p.with_file_name("tab-parent.json"));
         Self {
             cwd: cwd.clone(),
             tabs: vec![tab],
@@ -918,6 +1005,7 @@ impl App {
             tab_drag: None,
             sidebar_resize: None,
             ui_prefs_path,
+            tab_parent_path,
             branch_cache: HashMap::new(),
             last_key_write_us: None,
             last_burst_wait_us: 0,
@@ -981,12 +1069,18 @@ impl App {
             )?
         };
         self.panes.insert(new_id, pane);
+        // 1 つの窓で親は 1 タブだけ: もう親のタブがあれば、印があっても親にしない。
+        let parent = crate::tab_parent::opens_as_parent(
+            saved_tab_parent(self.tab_parent_path.as_deref(), &spec.session_id),
+            self.tabs.iter().any(|t| t.parent),
+        );
         self.tabs.push(Tab {
             title: spec.title.unwrap_or_else(|| folder_title(&cwd)),
             user_title: saved_tab_name(&spec.session_id),
             parked: false,
             working_since: None,
             held,
+            parent,
             topic: saved_tab_topic(&spec.session_id),
             layout: Layout::Leaf(new_id),
             focused: new_id,
@@ -1016,8 +1110,14 @@ impl App {
                 Ok(Request {
                     send: Some(send), ..
                 }) => self.accept_send(send),
-                Ok(Request { list: true, .. }) => Reply {
-                    tabs: Some(self.list_tabs()),
+                Ok(Request {
+                    parent: Some(parent),
+                    ..
+                }) => self.accept_parent(parent),
+                Ok(Request {
+                    list: true, last, ..
+                }) => Reply {
+                    tabs: Some(self.list_tabs_for(last)),
                     ..Reply::default()
                 },
                 Ok(req) => {
@@ -1228,9 +1328,107 @@ impl App {
         wrote
     }
 
+    /// `ccnest --parent [--off]` の依頼 1 件 (v0.1.71)。タブはセッションで決める (ちょうど
+    /// 1 タブのときだけ・[`remote::pick_parent_pane`])。親にする／外して、返事にタブ名と
+    /// 前の親の名前を入れる。断るときは `error` に理由 (何も変えない)。
+    fn accept_parent(&mut self, req: ParentRequest) -> Reply {
+        let refuse = |e: String| Reply {
+            error: Some(e),
+            ..Reply::default()
+        };
+        let (pane, session) = match remote::pick_parent_pane(&req.sessions, &self.session_panes()) {
+            Ok(p) => p,
+            Err(e) => return refuse(e),
+        };
+        let Some(idx) = self.tab_index_of_pane(pane) else {
+            return refuse("そのペインはこの窓にありません".to_string());
+        };
+        let tab_title = self.tab_display_name(idx);
+        let Some(change) = self.set_parent_tab(idx, req.on) else {
+            return refuse("そのタブはこの窓にありません".to_string());
+        };
+        self.set_notice(parent_notice(&tab_title, req.on, &change));
+        Reply {
+            parent: Some(ParentReply {
+                tab_title,
+                session,
+                on: req.on,
+                changed: change.changed,
+                cleared: change.cleared,
+            }),
+            ..Reply::default()
+        }
+    }
+
+    /// タブ `idx` を親タブにする (`on`)／外す (v0.1.71)。親にするときは、この窓のほかの
+    /// タブの印を外し ([`parent_flags_after`])、上のタブバーを出しているときはそのタブを
+    /// 先頭 (番号 1) へ動かす ([`App::move_tab`])。印はタブの全ペインの
+    /// セッション id で保存する (ほかのタブの分は同じ書き込みで消す)。グループ
+    /// (`topic`) は変えない。タブが無ければ None。
+    pub fn set_parent_tab(&mut self, idx: usize, on: bool) -> Option<ParentChange> {
+        if idx >= self.tabs.len() {
+            return None;
+        }
+        let current: Vec<bool> = self.tabs.iter().map(|t| t.parent).collect();
+        let (flags, cleared_idx) = parent_flags_after(&current, idx, on);
+        let changed = current[idx] != on || !cleared_idx.is_empty();
+        let cleared: Vec<String> = cleared_idx
+            .iter()
+            .map(|i| self.tab_display_name(*i))
+            .collect();
+        for (t, f) in self.tabs.iter_mut().zip(flags) {
+            if t.parent != f {
+                t.parent = f;
+                t.slide = None;
+            }
+        }
+        if let Some(path) = self.tab_parent_path.clone() {
+            let mine = self.tab_session_ids(idx);
+            if on {
+                let others: Vec<String> = (0..self.tabs.len())
+                    .filter(|i| *i != idx)
+                    .flat_map(|i| self.tab_session_ids(i))
+                    .collect();
+                crate::tab_parent::set_parent(
+                    &path,
+                    &mine,
+                    &others,
+                    chrono::Utc::now().timestamp(),
+                );
+            } else {
+                crate::tab_parent::remove(&path, &mine);
+            }
+        }
+        // 並びが変わるので、引いている最中の並べ替えとダブルクリックの 1 回目は捨てる。
+        self.tab_drag = None;
+        self.last_tab_click = None;
+        // 上のタブバーのとき (左の一覧を出していない) だけ、先頭 (番号 1) へ動かす。
+        // 一覧では見出し「Orchestrator」が一番上に出るので動かさない (ほかのタブの番号と
+        // グループの並びを変えない)。
+        let mut at = idx;
+        if on && idx != 0 && !self.sidebar.sessions_list_shown() && self.move_tab(idx, 0) {
+            at = 0;
+        }
+        let t = &self.tabs[at];
+        let bucket = crate::sidebar::sessions::bucket_of(t.topic.as_deref(), t.held, t.parent);
+        self.sidebar.unfold(bucket.name());
+        Some(ParentChange {
+            idx: at,
+            changed,
+            cleared,
+        })
+    }
+
     /// `ccnest --list` の答え (v0.1.70): タブの順に、番号・名前・グループ・保留・前面か・
     /// 各ペインの状態 (2 秒 tick のキャッシュ)・眠り・送れるか (画面はその場で読む)。
     pub fn list_tabs(&self) -> Vec<TabInfo> {
+        self.list_tabs_for(false)
+    }
+
+    /// [`App::list_tabs`] に、`last` (`--list --last`・v0.1.72) なら最後の返答を読むペイン
+    /// ([`remote::wants_last_reply`]) の起動フォルダを付けたもの。会話ログはここでは
+    /// 読まない (読むのは送る側・窓が固まらないように)。
+    pub fn list_tabs_for(&self, last: bool) -> Vec<TabInfo> {
         self.tabs
             .iter()
             .enumerate()
@@ -1239,7 +1437,7 @@ impl App {
                 title: self.tab_display_name(i),
                 group: tab.topic.clone(),
                 held: tab.held,
-                parent: false,
+                parent: tab.parent,
                 active: i == self.active_tab,
                 panes: tab
                     .layout
@@ -1248,12 +1446,18 @@ impl App {
                     .filter_map(|pid| {
                         let pane = self.panes.get(&pid)?;
                         let check = self.pane_send_check(pid);
+                        let status = PaneState::of(pane.claude_running, pane.status);
+                        let asleep = pane.asleep();
                         Some(PaneInfo {
                             session_id: pane.session_id,
-                            status: PaneState::of(pane.claude_running, pane.status),
-                            asleep: pane.asleep(),
+                            status,
+                            asleep,
                             sendable: check.is_ok(),
                             not_sendable: check.err().map(|n| n.code().to_string()),
+                            cwd: (last && remote::wants_last_reply(status, asleep))
+                                .then(|| pane.cwd.clone()),
+                            last_reply: None,
+                            waiting: None,
                         })
                     })
                     .collect(),
@@ -1485,6 +1689,7 @@ impl App {
             parked: false,
             working_since: None,
             held: false,
+            parent: false,
             topic: None,
             layout: Layout::Leaf(new_id),
             focused: new_id,
@@ -1559,6 +1764,7 @@ impl App {
             title: tab.title.clone(),
             user_title: tab.user_title.clone(),
             held: tab.held,
+            parent: tab.parent,
             topic: tab.topic.clone(),
             index: idx,
             layout: tab.layout.clone(),
@@ -1610,6 +1816,8 @@ impl App {
             self.panes.insert(new_id, p);
         }
         let at = reopen_index(closed.index, self.tabs.len());
+        let parent =
+            crate::tab_parent::opens_as_parent(closed.parent, self.tabs.iter().any(|t| t.parent));
         self.tabs.insert(
             at,
             Tab {
@@ -1618,6 +1826,7 @@ impl App {
                 parked: false,
                 working_since: None,
                 held: closed.held,
+                parent,
                 topic: closed.topic,
                 layout,
                 focused,
@@ -1758,7 +1967,8 @@ impl App {
         // 並びが変わるので、引いている最中の並べ替えとダブルクリックの 1 回目は捨てる。
         self.tab_drag = None;
         self.last_tab_click = None;
-        let bucket = crate::sidebar::sessions::bucket_of(topic, self.tabs[idx].held);
+        let t = &self.tabs[idx];
+        let bucket = crate::sidebar::sessions::bucket_of(topic, t.held, t.parent);
         self.sidebar.unfold(bucket.name());
         let ids = self.tab_session_ids(idx);
         if let Some(path) = crate::tab_groups::store_path() {
@@ -1788,9 +1998,10 @@ impl App {
             .or(focused)
     }
 
-    /// 右クリックの「グループを付け直す」が押せるか (Claude のタブで保留でない)。
+    /// 右クリックの「グループを付け直す」が押せるか (Claude のタブで保留でも親でもない。
+    /// 親は自動のグループ分けに頼まない・v0.1.71)。
     pub fn can_regroup(&self, idx: usize) -> bool {
-        self.tabs.get(idx).is_some_and(|t| !t.held)
+        self.tabs.get(idx).is_some_and(|t| !t.held && !t.parent)
             && self.group_pane(idx).is_some_and(|p| p.claude_running)
     }
 
@@ -1812,7 +2023,7 @@ impl App {
         self.tabs[idx].slide = None;
         self.tab_drag = None;
         self.last_tab_click = None;
-        let bucket = crate::sidebar::sessions::bucket_of(None, self.tabs[idx].held);
+        let bucket = crate::sidebar::sessions::bucket_of(None, self.tabs[idx].held, false);
         self.sidebar.unfold(bucket.name());
         self.set_notice("グループを付け直しています (決まるまで未分類)".to_string());
         true
@@ -1932,6 +2143,7 @@ impl App {
                 enabled: true,
                 claude: pane.claude_running,
                 held: tab.held,
+                parent: tab.parent,
                 asleep: pane.asleep(),
                 name_settled: tab.user_title.is_some() || custom || jp_ready,
                 handled: self.auto_grouper.is_handled(&sid),
@@ -2113,7 +2325,7 @@ impl App {
             .iter()
             .map(|t| {
                 (
-                    crate::sidebar::sessions::bucket_of(t.topic.as_deref(), t.held),
+                    crate::sidebar::sessions::bucket_of(t.topic.as_deref(), t.held, t.parent),
                     t.group(),
                 )
             })
@@ -2137,13 +2349,13 @@ impl App {
     }
 
     /// 今ある (名前の付いた) グループの名前 (一覧の順・「雑務」を含む・未分類と
-    /// 保留は含めない)。右クリックの「<グループ名> へ移す」に使う。保留のタブの
-    /// グループも含める (保留を外せば戻る所)。
+    /// 保留は含めない)。右クリックの「<グループ名> へ移す」に使う。保留・親のタブの
+    /// グループも含める (保留・親の印を外せば戻る所)。
     pub fn group_names(&self) -> Vec<String> {
         use crate::sidebar::sessions::{bucket_of, Bucket};
         let mut seen: Vec<Bucket> = Vec::new();
         for t in &self.tabs {
-            let b = bucket_of(t.topic.as_deref(), false);
+            let b = bucket_of(t.topic.as_deref(), false, false);
             if b != Bucket::Ungrouped && !seen.contains(&b) {
                 seen.push(b);
             }
@@ -2721,7 +2933,7 @@ mod tests {
             "ダンス".to_string(),
             "雑務".to_string(),
         ];
-        let items = tab_menu_items(&groups, Some("ダンス"), None);
+        let items = tab_menu_items(&groups, Some("ダンス"), None, false);
         assert_eq!(
             menu_labels(&items),
             vec![
@@ -2729,6 +2941,7 @@ mod tests {
                 ("雑務 へ移す".to_string(), true),
                 ("新しいグループ…".to_string(), true),
                 ("グループから外す".to_string(), true),
+                ("Orchestrator にする".to_string(), true),
             ]
         );
         assert_eq!(
@@ -2737,17 +2950,89 @@ mod tests {
         );
         assert_eq!(items[2].action, MenuAction::NewGroup);
         assert_eq!(items[3].action, MenuAction::Ungroup);
+        assert_eq!(items[4].action, MenuAction::SetParent(true));
     }
 
     #[test]
     fn tab_menu_without_groups_offers_new_and_a_disabled_ungroup() {
-        let items = tab_menu_items(&[], None, None);
+        let items = tab_menu_items(&[], None, None, false);
         assert_eq!(
             menu_labels(&items),
             vec![
                 ("新しいグループ…".to_string(), true),
                 ("グループから外す".to_string(), false),
+                ("Orchestrator にする".to_string(), true),
             ]
+        );
+    }
+
+    /// v0.1.71: いちばん下に「Orchestrator にする」。親の行では「Orchestrator を外す」
+    /// (v0.1.72 で呼び名を「親タブ」から変えた)。
+    #[test]
+    fn tab_menu_offers_to_set_or_take_off_the_parent() {
+        let items = tab_menu_items(&[], None, Some(false), true);
+        let last = items.last().unwrap();
+        assert_eq!(
+            (last.label.as_ref(), &last.action, last.enabled),
+            ("Orchestrator を外す", &MenuAction::SetParent(false), true)
+        );
+        let items = tab_menu_items(&["Spike".to_string()], None, None, false);
+        let last = items.last().unwrap();
+        assert_eq!(
+            (last.label.as_ref(), &last.action),
+            ("Orchestrator にする", &MenuAction::SetParent(true))
+        );
+        assert!(
+            items.iter().all(|i| !i.label.contains('親')),
+            "画面の文に「親」を残さない"
+        );
+    }
+
+    /// 親は 1 つの窓で 1 タブだけ: 親にすると前の親の印が外れる。外すのはそのタブだけ。
+    #[test]
+    fn parent_flags_after_keeps_one_parent_per_window() {
+        let (f, c) = parent_flags_after(&[false, true, false], 2, true);
+        assert_eq!((f, c), (vec![false, false, true], vec![1]));
+        let (f, c) = parent_flags_after(&[false, true, false], 1, true);
+        assert_eq!((f, c), (vec![false, true, false], vec![]), "もう親");
+        let (f, c) = parent_flags_after(&[true, false], 0, false);
+        assert_eq!((f, c), (vec![false, false], vec![]));
+        let (f, c) = parent_flags_after(&[true, true, false], 2, false);
+        assert_eq!(
+            (f, c),
+            (vec![true, true, false], vec![]),
+            "外すときはほかに触らない"
+        );
+        let (f, c) = parent_flags_after(&[true, true, false], 2, true);
+        assert_eq!((f, c), (vec![false, false, true], vec![0, 1]));
+    }
+
+    #[test]
+    fn parent_notice_says_what_changed() {
+        let ch = |changed, cleared: &[&str]| ParentChange {
+            idx: 0,
+            changed,
+            cleared: cleared.iter().map(|s| s.to_string()).collect(),
+        };
+        assert_eq!(
+            parent_notice("統括", true, &ch(true, &[])),
+            "タブ「統括」を Orchestrator にしました"
+        );
+        assert_eq!(
+            parent_notice("統括", true, &ch(true, &["前"])),
+            "タブ「統括」を Orchestrator にしました (前の Orchestrator「前」の印は外しました)"
+        );
+        assert_eq!(
+            parent_notice("a", true, &ch(false, &[])),
+            "タブ「a」はもう Orchestrator です"
+        );
+        assert_eq!(
+            parent_notice("a", false, &ch(true, &[])),
+            "タブ「a」の Orchestrator の印を外しました"
+        );
+        assert_eq!(
+            parent_notice("a", false, &ch(false, &[])),
+            "タブ「a」は Orchestrator ではありません"
         );
     }
 
@@ -2756,19 +3041,21 @@ mod tests {
     #[test]
     fn tab_menu_offers_regroup_when_auto_grouping_is_on() {
         let groups = vec!["Spike".to_string()];
-        let items = tab_menu_items(&groups, Some("Spike"), Some(true));
+        let items = tab_menu_items(&groups, Some("Spike"), Some(true), false);
         assert_eq!(
             menu_labels(&items),
             vec![
                 ("新しいグループ…".to_string(), true),
                 ("グループから外す".to_string(), true),
                 ("グループを付け直す".to_string(), true),
+                ("Orchestrator にする".to_string(), true),
             ]
         );
         assert_eq!(items[2].action, MenuAction::Regroup);
-        let items = tab_menu_items(&[], None, Some(false));
-        assert_eq!(items.last().unwrap().action, MenuAction::Regroup);
-        assert!(!items.last().unwrap().enabled);
+        let items = tab_menu_items(&[], None, Some(false), false);
+        let regroup = &items[items.len() - 2];
+        assert_eq!(regroup.action, MenuAction::Regroup);
+        assert!(!regroup.enabled);
     }
 
     fn closed(title: &str) -> ClosedTab {
@@ -2776,6 +3063,7 @@ mod tests {
             title: title.to_string(),
             user_title: None,
             held: false,
+            parent: false,
             topic: None,
             index: 0,
             layout: Layout::Leaf(1),
@@ -3313,13 +3601,13 @@ mod tests {
     fn list_tabs_describes_each_tab_and_pane() {
         let (mut app, _tmp) = test_app();
         app.tabs[0].topic = Some("ccnest".to_string());
-        app.tabs[0].user_title = Some("親".to_string());
+        app.tabs[0].user_title = Some("統括".to_string());
         let tabs = app.list_tabs();
         assert_eq!(tabs.len(), 1);
         let t = &tabs[0];
         assert_eq!(
             (t.number, t.title.as_str(), t.group.as_deref()),
-            (1, "親", Some("ccnest"))
+            (1, "統括", Some("ccnest"))
         );
         assert!(t.active && !t.held && !t.parent);
         assert_eq!(t.panes.len(), 1);
@@ -3328,6 +3616,10 @@ mod tests {
         assert_eq!(p.status, PaneState::Attention, "眠ったペインの最後の状態");
         assert!(p.asleep && !p.sendable);
         assert_eq!(p.not_sendable.as_deref(), Some("asleep"));
+        assert!(p.cwd.is_none() && p.last_reply.is_none() && p.waiting.is_none());
+        // `--list --last` でも、眠っているペインには起動フォルダを付けない (読まない)。
+        let p = &app.list_tabs_for(true)[0].panes[0];
+        assert!(p.asleep && p.cwd.is_none());
     }
 
     /// `--send`: 知らないセッション・眠っているペイン・空の文は断り、何も予約しない。
@@ -3364,6 +3656,7 @@ mod tests {
             parked: false,
             working_since: None,
             held: false,
+            parent: false,
             topic: None,
             layout: Layout::Leaf(2),
             focused: 2,
@@ -3376,6 +3669,166 @@ mod tests {
         assert!(r.error.unwrap().contains("2 個"));
         assert_eq!(app.list_tabs()[1].number, 2);
         assert!(!app.list_tabs()[1].active);
+    }
+
+    /// 眠ったペイン 1 つのタブを足す (セッション `sid`・名前 `title`)。
+    fn push_tab(app: &mut App, sid: Uuid, title: &str, topic: Option<&str>) {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let pid = app.next_pane_id;
+        app.next_pane_id += 1;
+        app.panes
+            .insert(pid, Pane::dormant(pid, &app.cwd.clone(), sid, tx));
+        app.tabs.push(Tab {
+            title: title.to_string(),
+            user_title: None,
+            parked: false,
+            working_since: None,
+            held: false,
+            parent: false,
+            topic: topic.map(str::to_string),
+            layout: Layout::Leaf(pid),
+            focused: pid,
+            slide: None,
+        });
+    }
+
+    fn sid(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    /// 左の一覧を出しているときは、親にしてもタブを動かさない (見出し「Orchestrator」が一番上・
+    /// ほかのタブの番号を変えない)。
+    #[test]
+    fn set_parent_tab_keeps_the_position_while_the_sessions_list_is_shown() {
+        use crate::sidebar::sessions::Bucket;
+        let (mut app, _tmp) = test_app();
+        push_tab(&mut app, sid(2), "b", None);
+        push_tab(&mut app, sid(3), "c", None);
+        app.sidebar.term_w.set(120);
+        assert!(app.sidebar.sessions_list_shown());
+        let ch = app.set_parent_tab(2, true).unwrap();
+        assert_eq!(ch.idx, 2);
+        assert_eq!(app.tabs[2].title, "c");
+        assert!(app.tabs[2].parent);
+        assert_eq!(app.session_groups()[0], (Bucket::Parent, vec![2]));
+        assert_eq!(app.tab_order()[0], 2, "一覧の順では一番上");
+    }
+
+    /// v0.1.71: (上のタブバーのとき) 親にすると先頭 (番号 1) へ動き、前の親の印は外れ、
+    /// tab-parent.json に残るのはそのタブのセッションだけ。グループは消さない。外すと元のグループへ戻る
+    /// (位置は先頭のまま)。前面のタブは同じタブを指し続ける。
+    #[test]
+    fn set_parent_tab_moves_it_first_and_keeps_one_parent() {
+        use crate::sidebar::sessions::Bucket;
+        let (mut app, _tmp) = test_app();
+        push_tab(&mut app, sid(2), "b", Some("Spike"));
+        push_tab(&mut app, sid(3), "c", None);
+        app.active_tab = 1;
+        let path = app.tab_parent_path.clone().unwrap();
+
+        let ch = app.set_parent_tab(2, true).unwrap();
+        assert_eq!(
+            ch,
+            ParentChange {
+                idx: 0,
+                changed: true,
+                cleared: vec![]
+            }
+        );
+        let titles: Vec<&str> = app.tabs.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles[0], "c", "親は先頭へ");
+        assert!(app.tabs[0].parent && !app.tabs[1].parent && !app.tabs[2].parent);
+        assert_eq!(app.tabs[app.active_tab].title, "b", "前面は同じタブのまま");
+        assert!(crate::tab_parent::is_parent(&path, &sid(3).to_string()));
+        assert_eq!(app.session_groups()[0].0, Bucket::Parent);
+        assert_eq!(app.session_groups()[0].1, vec![0]);
+
+        // 別のタブ (グループ Spike の b) を親にすると、c の印は外れる。
+        let b = app.tabs.iter().position(|t| t.title == "b").unwrap();
+        let ch = app.set_parent_tab(b, true).unwrap();
+        assert_eq!(ch.idx, 0);
+        assert!(ch.changed);
+        assert_eq!(ch.cleared, vec!["c".to_string()]);
+        assert_eq!(app.tabs.iter().filter(|t| t.parent).count(), 1);
+        assert_eq!(app.tabs[0].title, "b");
+        assert_eq!(
+            app.tabs[0].topic.as_deref(),
+            Some("Spike"),
+            "グループは消さない"
+        );
+        let stored = crate::tab_parent::load(&path);
+        assert_eq!(stored.len(), 1);
+        assert!(stored.contains_key(&sid(2).to_string()));
+
+        // もう親なら変わらない。
+        let ch = app.set_parent_tab(0, true).unwrap();
+        assert!(!ch.changed && ch.cleared.is_empty());
+
+        // 外すと元のグループ (Spike) へ戻る。
+        let ch = app.set_parent_tab(0, false).unwrap();
+        assert!(ch.changed);
+        assert!(!app.tabs.iter().any(|t| t.parent));
+        assert!(crate::tab_parent::load(&path).is_empty());
+        let groups = app.session_groups();
+        assert_eq!(groups[0].0, Bucket::Named("Spike".to_string()));
+        assert!(app.set_parent_tab(0, false).is_some_and(|c| !c.changed));
+        assert!(app.set_parent_tab(9, true).is_none());
+    }
+
+    /// `--parent` の依頼: セッションで決めたタブを親にして、返事にタブ名と前の親を入れる。
+    /// `--list` の parent も付く。知らないセッションは断って何も変えない。
+    #[test]
+    fn accept_parent_sets_the_mark_and_list_tabs_shows_it() {
+        let (mut app, _tmp) = test_app();
+        push_tab(&mut app, sid(2), "b", None);
+        push_tab(&mut app, sid(3), "c", None);
+        let r = app.accept_parent(ParentRequest {
+            sessions: vec![sid(2)],
+            on: true,
+        });
+        let p = r.parent.unwrap();
+        assert_eq!(
+            (p.tab_title.as_str(), p.session, p.on, p.changed),
+            ("b", sid(2), true, true)
+        );
+        assert!(app
+            .notice
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("Orchestrator にしました"));
+        let tabs = app.list_tabs();
+        assert!(tabs[0].parent && tabs[0].title == "b" && tabs[0].number == 1);
+        assert_eq!(tabs.iter().filter(|t| t.parent).count(), 1);
+
+        let r = app.accept_parent(ParentRequest {
+            sessions: vec![sid(3)],
+            on: true,
+        });
+        assert_eq!(r.parent.unwrap().cleared, vec!["b".to_string()]);
+        assert!(app.list_tabs()[0].title == "c" && app.list_tabs()[0].parent);
+
+        let r = app.accept_parent(ParentRequest {
+            sessions: vec![sid(99)],
+            on: true,
+        });
+        assert!(r.parent.is_none() && r.error.unwrap().contains("ありません"));
+        assert!(app.list_tabs()[0].parent, "断ったら何も変えない");
+
+        let r = app.accept_parent(ParentRequest {
+            sessions: vec![sid(3)],
+            on: false,
+        });
+        assert!(r.parent.is_some_and(|p| !p.on && p.changed));
+        assert!(!app.list_tabs().iter().any(|t| t.parent));
+    }
+
+    /// 親は自動のグループ分けに頼まない (付け直しも押せない)。
+    #[test]
+    fn a_parent_tab_cannot_be_regrouped() {
+        let (mut app, _tmp) = test_app();
+        app.tabs[0].parent = true;
+        assert!(!app.can_regroup(0));
     }
 
     /// Enter の予約: 期限が来たものだけ取り出す。ペインが無い予約は捨てる。
@@ -3603,3 +4056,22 @@ mod tests {
 //                        list_tabs(). paste_to_pane moved here from event.rs (pure
 //                        bracketed_paste); process_pending_sends() writes the due Enters
 //                        (every loop turn).
+// ver0.34 - 2026-12-13 - v0.1.71 (親タブ P2): Tab.parent / ClosedTab.parent and
+//                        App.tab_parent_path (tab_parent::store_path; for_test puts it next to
+//                        ui.json). A tab opened with a saved mark is the parent unless the
+//                        window already has one (tab_parent::opens_as_parent). set_parent_tab
+//                        (one parent per window via pure parent_flags_after, saves the mark
+//                        and clears the other tabs' in one write, moves the tab to the front
+//                        with move_tab only while the tab bar is shown (the sessions list puts
+//                        it under 親 on top without moving it), keeps its topic), parent_notice, accept_parent for
+//                        `ccnest --parent [--off]` (remote::pick_parent_pane), list_tabs fills
+//                        parent. The parent is never asked for an AI group (Candidate.parent,
+//                        can_regroup false) and goes to Bucket::Parent in session_groups.
+//                        tab_menu_items gets the parent item (MenuAction::SetParent).
+// ver0.35 - 2026-12-13 - v0.1.72 (P4) `--list --last`: list_tabs_for(last) adds the start folder
+//                        (PaneInfo.cwd) of the panes remote::wants_last_reply picks; the window
+//                        never reads a session log (the command does).
+// ver0.36 - 2026-12-13 - v0.1.72: the on-screen name of the parent tab is "Orchestrator":
+//                        tab_menu_items (「Orchestrator にする」/「Orchestrator を外す」) and
+//                        parent_notice (「タブ「…」を Orchestrator にしました」 etc.). Inner names
+//                        (parent, SetParent, tab-parent.json) are unchanged.

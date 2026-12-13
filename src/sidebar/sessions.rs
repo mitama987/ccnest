@@ -16,11 +16,19 @@ pub const MISC_GROUP: &str = "雑務";
 pub const UNGROUPED: &str = "未分類";
 /// 保留 (Alt+C) のタブの見出し。グループに関係なくいちばん下。
 pub const HELD_GROUP: &str = "保留";
+/// 親タブ (ほかのタブへ指示を配る統括のタブ・v0.1.71) の見出し。どのグループよりも上。
+/// 画面の呼び名は Orchestrator (v0.1.72。中の名前は parent のまま)。
+pub const PARENT_GROUP: &str = "Orchestrator";
+/// v0.1.71 の見出し (配らずに v0.1.72 で Orchestrator に変えた)。AI のグループ名で
+/// 使わせない (`claude::group`)。
+pub const OLD_PARENT_GROUP: &str = "親";
 
-/// 一覧でタブが入る所 (グループ)。並べる順は Named (最初に出た順) → Misc →
-/// Ungrouped → Held。
+/// 一覧でタブが入る所 (グループ)。並べる順は Parent → Named (最初に出た順) →
+/// Misc → Ungrouped → Held。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Bucket {
+    /// 親タブ (グループ・保留に関係なく一番上・v0.1.71)。
+    Parent,
     /// 名前の付いたグループ (案件・製品)。
     Named(String),
     /// 「雑務」。
@@ -35,6 +43,7 @@ impl Bucket {
     /// 見出しに出す名前。たたんだ状態を覚えるときの鍵にも使う。
     pub fn name(&self) -> &str {
         match self {
+            Bucket::Parent => PARENT_GROUP,
             Bucket::Named(n) => n,
             Bucket::Misc => MISC_GROUP,
             Bucket::Ungrouped => UNGROUPED,
@@ -45,17 +54,22 @@ impl Bucket {
     /// 並べる順の段 (Named は同じ段の中で最初に出た順)。
     fn rank(&self) -> u8 {
         match self {
-            Bucket::Named(_) => 0,
-            Bucket::Misc => 1,
-            Bucket::Ungrouped => 2,
-            Bucket::Held => 3,
+            Bucket::Parent => 0,
+            Bucket::Named(_) => 1,
+            Bucket::Misc => 2,
+            Bucket::Ungrouped => 3,
+            Bucket::Held => 4,
         }
     }
 }
 
-/// 純粋関数: タブの入るグループ。保留はグループより優先 (保留を外せば元の
-/// グループへ戻る)。空・「未分類」はグループなし、「雑務」は雑務。
-pub fn bucket_of(topic: Option<&str>, held: bool) -> Bucket {
+/// 純粋関数: タブの入るグループ。親 (v0.1.71) は保留とグループより優先、保留は
+/// グループより優先 (印を外せば元のグループへ戻る)。空・「未分類」はグループなし、
+/// 「雑務」は雑務。
+pub fn bucket_of(topic: Option<&str>, held: bool, parent: bool) -> Bucket {
+    if parent {
+        return Bucket::Parent;
+    }
     if held {
         return Bucket::Held;
     }
@@ -68,7 +82,7 @@ pub fn bucket_of(topic: Option<&str>, held: bool) -> Bucket {
 }
 
 /// 純粋関数: グループごとのタブ (グループを並べる順・グループの中を並べる順)。
-/// `slots[i]` = タブ i の (グループ, 組)。グループは名前の付いたものが最初に
+/// `slots[i]` = タブ i の (グループ, 組)。グループは親 → 名前の付いたものが最初に
 /// 出た順 (タブ番号の順で最初に出た所) → 雑務 → 未分類 → 保留。グループの中は
 /// 🟨 (`TabGroup::Left`) が上、🟢 (`TabGroup::Working`) が下、同じ組の中は
 /// タブ番号の順。タブの無いグループは出さない。
@@ -88,7 +102,8 @@ pub fn grouped(slots: &[(Bucket, TabGroup)]) -> Vec<(Bucket, Vec<usize>)> {
     groups
 }
 
-/// 純粋関数: 見出しを出すか。全部が未分類 (保留も無い) なら出さない (P1 と同じ見た目)。
+/// 純粋関数: 見出しを出すか。全部が未分類 (保留も親も無い) なら出さない (P1 と同じ
+/// 見た目)。親があれば出す (「▾ 親」が一番上で、ほかと見分けが付く)。
 pub fn has_groups(groups: &[(Bucket, Vec<usize>)]) -> bool {
     groups.iter().any(|(b, _)| *b != Bucket::Ungrouped)
 }
@@ -321,14 +336,103 @@ mod tests {
 
     #[test]
     fn bucket_of_puts_held_first_then_the_topic() {
-        assert_eq!(bucket_of(Some("Spike"), false), named("Spike"));
-        assert_eq!(bucket_of(Some("Spike"), true), Bucket::Held);
-        assert_eq!(bucket_of(None, true), Bucket::Held);
-        assert_eq!(bucket_of(None, false), Bucket::Ungrouped);
-        assert_eq!(bucket_of(Some("  "), false), Bucket::Ungrouped);
-        assert_eq!(bucket_of(Some("未分類"), false), Bucket::Ungrouped);
-        assert_eq!(bucket_of(Some("雑務"), false), Bucket::Misc);
-        assert_eq!(bucket_of(Some(" Spike "), false), named("Spike"));
+        assert_eq!(bucket_of(Some("Spike"), false, false), named("Spike"));
+        assert_eq!(bucket_of(Some("Spike"), true, false), Bucket::Held);
+        assert_eq!(bucket_of(None, true, false), Bucket::Held);
+        assert_eq!(bucket_of(None, false, false), Bucket::Ungrouped);
+        assert_eq!(bucket_of(Some("  "), false, false), Bucket::Ungrouped);
+        assert_eq!(bucket_of(Some("未分類"), false, false), Bucket::Ungrouped);
+        assert_eq!(bucket_of(Some("雑務"), false, false), Bucket::Misc);
+        assert_eq!(bucket_of(Some(" Spike "), false, false), named("Spike"));
+    }
+
+    /// v0.1.71: 親はグループよりも保留よりも優先 (印を外せば元のグループ／保留へ戻る)。
+    #[test]
+    fn bucket_of_puts_the_parent_before_held_and_the_topic() {
+        assert_eq!(bucket_of(Some("Spike"), false, true), Bucket::Parent);
+        assert_eq!(bucket_of(Some("Spike"), true, true), Bucket::Parent);
+        assert_eq!(bucket_of(None, false, true), Bucket::Parent);
+        assert_eq!(Bucket::Parent.name(), "Orchestrator");
+    }
+
+    /// 親はどのグループよりも上 (名前の付いたグループが先に出ていても)。
+    #[test]
+    fn the_parent_group_comes_first() {
+        let slots = vec![
+            (named("Spike"), L),    // 0
+            (Bucket::Misc, L),      // 1
+            (Bucket::Parent, W),    // 2
+            (Bucket::Ungrouped, L), // 3
+            (Bucket::Held, H),      // 4
+        ];
+        let g = grouped(&slots);
+        let names: Vec<&str> = g.iter().map(|(b, _)| b.name()).collect();
+        assert_eq!(names, ["Orchestrator", "Spike", "雑務", "未分類", "保留"]);
+        assert_eq!(flatten(&g), vec![2, 0, 1, 3, 4]);
+    }
+
+    /// 親のほかは全部未分類でも、見出しを出す (「▾ 親」の下に親・「▾ 未分類」の下に残り)。
+    #[test]
+    fn a_parent_alone_turns_the_headers_on() {
+        let g = grouped(&[
+            (Bucket::Ungrouped, L),
+            (Bucket::Parent, L),
+            (Bucket::Ungrouped, L),
+        ]);
+        assert!(has_groups(&g));
+        assert_eq!(
+            entries(&g, |_| false),
+            vec![
+                Entry::Header {
+                    bucket: Bucket::Parent,
+                    count: 1,
+                    folded: false
+                },
+                Entry::Tab(1),
+                Entry::Header {
+                    bucket: Bucket::Ungrouped,
+                    count: 2,
+                    folded: false
+                },
+                Entry::Tab(0),
+                Entry::Tab(2),
+            ]
+        );
+        let rows = build_list(
+            &entries(&g, |_| false),
+            &[
+                spec(0, Some("🟨"), "a"),
+                spec(1, Some("🟨"), "Orchestrator"),
+                spec(2, Some("🟨"), "c"),
+            ],
+            26,
+        );
+        assert_eq!(label(&rows[0]), "\u{25be} Orchestrator");
+        assert_eq!(label(&rows[1]), " 🟨 2 Orchestrator");
+        assert_eq!(label(&rows[2]), "\u{25be} 未分類");
+    }
+
+    /// v0.1.72: 見出し「Orchestrator」(12 桁) は、ふつうの幅 (既定 28・最小 16 の内側)
+    /// では切れずに出る。たためば件数も入る。狭すぎるときは幅を超えずに末尾を `…`。
+    #[test]
+    fn the_orchestrator_header_fits_and_is_cut_only_when_too_narrow() {
+        let name = Bucket::Parent.name();
+        // ▾ + 空白 + 12 桁 = 14 桁。
+        assert_eq!(header_label(name, 1, false, 14), "\u{25be} Orchestrator");
+        assert_eq!(header_label(name, 1, false, 26), "\u{25be} Orchestrator");
+        // たたむと「 (1)」の 4 桁が付く (18 桁)。
+        assert_eq!(header_label(name, 1, true, 18), "\u{25b8} Orchestrator (1)");
+        // 狭いと名前の末尾が `…`、件数は残す。
+        let l = header_label(name, 1, true, 14);
+        assert!(l.contains('…') && l.ends_with(" (1)"), "{l:?}");
+        let l = header_label(name, 1, false, 13);
+        assert!(l.ends_with('…') && l.starts_with("\u{25be} Orch"), "{l:?}");
+        for w in 0..30 {
+            for folded in [false, true] {
+                let l = header_label(name, 1, folded, w);
+                assert!(width_of(&l) <= w, "w={w} {l:?}");
+            }
+        }
     }
 
     /// グループの順: 名前の付いたものは最初に出た順 → 雑務 → 未分類 → 保留。
@@ -664,6 +768,13 @@ mod tests {
 }
 
 // Version History
+// ver0.6 - 2026-12-13 - v0.1.72: 見出しの呼び名を Orchestrator に (PARENT_GROUP)。v0.1.71 の
+//                       「親」は OLD_PARENT_GROUP に残す (AI のグループ名ではじく)。
+//                       見出しが狭い幅で切れても幅を超えないテストを足した。
+// ver0.5- 2026-12-13 - v0.1.71 (親タブ P2): Bucket::Parent (見出し「親」・PARENT_GROUP)。
+//                       どのグループよりも上 (rank 0、ほかは 1 つずつ下げた)。bucket_of に
+//                       parent を足し、親は保留とグループより優先 (印を外せば元へ戻る)。
+//                       親だけがあるときも見出しを出す (has_groups は変えずに満たす)。
 // ver0.4 - 2026-12-13 - v0.1.67: 見出しから 🟨 の数を消した (`▾ Spike` /
 //                       `▸ 雑務 (4)` だけ)。Entry::Header・Row::Header・entries()
 //                       から attention を外し、HEADER_RIGHT_PAD を削除。
