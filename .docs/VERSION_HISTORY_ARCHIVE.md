@@ -5,7 +5,7 @@
 
 ---
 
-## 2026-12-13 — 私待ちのまとめ `ccnest --list --last`（P4・v0.1.72）
+## 2026-12-13 — 私待ちのまとめ `ccnest --list --last`・画面の呼び名を Orchestrator に・送った文の印をタブ名にしない（P4・v0.1.72）
 
 ブランチ: `feature/parent-tab-p4`（P2 の先頭 `4105140`＝v0.1.71 から）
 
@@ -29,6 +29,38 @@
 - 項目は行頭の記号（`・` `-`）だけ外す（親が通し番号を付けて並べるため）
 - 「・ほかは無い」は画面と同じく「なし」の類と読まない（出だしが「なし」の語でない）ので項目に残る
 
+### 足した変更 1: 画面の呼び名を Orchestrator に（v0.1.71 は配らずに v0.1.72 にまとめる）
+ゆうさんの決定（2026-12-13）「親じゃなくて統括とかオーケストレーションとか、でかつ英語にしてほしい」。人の目に入る文だけを変え、中の名前は変えない。
+
+| 場所 | 前 | 後 |
+|------|----|----|
+| 左の一覧の見出し（`PARENT_GROUP`） | `▾ 親` | `▾ Orchestrator` |
+| 右クリック | `親タブにする`／`親タブを外す` | `Orchestrator にする`／`Orchestrator を外す` |
+| お知らせ・`--parent` の返事 | `タブ「〇〇」を親タブにしました` | `タブ「〇〇」を Orchestrator にしました` |
+| 〃 | `(前の親「〇〇」の印は外しました)` | `(前の Orchestrator「〇〇」の印は外しました)` |
+| 〃 | `タブ「〇〇」はもう親タブです` | `タブ「〇〇」はもう Orchestrator です` |
+| 〃 | `タブ「〇〇」の親タブの印を外しました` | `タブ「〇〇」の Orchestrator の印を外しました` |
+| 〃 | `タブ「〇〇」は親タブではありません` | `タブ「〇〇」は Orchestrator ではありません` |
+| `--parent` の断り | `親タブを変えられません` | `Orchestrator を変えられません` |
+| 〃 | `返事に親タブの結果がありません` | `返事に Orchestrator の結果がありません` |
+
+- `src/sidebar/sessions.rs`: `PARENT_GROUP = "Orchestrator"`・昔の「親」は `OLD_PARENT_GROUP`。見出しは既定の幅で切れずに出て、狭い幅では幅を超えずに末尾が `…`（テストを足した）
+- `src/claude/group.rs`: AI の答えが `Orchestrator`（大文字小文字・全角も）か昔の「親」なら、グループ名にしない
+- `src/app.rs`（`tab_menu_items`・`parent_notice`）・`src/remote.rs`（`format_parent_reply`）・`src/cli.rs`（`--parent`／`--off` の説明。`--help` の画面は ccnest に無い）
+- 変えていない: `--parent`／`--off`・JSON の `parent`・`tab-parent.json`・`CCNEST_TAB_PARENT`・型と関数の名前・E2E の台本のファイル名
+- `README.md`: 節の名前を「Mark the orchestrator tab」に、人向けの説明を orchestrator tab に
+
+### 足した変更 2: 送った文の印がタブ名にならない
+- 不具合: 手で付けた名前・セッション名・AI の題・端末タイトルが無いタブは、一覧の名前が「最後のユーザー発話の 1 行目」になる。Orchestrator から 1 通送ると、そのタブの名前が送った文の 1 行目の印に変わっていた
+- `src/claude/session.rs`: `SENT_MARKERS`（`（Orchestrator から・ゆうさんの指示）` と昔の `（親タブから・ゆうさんの指示）`）。`task_line` が、最初の空でない行が印なら飛ばして次の空でない行を使う（印と同じ行に続きがあればその続き）。印だけの発話は候補にしない（前の名前のまま）。印の無い発話は今までどおり 1 行目
+- タブ名（`pick_task` の最後の候補）・AI の題（`jp_title::build_input` の「最後の依頼」）・AI のグループ（`group::build_input` の「最後の依頼」）はどれも `SessionInfo.task` を読むので、3 つとも印を使わなくなる
+
+### テスト（足した分）
+- `cargo test`: lib 802 件（＋ほか 9 件）が通る。見出しの幅・AI のグループ名で Orchestrator／親をはじく・右クリックとお知らせと返事の文・印つき → 次の行／印だけ → 前のまま／印の無い発話は今までどおり
+- E2E `parent-tab.ps1`: 見出しが `▾ Orchestrator` のまま切れずに出る・画面に「親」が無い・右クリックの項目・返事の文。9b を足した（名前の無いタブ foxtrot: 印の次の行が名前・印だけでは変わらない・昔の印も飛ばす・印の無い文は今までどおり）。直す前の exe では 9b の 3 項目が落ち、直したあとで PASS
+- 見本 `parent-tab-wt.ps1` の見本のタブ名「司令塔」を「Orchestrator」に。見出しを全文で確かめる。撮り直した見本（前 73,912 bytes・後 73,724 bytes）は、後の画面で左の一番上に `▾ Orchestrator` が切れずに出て、下のお知らせが `タブ「Orchestrator」を Orchestrator にしました`
+- ほかの E2E: `session-sidebar.ps1`・`send-tab.ps1`・`list-last.ps1`・`auto-group.ps1` も PASS
+
 ---
 
 ## 2026-12-13 — 親の印と一番上 `ccnest --parent`（P2・v0.1.71）
@@ -36,6 +68,8 @@
 ブランチ: `feature/parent-tab-p2`（main `129d527`＝v0.1.70 から）
 
 ### 背景
+※ 画面の呼び名は v0.1.72 で Orchestrator に変えた（v0.1.71 は配らずに v0.1.72 にまとめる）。
+
 承認済みの計画（親タブ）の P2。仕事を配る側のタブ（親）に印を付け、左の一覧の一番上に出す。親は AI の自動グループに回さない。`--list` の `parent` が本当の値になる。P3（まとめ）・P4（自動の見張り）は別の段。
 
 ### 変更
