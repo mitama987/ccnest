@@ -1,6 +1,6 @@
 [package]
 name = "ccnest"
-version = "0.1.72"
+version = "0.1.73"
 edition = "2021"
 description = "Claude Code-aware terminal multiplexer (Windows first)"
 license = "MIT"
@@ -68,3 +68,12 @@ strip = true
 # vendor/vt100-0.15.2/src/row.rs `Row::resize` and tests/
 # vt100_shrink_orphan_wide.rs.
 vt100 = { path = "vendor/vt100-0.15.2" }
+# Local fork of crossterm-0.28.1 with the upstream fix 753a62d5 (#1073, not in
+# a release yet): on Windows a character outside the BMP (most emoji) typed
+# with the IME, picked in the emoji panel or pasted arrives as a press and a
+# release per UTF-16 code unit, and 0.28.1 paired each unit with its own
+# release, so the character was dropped. See
+# vendor/crossterm-0.28.1/src/event/sys/windows/parse.rs and
+# scripts/e2e/emoji-input.py. Drop this fork when ratatui moves to a
+# crossterm release that has the fix.
+crossterm = { path = "vendor/crossterm-0.28.1" }
