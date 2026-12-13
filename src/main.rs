@@ -483,3 +483,6 @@ fn write_crash_log(info: &std::panic::PanicHookInfo<'_>) -> Option<PathBuf> {
 // ver0.9 - 2026-12-13 - v0.1.71: `--parent [--off] [--session <uuid>]... [--to <pid>]` (run_parent:
 //                       sessions from --session or ancestry; refuses before asking the window when
 //                       there is no candidate; one-line reply via remote::format_parent_reply).
+// ver0.10 - 2026-12-13 - v0.1.72: `--list --last`: run_list asks the window with Request.last and
+//                       fills last_reply / waiting from the session logs on this side
+//                       (remote::fill_last_replies + session::last_reply_of), never in the window.

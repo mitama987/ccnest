@@ -157,6 +157,42 @@ sent a moment ago is still waiting for its Enter) or `dialog_or_draft` (a
 permission / question / plan dialog is open, or the input box has text). The
 screen is read at that moment for `sendable`.
 
+```sh
+ccnest --list --last [--to <pid>]
+```
+
+`--last` (v0.1.72) adds, to each pane that waits for you (`status` is
+`attention` and it is not asleep), what the last reply says:
+
+- `last_reply`: the body of the last reply — the assistant texts after the last
+  prompt you typed (or the last continuation, such as a background agent's
+  completion notice), joined with blank lines. Thinking, tool calls and
+  sub-agents are left out. Only the last 4,000 characters are kept; a cut text
+  starts with `…`.
+- `waiting`: the open items of the reply's "判断待ち" section, verbatim (the bullet
+  is taken off), read by the same rules as the 🟨 marker: `・今はなし` / `無い` /
+  `ない` mean no items, and an item that starts with "…たら、" (it waits for
+  Claude's own work first) is left out. `[]` when there is no such section.
+
+They come from the session log
+(`~/.claude/projects/<folder>/<session id>.jsonl`, following `continued-in` to the
+newest log), read by the command, not by the window — the window only tells where
+the log is, so it never stalls. A pane whose log can not be read has neither
+key. Without `--last` the output is exactly the same as before. A window older
+than v0.1.72 does not tell where the log is; the command then looks for
+`~/.claude/projects/*/<session id>.jsonl` itself.
+
+```json
+{
+  "session_id": "1d3003de-89d8-4218-9789-3033624c23a8",
+  "status": "attention",
+  "asleep": false,
+  "sendable": true,
+  "last_reply": "モックができた。\n\n▼ ゆうさんの判断待ち\n・色は A と B のどちらにするか",
+  "waiting": ["色は A と B のどちらにするか"]
+}
+```
+
 ### Send a message to another tab
 
 ```sh
@@ -787,3 +823,4 @@ ver0.1.68 - 2026-12-13 - Drag the sidebar's right border to change its width: an
 ver0.1.69 - 2026-12-13 - "Nothing to decide" is also read when it is written `無い` / `ない` (`・今は無い`, `・特にない`) or starts with `何も` (`・何もなし`). Until now only `なし` / `無し` / `ありません` / `None` were read, so a report whose decision section began with `・今は無い` kept the tab 🟨 while a background agent was still running. A section whose first item can be answered now is still 🟨, whatever the later items say. E2E `scripts/e2e/decision-none-wording.ps1` (no window; `-Expect red -Exe <older exe>` shows the 🟨).
 ver0.1.70 - 2026-12-13 - `ccnest --list [--to <pid>]` prints the running window's tabs as ASCII-only JSON (number, name, group, held, parent, active, and per pane the session id, status busy / background / attention / shell, asleep, sendable and the reason when not). `ccnest --send --session <uuid> (--text <text> | --text-file <path>) [--to <pid>]` pastes the text into that session's tab (exactly one tab must have it) and presses Enter 300 ms later, so a multi-line text arrives as one message; it is refused, writing nothing, for a shell pane, a sleeping (held) pane, a dialog or a half-typed input box, an unknown session, a session in two tabs, the sender's own session, empty text or more than 16,000 characters. A working tab gets the text too (read after the current work). Sends are logged in `%APPDATA%\ccnest\sends.log` (`CCNEST_SENDS_LOG`) and shown in the status bar; a window older than v0.1.70 is reported as an old version. A pane's screen now starts at the pseudo console's size (40 x 140, was 24 x 80), so a tab opened in the background and never shown has a readable screen (its status and the empty-input-box check were wrong before). E2E `scripts/e2e/send-tab.ps1` (fake claude, `-OldExe`) and `scripts/e2e/send-tab-real.ps1` (the real claude).
 ver0.1.71 - 2026-12-13 - The parent tab: `ccnest --parent [--off] [--session <uuid>] [--to <pid>]` and the right-click menu of a sessions-list row (`親タブにする` / `親タブを外す`) mark one tab per window as the parent (marking another takes the mark off the previous one). The tab is picked like `--close` (`--session`, else the session in the parent command lines; exactly one tab; refused with code 1 and nothing changed otherwise). The parent is shown first in the sessions list under the header `親` (its group is kept for when the mark is taken off), is moved to the front (`1:`) in the tab bar when marked, is never asked for an automatic group, and is `"parent": true` in `--list`. Remembered per session in `%APPDATA%\ccnest\tab-parent.json` (`CCNEST_TAB_PARENT`), so it comes back after `Ctrl+Shift+T`, `--resume`, `--add` and `--restore`. A window older than v0.1.71 is reported as an old version. E2E `scripts/e2e/parent-tab.ps1` (no window, `-OldExe`); every E2E script that starts a throw-away ccnest now points `CCNEST_TAB_PARENT` at a temp file.
+ver0.1.72 - 2026-12-13 - `ccnest --list --last [--to <pid>]`: each pane that waits for you (attention, not asleep) gets `last_reply` (the assistant texts after the last prompt or continuation, from the session log following `continued-in`; thinking / tool calls / sub-agents left out; the last 4,000 characters, a cut text starts with `…`) and `waiting` (the open items of the reply's "判断待ち" section, verbatim, by the same rules as the 🟨 marker; `[]` when none). The log is read by the command, not the window (the window only returns where the log is); for a window older than v0.1.72 the command searches `~/.claude/projects/*/<id>.jsonl`. Without `--last` the output is unchanged. E2E `scripts/e2e/list-last.ps1` (fake claude, fake logs, `-OldExe`) and `scripts/e2e/list-last-real.ps1` (the real claude); every E2E script that starts the real claude now sets `WORKLOG_OFF=1` so the work-log hook leaves the real Trello / Google Calendar alone.

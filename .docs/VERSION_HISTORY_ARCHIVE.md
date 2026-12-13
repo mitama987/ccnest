@@ -5,6 +5,32 @@
 
 ---
 
+## 2026-12-13 — 私待ちのまとめ `ccnest --list --last`（P4・v0.1.72）
+
+ブランチ: `feature/parent-tab-p4`（P2 の先頭 `4105140`＝v0.1.71 から）
+
+### 背景
+承認済みの計画（親タブ）の P4。親タブが「いまゆうさんの返事を待っているタブと、その中身」を 1 回のコマンドで読み、タブごとの判断待ちを並べて、答えを `--send` で配れるようにする。
+
+### 変更
+- `src/claude/session.rs`: `last_reply_in`（純粋・最後の人の発話か続きの合図より後ろの、本体の assistant の text を `\n\n` でつなぐ。thinking・tool_use・`isSidechain`・isMeta・tool_result だけの行・リマインダ・中断の知らせは入れない。その場で済むコマンド（`<command-name>` の後ろに `<local-command-stdout>`）は区切りにしない）・`tail_chars`（末尾 4,000 文字・文字の境目・切ったら先頭に `…`）・`last_reply`（末尾 256 KB から倍々・8 MB を超えたら全文）・`find_session_dir`（`cwd` のフォルダ → 無ければ `projects/*/<id>.jsonl` のいちばん新しい物）・`last_reply_of`（`continued-in` をたどる）
+- `src/pane/status.rs`: `waiting_items`（本文用の入口）。画面の `asks_for_decision` と共通の `open_decision_items`／`decision_items`（`screen` の印で、0 桁目の記号の無い行でターンが区切れるかだけを変える）。見出しは Markdown の `#`・`**` も外して読む。節は Markdown の見出し（`#`）・罫線（`---`）でも終わる。項目は記号だけ外して原文のまま、続きの行は改行でつなぐ
+- `src/remote.rs`: `Request.last`（頼んだときだけ JSON に出る）・`PaneInfo.cwd`／`last_reply`／`waiting`（無ければ出さない）・`wants_last_reply`（attention で起きているペイン）・`fill_last_replies`（送る側で読んで付け、`cwd` は外す）
+- `src/app.rs`: `list_tabs_for(last)`。窓は会話ログを読まず、対象のペインの起動フォルダだけ返す
+- `src/cli.rs`／`src/main.rs`: `--last`（`--list` と一緒のときだけ）。`run_list` が会話ログを読む
+- E2E: 新しい `scripts/e2e/list-last.ps1`（窓なし・偽 claude・作り物の会話ログ・22 項目・`-OldExe` で v0.1.70 の窓の探し直しも）と `scripts/e2e/list-last-real.ps1`（本物の claude・sonnet・2 ターン・10 項目）
+- 本物の claude を起こす台本 11 本に `WORKLOG_OFF=1`（作業記録のフックが本物の Trello／カレンダーにカードと予定を作らない）。`status-marker-wt.ps1` は WT が環境を作り直すことがあるので、`background-marker.ps1` と同じく窓の中の `run.cmd` で環境変数を決める
+- `README.md`: `--list --last` の説明と見本・ver0.1.72
+
+### 計画から変えた点・足した点
+- 会話ログを読むのは送る側（窓のイベントループで読まない）。窓は `--last` のときだけ対象のペインの起動フォルダを返し、出力の前に外す
+- 古い窓（起動フォルダを返さない）には、送る側が `~/.claude/projects/*/<id>.jsonl` を探す
+- その場で済むスラッシュコマンド（`/model` など）は「人が打った発話」に数えない（数えると、判断待ちの返答のあとに `/model` を打っただけで `last_reply` が消える）
+- 項目は行頭の記号（`・` `-`）だけ外す（親が通し番号を付けて並べるため）
+- 「・ほかは無い」は画面と同じく「なし」の類と読まない（出だしが「なし」の語でない）ので項目に残る
+
+---
+
 ## 2026-12-13 — 親の印と一番上 `ccnest --parent`（P2・v0.1.71）
 
 ブランチ: `feature/parent-tab-p2`（main `129d527`＝v0.1.70 から）

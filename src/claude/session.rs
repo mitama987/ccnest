@@ -1690,3 +1690,11 @@ mod tests {
 //                       last_permission_mode_in / last_permission_mode (the
 //                       last "permissionMode":"<letters>"). Tail 512 KB, then
 //                       the whole file when the tail does not decide.
+// ver0.10 - 2026-12-13 - v0.1.72 `ccnest --list --last`: last_reply_in (pure: the main assistant
+//                       texts after the last prompt or continuation such as <task-notification>;
+//                       thinking / tool_use / sidechain / meta / tool_result-only / reminders /
+//                       interrupt notes are not turns; a local slash command is undone by its
+//                       <local-command-stdout>), tail_chars (last N chars, "…" when cut),
+//                       last_reply (tail 256 KB doubling to 8 MB, then the whole file),
+//                       find_session_dir (cwd folder, else projects/*/<id>.jsonl newest) and
+//                       last_reply_of (follows continued-in with restore::follow_chain).

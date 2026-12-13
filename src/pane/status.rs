@@ -2400,6 +2400,11 @@ mod tests {
 }
 
 // Version History
+// - ver1.16 (2026-12-13): v0.1.72 `--list --last` 用に、返答の本文 (会話ログの Markdown) の
+//   判断待ちの項目を返す `waiting_items` を足した。画面の asks_for_decision と同じ決まりを
+//   open_decision_items / decision_items (screen の印で 0 桁目の区切りを見るかだけ変える) に
+//   切り出して共有。見出しは Markdown の `#`・`**` も外して読む。節は `#` の行・罫線
+//   (`---` など・is_rule) でも終わる。項目は続きの行もまとめて持つ。
 // - ver1.15 (2026-12-13): 判断待ちが無いときの言い回しに「無い」「ない」と出だしの「何も」を
 //   足した (DECISION_NONE_WORDS / DECISION_NONE_LEADS)。報告が `・今は無い` で、裏の担当が
 //   動いているのに 🟨 だった (ゆうさんのスクショ)。それまで読めたのは「なし」「無し」

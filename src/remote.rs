@@ -2550,3 +2550,9 @@ mod tests {
 //                       exactly one tab), format_parent_reply (one line; an old window answers
 //                       with no parent -> "old version, reopen the window"). old_window_reply
 //                       also checks parent. TabInfo.parent is filled by the window now.
+// ver0.6 - 2026-12-13 - v0.1.72 (P4) `ccnest --list --last`: Request.last (only in the JSON when
+//                       asked; old windows ignore it), PaneInfo.cwd (the window adds it for the panes
+//                       wants_last_reply picks; taken off before printing) / last_reply / waiting
+//                       (left out when absent, so plain --list prints the same bytes as v0.1.71).
+//                       fill_last_replies: the sender reads each attention, awake pane's last reply
+//                       (tail 4,000 chars) and its open decision items (status::waiting_items).

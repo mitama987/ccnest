@@ -4046,3 +4046,6 @@ mod tests {
 //                        parent. The parent is never asked for an AI group (Candidate.parent,
 //                        can_regroup false) and goes to Bucket::Parent in session_groups.
 //                        tab_menu_items gets the parent item (MenuAction::SetParent).
+// ver0.35 - 2026-12-13 - v0.1.72 (P4) `--list --last`: list_tabs_for(last) adds the start folder
+//                        (PaneInfo.cwd) of the panes remote::wants_last_reply picks; the window
+//                        never reads a session log (the command does).

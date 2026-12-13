@@ -1028,3 +1028,4 @@ mod tests {
 //                       Cli.off): make the tab the parent tab (or take the mark off) in a running
 //                       window. Only --off / --session / --to go with it; --off only with --parent.
 //                       --session is valid with --close, --send or --parent; --to also with --parent.
+// ver0.10 - 2026-12-13 - v0.1.72: `--last` (Cli.last), only with --list (`--list --last [--to <pid>]`).
