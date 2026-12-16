@@ -266,6 +266,17 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
             }
         }
 
+        // 入力欄の反転した所を消している途中 (v0.1.76): 画面のカーソルを見て
+        // 次のキーを送る。Claude の描画で起こされるほか、アイドルでも idle_wait
+        // ごとに回るので、カーソルが止まるのを待つ間も進む。
+        if app.cut_job.is_some() && advance_cut(&mut app, &pane_rects)? {
+            if app.quit {
+                break;
+            }
+            dirty = true;
+            input_dirty = true;
+        }
+
         // サイドバーが表示された瞬間は 2 秒 tick を待たず 1 回だけ即時 refresh
         // する (トグル箇所は複数あるため、ここで遷移検知に一本化)。
         if app.sidebar.wants_data() && !sidebar_was_visible {
@@ -965,6 +976,13 @@ const NO_OTHER_ATTENTION_NOTICE: &str = "ほかに対応が必要なタブはあ
 const NO_OTHER_ATTENTION_FOR: Duration = Duration::from_secs(2);
 
 fn handle_key(app: &mut App, key: KeyEvent, pane_rects: &HashMap<PaneId, Rect>) -> Result<()> {
+    // 入力欄の反転した所を消している途中 (v0.1.76): キーは控えて、終わってから
+    // 順に流す (`advance_cut`)。先に消してから打った字が入る (順番が狂わない)。
+    if app.cut_job.is_some() {
+        app.cut_held.push(crate::cut::Held::Key(key));
+        return Ok(());
+    }
+
     // コンテキストメニューモーダル: rename より先・選択クリア (下の Ctrl+C 分岐)
     // より先に全キーを横取りする。メニュー操作で選択が消えないための順序。
     if app.context_menu.is_some() {
@@ -993,6 +1011,13 @@ fn handle_key(app: &mut App, key: KeyEvent, pane_rects: &HashMap<PaneId, Rect>) 
             app.selection = None;
             app.last_ctrl_c = None; // 2 連打カウンタもリセット
             return Ok(());
+        }
+        // v0.1.76: 反転が Claude の入力欄の文字に掛かっていれば、Backspace /
+        // Delete / Ctrl+X でその所だけを消す (Claude へはキーを送らない)。
+        if let Some(cut_key) = crate::cut::cut_key(&key) {
+            if start_cut(app, sel, cut_key) {
+                return Ok(());
+            }
         }
         // Ctrl+C 以外のキーが来たら選択を解除して以降を通常処理。
         app.selection = None;
@@ -1483,6 +1508,174 @@ fn validate_selection(app: &mut App) -> bool {
         app.selection = None;
     }
     !ok
+}
+
+/// 反転が Claude の入力欄の文字に掛かっていれば、そこを消し始める (v0.1.76・
+/// `crate::cut`)。横取りしたら true (キーは Claude へ送らない)。掛かって
+/// いなければ false = 今までどおり (反転を消してキーを送る)。
+///
+/// 横取りするのは、フォーカス中の Claude のペイン (眠っていない) の、今の画面
+/// (履歴を遡っていない) の入力欄の文字に、反転が掛かっているときだけ。ccnest の
+/// 中の Claude は classic (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`)・fullscreen
+/// (`CCNEST_CLAUDE_ALT_SCREEN=1`) のどちらも入力欄の形が同じ。消せない反転
+/// (2 行以上・絵文字・札の一部など) は何も消さずにお知らせを出す。Ctrl+X は
+/// 先にコピーするので、消せなくても文は失わない (Ctrl+C と同じ文をコピー)。
+fn start_cut(app: &mut App, sel: crate::app::Selection, key: crate::cut::CutKey) -> bool {
+    use crate::cut::{CutJob, CutKey, Plan};
+    if app.sidebar_focused || app.current_tab().focused != sel.pane_id {
+        return false;
+    }
+    let Some(pane) = app.panes.get(&sel.pane_id) else {
+        return false;
+    };
+    if !pane.claude_running || pane.asleep() {
+        return false;
+    }
+    let now = Instant::now();
+    let outcome = {
+        let Ok(parser) = pane.parser.lock() else {
+            return false;
+        };
+        let s = parser.screen();
+        // 履歴を遡って見ている (scrollback) ときは、見えている画面が今の入力欄ではない。
+        if s.alternate_screen() != sel.alt
+            || s.reset_generation() != sel.grid_gen
+            || s.scrollback() != 0
+        {
+            return false;
+        }
+        let top = crate::pane::viewport_top_abs(s);
+        let (a, b) = normalize_range(sel.anchor, sel.cursor);
+        match crate::cut::plan(s, (a.0, a.1 - top), (b.0, b.1 - top)) {
+            Plan::Outside => return false,
+            Plan::Refuse(r) => Err(r.reason()),
+            // 札は Ctrl+X で切り取らない (クリップボードには札の文字しか入らない)。
+            Plan::Cut(spec) if key == CutKey::Cut && spec.has_chip => {
+                Err("[Pasted text …] の札は切り取れません (Backspace で消せます)")
+            }
+            Plan::Cut(spec) => Ok(CutJob::new(
+                sel.pane_id,
+                key,
+                spec,
+                s,
+                pane.write_count(),
+                now,
+            )),
+        }
+    };
+    // 消せないときの Ctrl+X は、Ctrl+C と同じ文をコピーだけする。
+    let copy_on_refuse = match (&outcome, key) {
+        (Err(_), CutKey::Cut) => Some(extract_selected_text(pane, sel)),
+        _ => None,
+    };
+    app.selection = None;
+    match outcome {
+        Ok(job) => {
+            if key == CutKey::Cut {
+                copy_to_clipboard(&job.spec.text);
+            }
+            if input_trace_enabled() {
+                trace_append_line(&format!(
+                    "cut start key={:?} row={} cols={}..{} units={} from_start={}",
+                    key,
+                    job.spec.row,
+                    job.spec.start,
+                    job.spec.end,
+                    job.spec.units,
+                    job.spec.from_start
+                ));
+            }
+            app.cut_job = Some(job);
+        }
+        Err(reason) => {
+            if let Some(text) = copy_on_refuse.filter(|t| !t.is_empty()) {
+                copy_to_clipboard(&text);
+            }
+            if input_trace_enabled() {
+                trace_append_line(&format!("cut refuse key={key:?} reason={reason}"));
+            }
+            app.set_notice(crate::cut::notice_not_cut(key, reason));
+        }
+    }
+    true
+}
+
+/// 進行中の切り取りを 1 歩進める (v0.1.76)。終わったら (消した・やめた)、途中で
+/// 控えたキー・貼り付けを順に流して true。
+///
+/// ほかの書き込み (キー以外: マウスのクリック・ホイール・`ccnest --send`) が
+/// ペインへ届いていたら、消さずにやめる (Claude のカーソルが動いたかもしれない)。
+fn advance_cut(app: &mut App, pane_rects: &HashMap<PaneId, Rect>) -> Result<bool> {
+    use crate::cut::{Failure, Held, Step};
+    let Some(mut job) = app.cut_job.take() else {
+        return Ok(false);
+    };
+    let step = match app.panes.get(&job.pane_id) {
+        Some(p) if p.claude_running && !p.asleep() => {
+            if p.write_count() != job.writes {
+                Step::Fail(Failure::Interrupted)
+            } else {
+                match p.parser.lock() {
+                    Ok(g) => job.step(g.screen(), Instant::now()),
+                    Err(_) => Step::Fail(Failure::PaneChanged),
+                }
+            }
+        }
+        _ => Step::Fail(Failure::PaneChanged),
+    };
+    match &step {
+        Step::Wait => {
+            app.cut_job = Some(job);
+            return Ok(false);
+        }
+        Step::Send(bytes) => {
+            if let Some(p) = app.panes.get(&job.pane_id) {
+                p.write(bytes);
+                job.writes = p.write_count();
+            }
+            if input_trace_enabled() {
+                trace_append_line(&format!(
+                    "cut send {}",
+                    String::from_utf8_lossy(bytes).escape_debug()
+                ));
+            }
+            app.cut_job = Some(job);
+            return Ok(false);
+        }
+        Step::Finish(bytes) => {
+            if let Some(p) = app.panes.get(&job.pane_id) {
+                p.scroll_to_bottom();
+                p.write(bytes);
+                app.echo_pending = Some(Instant::now());
+            }
+        }
+        Step::Fail(f) => {
+            app.set_notice(crate::cut::notice_not_cut(job.key, f.reason()));
+        }
+    }
+    if input_trace_enabled() {
+        trace_append_line(&format!(
+            "cut end {:?} held={}",
+            match &step {
+                Step::Finish(_) => "finish".to_string(),
+                Step::Fail(f) => format!("{f:?}"),
+                _ => String::new(),
+            },
+            app.cut_held.len()
+        ));
+    }
+    // 控えた入力を順に流す。流したキーで新しい切り取りが始まったら、残りは
+    // handle_key / handle_paste がまた控える (順番はそのまま)。
+    for held in std::mem::take(&mut app.cut_held) {
+        match held {
+            Held::Key(k) => handle_key(app, k, pane_rects)?,
+            Held::Paste(t) => handle_paste(app, &t),
+        }
+        if app.quit {
+            break;
+        }
+    }
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3585,6 +3778,11 @@ fn paste_clipboard_to_pane(app: &App, pid: PaneId) {
 /// ターミナル側から届いたペーストをフォーカス中ペインへ流す
 /// (サイドバーにフォーカスがあるときは無視)。
 fn handle_paste(app: &mut App, text: &str) {
+    // 入力欄の切り取りの途中 (v0.1.76): 終わってから流す (キーと同じ列に並べる)。
+    if app.cut_job.is_some() {
+        app.cut_held.push(crate::cut::Held::Paste(text.to_string()));
+        return;
+    }
     if app.sidebar_focused {
         return;
     }
@@ -7120,3 +7318,13 @@ mod fold_mark_tests {
 //                        Ctrl+[ 0x1b, Ctrl+\ 0x1c, Ctrl+] 0x1d, Ctrl+Shift+6 0x1e,
 //                        Ctrl+Shift+- / Ctrl+_ 0x1f (crossterm hands 0x1f over as
 //                        Char('-') + CONTROL|SHIFT, which used to type "-"). Others unchanged.
+// ver0.40 - 2026-12-16 - v0.1.76: Backspace / Delete / Ctrl+X on a selection in Claude's
+//                        input box delete it (crate::cut). handle_key: with a selection, a
+//                        cut key goes to start_cut before the selection is dropped; while a
+//                        cut runs (app.cut_job) keys and pastes are held (app.cut_held) and
+//                        replayed in order when it ends. run_event_loop calls advance_cut
+//                        every turn (one CutJob::step; a foreign write to the pane, a gone
+//                        or sleeping pane stops it). start_cut takes the focused, awake
+//                        Claude pane's live screen only; Plan::Outside keeps the old path,
+//                        a refusal or failure deletes nothing and sets a notice; Ctrl+X
+//                        copies first (on a refusal the Ctrl+C text), a chip is not cut.

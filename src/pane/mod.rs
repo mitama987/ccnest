@@ -71,6 +71,9 @@ pub struct Pane {
     /// 最後に `write` した時刻 (`created_at` からのミリ秒 + 1。0 = まだ無い)。
     /// 「入力を送った直後は、まだスピナーが出ていなくても落とさない」の判定用。
     last_write_ms: AtomicU64,
+    /// `write` した回数 (v0.1.76)。入力欄の切り取り (`cut`) の途中に、ほかの
+    /// 書き込み (キー・貼り付け・マウス・`ccnest --send`) が割り込んでいないかを見る。
+    writes: AtomicU64,
 }
 
 /// プロセスなしで開いた保留のセッションの画面に出す案内。
@@ -151,6 +154,7 @@ impl Pane {
             waker,
             last_size: None,
             last_write_ms: AtomicU64::new(0),
+            writes: AtomicU64::new(0),
         })
     }
 
@@ -178,6 +182,7 @@ impl Pane {
             waker: OutputWaker::new(wake, id),
             last_size: None,
             last_write_ms: AtomicU64::new(0),
+            writes: AtomicU64::new(0),
         }
     }
 
@@ -267,6 +272,12 @@ impl Pane {
             self.created_at.elapsed().as_millis() as u64 + 1,
             Ordering::Relaxed,
         );
+        self.writes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// これまでに `write` した回数。
+    pub fn write_count(&self) -> u64 {
+        self.writes.load(Ordering::Relaxed)
     }
 
     pub fn terminate(self) {
@@ -402,6 +413,9 @@ mod tests {
 }
 
 // Version History
+// ver0.9 - 2026-12-16 - write() counts its calls (writes / write_count(), v0.1.76): a
+//                       selection cut (crate::cut) gives up when anything else was
+//                       written to the pane while it moved Claude's caret.
 // ver0.8 - 2026-12-13 - The vt100 parser starts at the PTY's size (pty::INITIAL_ROWS x
 //                       INITIAL_COLS = 40 x 140, was 24 x 80) in spawn_with and respawn_as_shell,
 //                       so the screen of a tab that was never drawn (opened in the background)
