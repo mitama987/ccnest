@@ -412,6 +412,28 @@ mod tests {
         );
     }
 
+    /// v0.1.75: Ctrl+Z (Claude のペインでは「元に戻す」) と Ctrl＋記号は ccnest が
+    /// 取らずにペインへ通す。送るバイトは event.rs の `pane_key_bytes` が決める。
+    /// 素通しなので、眠っているペインでは今までどおり起こすキーになる。
+    #[test]
+    fn ctrl_z_and_ctrl_symbols_pass_through() {
+        let c = KeyModifiers::CONTROL;
+        let cs = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
+        for k in [
+            key(KeyCode::Char('z'), c),
+            key(KeyCode::Char('Z'), c),
+            key(KeyCode::Char('Z'), cs),
+            key(KeyCode::Char('-'), cs),
+            key(KeyCode::Char('_'), c),
+            key(KeyCode::Char('['), c),
+            key(KeyCode::Char('\\'), c),
+            key(KeyCode::Char(']'), c),
+            key(KeyCode::Char('6'), cs),
+        ] {
+            assert_eq!(resolve(&k, false), Action::PassThrough, "{k:?}");
+        }
+    }
+
     #[test]
     fn plain_pageup_still_passes_through() {
         assert_eq!(
@@ -434,3 +456,7 @@ mod tests {
 //                       list order, what Alt+Left/Right used to do). Alt+Left /
 //                       Alt+Right = new PrevAttentionTab / NextAttentionTab (only
 //                       the tabs that need you, 🟨). Ctrl+Tab stays NextTab.
+// ver0.5 - 2026-12-16 - v0.1.75: test only. Ctrl+Z, Ctrl+Shift+Z and Ctrl + symbols
+//                       (Ctrl+Shift+-, Ctrl+_, Ctrl+[ \ ], Ctrl+Shift+6) stay PassThrough;
+//                       event.rs pane_key_bytes decides the bytes (Ctrl+Z = undo 0x1f in a
+//                       Claude pane).
