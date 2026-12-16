@@ -171,6 +171,118 @@ mod tests {
         assert!(!should_strip_env("ANTHROPIC_API_KEY"));
     }
 
+    /// Vertex / Bedrock を選ぶ印は消さない (消すと子が Anthropic へ直接
+    /// ログインしようとして `Not logged in` で落ちる)。
+    #[test]
+    fn keeps_provider_selection_env() {
+        assert!(!should_strip_env("CLAUDE_CODE_USE_VERTEX"));
+        assert!(!should_strip_env("CLAUDE_CODE_USE_BEDROCK"));
+        assert!(!should_strip_env("CLAUDE_CODE_USE_FOUNDRY"));
+        assert!(!should_strip_env("CLAUDE_CODE_SKIP_VERTEX_AUTH"));
+        assert!(!should_strip_env("claude_code_use_vertex"));
+        assert!(should_strip_env("CLAUDE_CODE_SESSION_ID"));
+        assert!(should_strip_env("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"));
+    }
+
+    fn write_settings(dir: &Path, text: &str) -> PathBuf {
+        let p = dir.join("settings.json");
+        std::fs::write(&p, text).unwrap();
+        p
+    }
+
+    fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn sorted(mut v: Vec<(String, String)>) -> Vec<(String, String)> {
+        v.sort();
+        v
+    }
+
+    /// settings.json の env から、プロバイダとモデルの設定だけを拾う。
+    #[test]
+    fn provider_env_is_read_from_settings_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write_settings(
+            dir.path(),
+            r#"{
+              "env": {
+                "CLAUDE_CODE_USE_VERTEX": "1",
+                "CLOUD_ML_REGION": "us",
+                "ANTHROPIC_VERTEX_PROJECT_ID": "proj",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5",
+                "VERTEX_REGION_CLAUDE_HAIKU": "us-east5",
+                "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
+                "CLAUDE_CODE_DISABLE_MOUSE_CLICKS": "1",
+                "MAX_THINKING_TOKENS": 1000
+              },
+              "hooks": {}
+            }"#,
+        );
+        assert_eq!(
+            sorted(provider_env_from_settings(&p)),
+            pairs(&[
+                ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "claude-haiku-5-5"),
+                ("ANTHROPIC_VERTEX_PROJECT_ID", "proj"),
+                ("CLAUDE_CODE_USE_VERTEX", "1"),
+                ("CLOUD_ML_REGION", "us"),
+                ("VERTEX_REGION_CLAUDE_HAIKU", "us-east5"),
+            ])
+        );
+    }
+
+    /// 数や真偽で書かれていても文字にして渡す (null は渡さない)。BOM 付きでも読む。
+    #[test]
+    fn provider_env_accepts_numbers_bools_and_bom() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = write_settings(
+            dir.path(),
+            "\u{feff}{\"env\": {\"CLAUDE_CODE_USE_BEDROCK\": 1, \
+             \"CLAUDE_CODE_SKIP_BEDROCK_AUTH\": true, \
+             \"AWS_REGION\": \"us-west-2\", \"ANTHROPIC_MODEL\": null}}",
+        );
+        assert_eq!(
+            sorted(provider_env_from_settings(&p)),
+            pairs(&[
+                ("AWS_REGION", "us-west-2"),
+                ("CLAUDE_CODE_SKIP_BEDROCK_AUTH", "true"),
+                ("CLAUDE_CODE_USE_BEDROCK", "1"),
+            ])
+        );
+    }
+
+    /// 無い・壊れている・env が無いときは何も渡さない (今までと同じ)。
+    #[test]
+    fn provider_env_is_empty_when_settings_are_unusable() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(provider_env_from_settings(&dir.path().join("none.json")).is_empty());
+        let broken = write_settings(dir.path(), "{ not json");
+        assert!(provider_env_from_settings(&broken).is_empty());
+        let no_env = write_settings(dir.path(), r#"{"permissions": {}}"#);
+        assert!(provider_env_from_settings(&no_env).is_empty());
+        let env_not_object = write_settings(dir.path(), r#"{"env": "x"}"#);
+        assert!(provider_env_from_settings(&env_not_object).is_empty());
+    }
+
+    /// 拾った設定は子の claude に環境変数として届く (ccnest 自身の環境に無くても)。
+    #[cfg(windows)]
+    #[test]
+    fn run_passes_provider_env_to_the_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-claude.cmd");
+        std::fs::write(
+            &bin,
+            "@echo off\r\necho [%CLAUDE_CODE_USE_VERTEX%][%CLOUD_ML_REGION%]\r\n",
+        )
+        .unwrap();
+        let env = pairs(&[("CLAUDE_CODE_USE_VERTEX", "1"), ("CLOUD_ML_REGION", "us")]);
+        let out = run(&bin, None, "x", "y", &env).expect("fake claude runs");
+        assert_eq!(out.trim(), "[1][us]");
+    }
+
     #[test]
     fn disabled_haiku_refuses_jobs() {
         let h = Haiku::disabled();
@@ -210,7 +322,7 @@ mod tests {
     #[test]
     fn a_missing_binary_answers_none() {
         let dir = tempfile::tempdir().unwrap();
-        let h = Haiku::spawn(dir.path().join("no-such-claude.exe"), None);
+        let h = Haiku::spawn(dir.path().join("no-such-claude.exe"), None, Vec::new());
         let (tx, rx) = mpsc::channel();
         assert!(h.send(Job {
             system_prompt: "x",
