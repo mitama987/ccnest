@@ -150,6 +150,10 @@ pub fn entries(groups: &[(Bucket, Vec<usize>)], folded: impl Fn(&Bucket) -> bool
 /// 見出しの開閉の印 (ファイルの木と同じ字・1 桁)。
 const OPEN_MARK: &str = "\u{25be}";
 const FOLDED_MARK: &str = "\u{25b8}";
+/// 見出しを押して開閉する当たりの幅 (行の左端からの桁数。v0.1.74)。印 1 桁 +
+/// その右の空白 1 桁 = [`header_label`] の出だし `"{mark} "` の幅。名前の文字には
+/// 掛からない (1 桁だけだと狙いにくいので空白まで含める)。
+pub const FOLD_MARK_HIT_W: usize = 2;
 
 /// 純粋関数: 見出しの行の文字 (幅 `width` を超えない。右の空きは描く側が埋める)。
 /// 開いていると `▾ Spike`、たたむと `▸ 雑務 (4)`。名前は幅に入らなければ末尾を
@@ -191,7 +195,8 @@ pub enum Row {
         tab_idx: usize,
         label: String,
     },
-    /// グループの見出し (v0.1.64)。押すと開閉する。
+    /// グループの見出し (v0.1.64)。左端の印 (`▾`/`▸` とその右の空白・
+    /// [`FOLD_MARK_HIT_W`] 桁) を押すと開閉する (v0.1.74。名前と右の余白は何もしない)。
     Header {
         bucket: Bucket,
         count: usize,
@@ -544,6 +549,22 @@ mod tests {
         assert!(!l.contains("(1)"), "開いているときは件数を出さない");
     }
 
+    /// v0.1.74: 開閉の当たり (左端から FOLD_MARK_HIT_W 桁) は印と空白の 2 桁ちょうど。
+    /// 名前はその次の桁から始まる (当たりが名前の文字に掛からない)。
+    #[test]
+    fn the_fold_hit_width_is_the_mark_and_the_space_before_the_name() {
+        for folded in [false, true] {
+            let mark = if folded { FOLDED_MARK } else { OPEN_MARK };
+            assert_eq!(width_of(mark), 1, "印は 1 桁");
+            let l = header_label("Spike", 3, folded, 26);
+            let head: String = l.chars().take(2).collect();
+            assert_eq!(head, format!("{mark} "), "{l:?}");
+            assert_eq!(width_of(&head), FOLD_MARK_HIT_W, "{l:?}");
+            let name: String = l.chars().skip(2).take(5).collect();
+            assert_eq!(name, "Spike", "名前は {FOLD_MARK_HIT_W} 桁目から: {l:?}");
+        }
+    }
+
     #[test]
     fn header_label_folded_shows_the_count_only() {
         let l = header_label("雑務", 4, true, 26);
@@ -768,6 +789,10 @@ mod tests {
 }
 
 // Version History
+// ver0.7 - 2026-12-16 - v0.1.74: FOLD_MARK_HIT_W (= 2・見出しの印 + 空白。開閉の当たり
+//                       の幅) を足した。header_label の出だしの幅と同じで、名前が
+//                       その次の桁から始まることをテストで見張る。Row::Header の説明を
+//                       「印を押すと開閉」に。
 // ver0.6 - 2026-12-13 - v0.1.72: 見出しの呼び名を Orchestrator に (PARENT_GROUP)。v0.1.71 の
 //                       「親」は OLD_PARENT_GROUP に残す (AI のグループ名ではじく)。
 //                       見出しが狭い幅で切れても幅を超えないテストを足した。

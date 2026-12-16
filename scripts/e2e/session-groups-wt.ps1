@@ -164,7 +164,8 @@ try {
   $h = -1
   for ($r = 2; $r -lt $NROWS; $r++) { if ($side[$r] -match "^. $MISC( |$)") { $h = $r; break } }
   if ($h -lt 0) { throw "no '$MISC' header" }
-  $side = Send $cc "click:5,$h|sleep:500"
+  # v0.1.74: たたむのは見出しの印 (桁 1) だけ。名前を押しても何も起きない。
+  $side = Send $cc "click:1,$h|sleep:500"
   for ($r = 0; $r -lt $NROWS; $r++) { if ($side[$r]) { "   [$r] " + $side[$r] } }
   if ($side[$h] -notmatch "^$FOLD $MISC \(3\)") { throw "the '$MISC' header did not fold: '$($side[$h])'" }
   Take-Shot $hwnd $Shot
@@ -183,3 +184,5 @@ try {
 #                       groups / hold written beforehand to temp files (CCNEST_TAB_NAMES /
 #                       _GROUPS / _HOLDS), 3 groups + 雑務 (folded by a header click) +
 #                       未分類 + 保留, two working (green) tabs.
+# ver0.2 - 2026-12-16 - v0.1.74: fold 雑務 by clicking the header's mark (col 1) instead of
+#                       its name (only the mark and the space after it fold a group now).
