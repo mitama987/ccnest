@@ -11,6 +11,7 @@ use crate::app::{App, ExitReason, Rect};
 use crate::keymap::{resolve, Action};
 use crate::pane::grid::Direction;
 use crate::pane::PaneId;
+use crate::sidebar::sessions::FOLD_MARK_HIT_W;
 use crate::sidebar::Section;
 use crate::wake::{now_us, LoopMsg};
 
@@ -44,7 +45,7 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
     // 左のセッション一覧の本文の矩形 (出していないときは None)。ホイールで一覧を
     // 動かす判定と、一覧のあいだタブの横の並べ替えを止める判定に使う。
     let mut sessions_rect: Option<Rect> = None;
-    // 左の一覧のグループの見出しの矩形と名前 (押すと開閉)。
+    // 左の一覧のグループの見出しの矩形 (行全体) と名前。左端の印を押すと開閉。
     let mut group_rects: Vec<(Rect, String)> = Vec::new();
     // 左のサイドバーの右の枠線 (1 桁・上から下まで)。押して引くと幅を変える。
     // サイドバーを出していないときは None。
@@ -1688,15 +1689,19 @@ fn handle_mouse(
         return;
     }
 
-    // (0.8) 左の一覧のグループの見出しを左クリック → そのグループを開閉する。
+    // (0.8) 左の一覧のグループの見出しを左クリック → 印 (▾/▸ とその右の空白・行の
+    // 左端から 2 桁) の上ならそのグループを開閉する (v0.1.74)。名前と右の余白は何も
+    // しない。どちらもクリックはここで止める (下へ流すとペインの選択が消える)。
     if matches!(me.kind, Down(MouseButton::Left)) {
-        if let Some(name) = group_at(group_rects, mx, my) {
+        if let Some((rect, name)) = group_at(group_rects, mx, my) {
             flush_pending_click(app);
-            let folded = app.sidebar.toggle_fold(name);
-            // 前面のタブのグループを手でたたんだら、前面が替わるまでたたんだまま。
-            app.sidebar.fold_seen_active.set(Some(app.active_tab));
-            if input_trace_enabled() {
-                trace_append_line(&format!("fold_group name={name} folded={folded}"));
+            if on_fold_mark(rect, mx) {
+                let folded = app.sidebar.toggle_fold(name);
+                // 前面のタブのグループを手でたたんだら、前面が替わるまでたたんだまま。
+                app.sidebar.fold_seen_active.set(Some(app.active_tab));
+                if input_trace_enabled() {
+                    trace_append_line(&format!("fold_group name={name} folded={folded}"));
+                }
             }
             return;
         }
@@ -2283,12 +2288,20 @@ fn tab_at(tab_rects: &[(Rect, usize)], mx: i32, my: i32) -> Option<usize> {
         .map(|(_, idx)| *idx)
 }
 
-/// 純粋関数: (mx, my) にあるグループの見出しの名前。
-fn group_at(group_rects: &[(Rect, String)], mx: i32, my: i32) -> Option<&str> {
+/// 純粋関数: (mx, my) にあるグループの見出しの行の矩形と名前。
+fn group_at(group_rects: &[(Rect, String)], mx: i32, my: i32) -> Option<(Rect, &str)> {
     group_rects
         .iter()
         .find(|(r, _)| rect_contains(*r, mx, my))
-        .map(|(_, name)| name.as_str())
+        .map(|(r, name)| (*r, name.as_str()))
+}
+
+/// 純粋関数: 見出しの行 `rect` の上の桁 `mx` が開閉の印 (行の左端から
+/// [`FOLD_MARK_HIT_W`] 桁 = `▾`/`▸` とその右の空白) の上か (v0.1.74)。
+/// 行が狭くても行の外までは広げない。
+fn on_fold_mark(rect: Rect, mx: i32) -> bool {
+    let w = rect.w.min(FOLD_MARK_HIT_W as i32);
+    mx >= rect.x && mx < rect.x + w
 }
 
 /// 純粋関数: 眠っているペインを起こすキーか。ペインへ届くはずの入力
@@ -5285,11 +5298,38 @@ mod tests {
             h: 1,
         };
         let rects = vec![(r(2), "Spike".to_string()), (r(5), "雑務".to_string())];
-        assert_eq!(group_at(&rects, 3, 2), Some("Spike"));
-        assert_eq!(group_at(&rects, 26, 5), Some("雑務"));
-        assert_eq!(group_at(&rects, 3, 3), None, "タブの行");
-        assert_eq!(group_at(&rects, 27, 2), None, "右の外");
-        assert_eq!(group_at(&[], 3, 2), None);
+        // 名前と一緒に行の矩形 (x, y, w) も返す (印の当たりを行の左端から測るため)。
+        let at = |mx, my| group_at(&rects, mx, my).map(|(r, name)| ((r.x, r.y, r.w), name));
+        assert_eq!(at(3, 2), Some(((1, 2, 26), "Spike")));
+        assert_eq!(at(26, 5), Some(((1, 5, 26), "雑務")));
+        assert_eq!(at(3, 3), None, "タブの行");
+        assert_eq!(at(27, 2), None, "右の外");
+        assert!(group_at(&[], 3, 2).is_none());
+    }
+
+    /// v0.1.74: 見出しの開閉は、行の左端から 2 桁 (印 `▾` とその右の空白) だけ。
+    /// 一覧の内側は画面の桁 1 から (桁 0 は枠線) なので、印 = 桁 1、空白 = 桁 2、
+    /// 名前 = 桁 3 から。
+    #[test]
+    fn on_fold_mark_is_the_mark_and_the_space_only() {
+        let row = Rect {
+            x: 1,
+            y: 4,
+            w: 26,
+            h: 1,
+        };
+        assert!(on_fold_mark(row, 1), "印");
+        assert!(on_fold_mark(row, 2), "印の右の空白");
+        assert!(!on_fold_mark(row, 3), "名前の 1 文字目");
+        assert!(!on_fold_mark(row, 10), "名前");
+        assert!(!on_fold_mark(row, 26), "右の余白 (行の右端)");
+        assert!(!on_fold_mark(row, 0), "左の枠線");
+        // 一覧が 1 桁しかないときも行の外 (桁 2) までは当たりを広げない。
+        let narrow = Rect { w: 1, ..row };
+        assert!(on_fold_mark(narrow, 1));
+        assert!(!on_fold_mark(narrow, 2), "行からはみ出さない");
+        let empty = Rect { w: 0, ..row };
+        assert!(!on_fold_mark(empty, 1));
     }
 
     /// 90 桁未満の窓 (一覧が出ていない) で Ctrl+1 を押しても、見えない一覧へ
@@ -6506,6 +6546,124 @@ mod sidebar_resize_tests {
     }
 }
 
+/// v0.1.74: 左の一覧のグループの見出しは、印 (`▾`/`▸` とその右の空白) を押したとき
+/// だけ開閉する。名前と右の余白を押しても何も起きない (クリックは見出しで止まる)。
+#[cfg(test)]
+mod fold_mark_tests {
+    use super::*;
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    /// 見出し「Spike」の行 (一覧の内側 = 桁 1 から 26 桁・行 4)。
+    const ROW: u16 = 4;
+
+    fn spike_header() -> Vec<(Rect, String)> {
+        vec![(
+            Rect {
+                x: 1,
+                y: ROW as i32,
+                w: 26,
+                h: 1,
+            },
+            "Spike".to_string(),
+        )]
+    }
+
+    /// 桁 `col` の行 ROW を左ボタンで押す (一覧あり・ペインは桁 29 から)。
+    fn press(app: &mut App, col: u16, group_rects: &[(Rect, String)]) {
+        let pane_rects = HashMap::from([(
+            1,
+            Rect {
+                x: 29,
+                y: 1,
+                w: 130,
+                h: 36,
+            },
+        )]);
+        let sessions = Rect {
+            x: 1,
+            y: 2,
+            w: 26,
+            h: 30,
+        };
+        let mut tab_rects = Vec::new();
+        let mut menu_rect = None;
+        handle_mouse(
+            app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: col,
+                row: ROW,
+                modifiers: KeyModifiers::NONE,
+            },
+            &pane_rects,
+            None,
+            &mut tab_rects,
+            &mut menu_rect,
+            Some(sessions),
+            group_rects,
+            None,
+        );
+    }
+
+    fn app_in(dir: &tempfile::TempDir) -> App {
+        let app = App::for_test(dir.path().to_path_buf(), Some(dir.path().join("ui.json")));
+        app.sidebar.term_w.set(160);
+        app
+    }
+
+    fn a_selection() -> crate::app::Selection {
+        crate::app::Selection {
+            pane_id: 1,
+            anchor: (0, 0),
+            cursor: (5, 0),
+            dragging: false,
+            auto_scroll: 0,
+            alt: false,
+            grid_gen: 0,
+        }
+    }
+
+    /// 印 (桁 1) でたたみ、印の右の空白 (桁 2) で開く。前面のタブを覚える
+    /// (前面が替わるまで、手でたたんだままにするため)。
+    #[test]
+    fn the_mark_and_the_space_after_it_fold_and_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_in(&dir);
+        let groups = spike_header();
+        press(&mut app, 1, &groups);
+        assert!(app.sidebar.is_folded("Spike"), "印でたたむ");
+        assert_eq!(app.sidebar.fold_seen_active.get(), Some(app.active_tab));
+        press(&mut app, 2, &groups);
+        assert!(!app.sidebar.is_folded("Spike"), "印の右の空白で開く");
+    }
+
+    /// 名前 (桁 3 から) と右の余白を押しても開閉しない。クリックは見出しで止まる
+    /// (下へ流すとペインの選択が消える)。
+    #[test]
+    fn the_name_and_the_right_of_the_header_do_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app_in(&dir);
+        let groups = spike_header();
+        // 確かめ方の確認: 見出しが無ければ、同じ所を押すと選択が消える。
+        app.selection = Some(a_selection());
+        press(&mut app, 3, &[]);
+        assert!(app.selection.is_none(), "前提: 下へ流れると選択が消える");
+
+        app.selection = Some(a_selection());
+        app.sidebar.fold_seen_active.set(None);
+        for col in [3, 4, 10, 26] {
+            press(&mut app, col, &groups);
+            assert!(!app.sidebar.is_folded("Spike"), "桁 {col} で開閉した");
+            assert!(app.selection.is_some(), "桁 {col} で選択が消えた");
+        }
+        assert_eq!(
+            app.sidebar.fold_seen_active.get(),
+            None,
+            "前面のタブも覚えない"
+        );
+    }
+}
+
 // Version History
 // ver0.1 - 2026-05-21 - Honor vt100 row_wrapped() so soft-wrapped URLs survive
 //                       drag+Ctrl+C copy and Ctrl+click open without stray newlines
@@ -6775,3 +6933,12 @@ mod sidebar_resize_tests {
 //                        「親タブにする」/「親タブを外す」 (tab_menu_items(.., parent)); the item
 //                        calls App::set_parent_tab and shows parent_notice. Traces
 //                        "parent_tab idx=N on=B now=M" with CCNEST_INPUT_TRACE.
+// ver0.38 - 2026-12-16 - v0.1.74: a group header of the sessions list folds / opens only
+//                        when its mark is clicked (on_fold_mark: the first
+//                        FOLD_MARK_HIT_W = 2 cells of the row, ▾/▸ and the space after it).
+//                        group_at returns the row's rect with the name. (0.8) still takes
+//                        every left press on a header and returns (so the pane's selection
+//                        stays), but toggle_fold / fold_seen_active / the fold_group trace
+//                        happen only on the mark. Tests: on_fold_mark and fold_mark_tests
+//                        (handle_mouse: mark and space fold / open, name and right side do
+//                        nothing and keep the selection).

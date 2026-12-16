@@ -1073,7 +1073,9 @@ fn draw_sessions(
         let (tab_idx, label) = match row {
             SessionRow::Tab { tab_idx, label } => (tab_idx, label),
             SessionRow::Header { bucket, label, .. } => {
-                // 見出し: 白の太字 (保留は灰色)。押すと開閉する。
+                // 見出し: 白の太字 (保留は灰色)。当たりの矩形は行全体のまま (名前の上の
+                // クリックも見出しで止めるため)。開閉するのは左端の印の上だけ (v0.1.74・
+                // event::on_fold_mark)。
                 let style = if *bucket == sessions::Bucket::Held {
                     theme.tab_held.add_modifier(Modifier::BOLD)
                 } else {
@@ -2897,3 +2899,5 @@ mod tests {
 //                        over the sidebar's height, below the context menu.
 // ver0.32 - 2026-12-13 - v0.1.71: the sessions list puts a parent tab in Bucket::Parent
 //                        (bucket_of(topic, held, parent)) = the 「親」 header on top.
+// ver0.33 - 2026-12-16 - v0.1.74: comment only — group_rects still holds the whole header
+//                        row; only its mark (event::on_fold_mark) folds the group.

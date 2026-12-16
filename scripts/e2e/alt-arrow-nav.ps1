@@ -217,7 +217,8 @@ try {
   Check ($hs -ge 0 -and (RowNamed $s.Rows 'cc') -eq $hs + 1) "cc is under the 'spike' header"
   $s = Send $h.Cc "click:10,$(RowNamed $s.Rows 'echo')|sleep:300"
   Check ((Front $s.Rows) -eq 'echo') "echo is in front again - got '$(Front $s.Rows)'"
-  $s = Send $h.Cc "click:5,$hs|sleep:300"
+  # v0.1.74: only the mark (col 1) folds a group; the name does nothing.
+  $s = Send $h.Cc "click:1,$hs|sleep:300"
   DumpSide $s.Rows
   Check ($s.Rows[$hs].Side -eq "$FOLD spike (1)" -and (RowNamed $s.Rows 'cc') -lt 0) "spike is folded ('$($s.Rows[$hs].Side)'), cc's row is hidden"
   $s = Send $h.Cc 'altright|sleep:300'
@@ -257,3 +258,5 @@ try {
 #                       the notice when no other tab needs you.
 # ver0.2 - 2026-12-13 - v0.1.68: the Alt hints moved to the end of the status bar hint (cut in
 #                       this 92-cell status bar), so A / H check the older hints instead.
+# ver0.3 - 2026-12-16 - v0.1.74: G folds spike by clicking the header's mark (col 1), not its
+#                       name (only the mark and the space after it fold a group now).

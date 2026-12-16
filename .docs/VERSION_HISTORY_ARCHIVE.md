@@ -5,6 +5,38 @@
 
 ---
 
+## 2026-12-16 — グループの見出しは「▾」を押したときだけ開閉する（v0.1.74）
+
+ブランチ: `feature/fold-mark-only`（main `b1e4362`＝v0.1.73 から）
+
+### 背景
+ゆうさん「ccnest で ← メニューはクリックでトグル開閉しなくてよいかも」。左のセッション一覧のグループの見出し（`▾ Spike`・`▸ 雑務 (4)`）は、v0.1.64 から行のどこを押しても開閉していた。3 案から「『▾』を押したときだけ開閉」をゆうさんが選んだ（2026-12-16）。
+
+| 押す所 | 前 | 後 |
+|---|---|---|
+| `▾`／`▸` とその右の空白（行の左端から 2 マス） | 開閉する | 開閉する |
+| 見出しの名前・右の余白 | 開閉する | 何も起きない |
+| キーボード（Ctrl+1 → 見出しで Enter） | 開閉する | 変えない |
+
+### 変更
+- `src/sidebar/sessions.rs`: `FOLD_MARK_HIT_W = 2`（印 1 桁＋空白 1 桁＝`header_label` の出だし `"{mark} "` の幅）。出だしの幅がこれと同じで、名前がその次の桁から始まることをテストで見張る。`Row::Header` の説明を直した
+- `src/event.rs`: 純粋関数 `on_fold_mark(rect, mx)`（行の左端から `FOLD_MARK_HIT_W` 桁の中か・狭い行では行の外へ広げない）。`group_at` は名前と一緒に行の矩形も返す。`handle_mouse` の (0.8) は見出しの上の左クリックを今までどおり全部受けて `return` し、`toggle_fold`・`fold_seen_active`・trace は印の上のときだけ
+- `src/ui/mod.rs`: `group_rects` は行全体のまま（名前の上のクリックも見出しで止めるため）。コメントだけ
+- E2E: `session-sidebar.ps1` P5 を「`click:5`（名前）で開いたまま・3 本の行が残る」→「`click:1`（印）でたたむ」の対に。`alt-arrow-nav.ps1` G・`session-groups-wt.ps1` は見出しを押す桁を 5 → 1 に
+- `README.md`（キーの表・一覧の説明・ver0.1.74）・`Cargo.toml`／`Cargo.lock` を 0.1.74
+
+### 確かめたこと
+- 単体: 直す前（`on_fold_mark` を行全体のままにした仮の版）で `on_fold_mark_is_the_mark_and_the_space_only`（名前の 1 文字目）と `the_name_and_the_right_of_the_header_do_nothing`（桁 3 で開閉した）が FAIL → 直して ok。`cargo test --all` は lib 806 passed（1 ignored）＋結合 9 passed
+- `handle_mouse` のテスト: 印（桁 1）でたたみ空白（桁 2）で開く・前面のタブを覚える／名前（桁 3・4・10）と右端（桁 26）は開閉せず、ペインの選択も残る（見出しが無ければ同じ所の左クリックで選択が消えることを前提として確かめた）
+- E2E（窓なし）: `session-sidebar.ps1 -Groups` 24 項目 PASS・`alt-arrow-nav.ps1` 19 項目 PASS。v0.1.73 で `session-sidebar.ps1 -Groups` は FAIL (4)（「a click on the name (col 5) keeps spike open」が `▸ spike (3)` でたたまれて FAIL。続く印のクリックで開いてしまうので後ろの 3 項目も連鎖で FAIL）
+- `session-groups-wt.ps1` は本物の Windows Terminal の窓が前面を取るので回していない（押す桁の直しだけ）
+
+### 知っておくこと
+- 効くのは、新しい版で開いた窓だけ
+- Files の木のフォルダの開閉・タブの行のクリック・前面になったタブのグループが自動で開く動きは変えていない
+
+---
+
 ## 2026-12-13 — 入力欄で絵文字が消えるのを直す（crossterm の直しを取り込む・v0.1.73）
 
 ブランチ: `fix/emoji-input`（main `a10d0c5`＝v0.1.72 から）

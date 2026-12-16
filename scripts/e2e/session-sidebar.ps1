@@ -25,7 +25,8 @@
 #  P3. bravo・cc を右クリック → 「spike へ移す」→ spike の中は 🟨 (alpha, cc) が 🟢 (bravo) より上・
 #      見出しに 🟨 が無い (v0.1.67: 見出しは「▾ spike」だけ)
 #  P4. delta を右クリック → 「新しいグループ…」→ "dance" → 見出しは spike → dance → 未分類
-#  P5. spike の見出しを押す → 「▸ spike (3)」になる (見出しに 🟨 が無い)・3 本の行が消える。
+#  P5. spike の見出しの名前を押す → 開いたまま (3 本の行が残る・v0.1.74)。見出しの印 (▾) を
+#      押す → 「▸ spike (3)」になる (見出しに 🟨 が無い)・3 本の行が消える。
 #      Alt+↑ で spike のタブ (bravo) へ移る → spike が開く (前面のタブのグループは開く)
 #  P6. tab-groups.json: 4 件・全部 by: "user" (spike 3・dance 1)
 #  P7. delta を右クリック → 「グループから外す」→ dance の見出しが消え delta は未分類。json は group ""
@@ -339,10 +340,14 @@ try {
     Check ((TabsUnder $s $hd) -eq 1 -and (RowNamed $s 'delta') -eq $hd + 1) "delta under dance"
     Check ($s[$hd].Side -eq "$OPEN dance") "the dance header is the name only: '$($s[$hd].Side)'"
 
-    "P5. click the spike header -> folded; Alt+Up to a spike tab -> it opens"
+    "P5. click the spike header's name -> still open; click its mark -> folded; Alt+Up to a spike tab -> it opens"
+    # v0.1.74: 開閉するのは印 (桁 1 = ▾・桁 2 = その右の空白) だけ。名前 (桁 3 から) は何もしない。
     $s = Send $h.Cc "click:5,$hs|sleep:300"
     DumpSide $s
-    Check ($s[$hs].Side -eq "$FOLD spike (3)") "the header reads '$FOLD spike (3)' with no needs-you count: '$($s[$hs].Side)'"
+    Check ($s[$hs].Side -eq "$OPEN spike" -and (TabsUnder $s $hs) -eq 3) "a click on the name (col 5) keeps spike open with its 3 rows: '$($s[$hs].Side)'"
+    $s = Send $h.Cc "click:1,$hs|sleep:300"
+    DumpSide $s
+    Check ($s[$hs].Side -eq "$FOLD spike (3)") "a click on the mark (col 1) folds it: '$FOLD spike (3)' with no needs-you count: '$($s[$hs].Side)'"
     Check ((RowNamed $s 'alpha') -lt 0 -and (RowNamed $s 'cc') -lt 0 -and (RowNamed $s 'bravo') -lt 0) "its 3 rows are gone"
     # v0.1.66: one blank line above each header, so dance is 2 lines below the folded spike.
     Check ((HeaderOf $s 'dance') -eq $hs + 2 -and $s[$hs + 1].Side.Trim() -eq '') "dance comes below one blank line (the line between: '$($s[$hs + 1].Side)')"
@@ -408,6 +413,9 @@ try {
 }
 
 # Version History
+# ver0.3 - 2026-12-16 - v0.1.74: P5 checks both sides of the fold click: a click on the
+#                       header's name (col 5) keeps spike open with its 3 rows, a click on
+#                       the mark (col 1) folds it.
 # ver0.2 - 2026-12-12 - v0.1.64 P2: groups (P1..P8: no header without a group, new group /
 #                       move / take out from the right-click menu, tab-groups.json by user,
 #                       fold keeps the needs-you count, the front tab's group opens, needs-you
