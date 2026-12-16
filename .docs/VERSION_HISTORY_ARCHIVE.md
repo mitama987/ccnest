@@ -5,6 +5,61 @@
 
 ---
 
+## 2026-12-16 — Claude のペインで Ctrl+Z を「元に戻す」にし、Ctrl+_ が「-」になるのを直す（v0.1.75）
+
+ブランチ: `feature/ctrl-z-undo`（main `47b9daa`＝v0.1.74 から）
+
+### 背景
+ゆうさん「入力欄でメモ帳みたいに Ctrl+Z を使いたい」。Claude Code の「元に戻す」は `chat:undo`＝既定のキー Ctrl+_ と Ctrl+Shift+-（バイト 0x1f）。Ctrl+Z（0x1a）では何も起きず、やり直し（redo）は無い（Claude Code 2.1.348 で確認）。ccnest の中では Ctrl+_ も効かず、入力欄に「-」が打たれていた。
+
+### 原因（実測）
+自前の ConPTY に起こした ccnest（`CCNEST_INPUT_TRACE=1`）へ書いて、crossterm が渡す形を見た（この PC は日本語配列）。
+
+| 書いた物 | crossterm の KeyEvent | v0.1.74 が子へ送った物 |
+|---|---|---|
+| 0x1a／Ctrl+Z のキー記録 | `Char('z')` + CONTROL | 0x1a |
+| 0x1f／Ctrl+Shift+- のキー記録（uChar 0x1f） | `Char('-')` + SHIFT\|CONTROL | `-` |
+| 0x1c／Ctrl+¥・Ctrl+ろ | `Char('\\')` + CONTROL | `\` |
+| 0x1d／Ctrl+] | `Char(']')` + CONTROL | `]` |
+| 0x1e／Ctrl+Shift+6 | `Char('6')` + SHIFT\|CONTROL | `6` |
+| Ctrl+[（uChar 0x1b） | `Char('[')` + CONTROL | `[` |
+
+crossterm は制御文字を生んだキーを「Shift なしで出る文字」に引き直して渡す（`get_char_for_key`）。`key_to_bytes` は Ctrl＋英字だけを制御文字にし、ほかは文字のまま送っていた。Windows の配列（英語・日本語）で Ctrl（と Shift）が生む制御文字は ToUnicodeEx で確かめた（日本語配列: Ctrl+Shift+- 0x1f・Ctrl+[ 0x1b・Ctrl+¥／ろ 0x1c・Ctrl+] 0x1d・Ctrl+Shift+6 0x1e。Ctrl+-・Ctrl+^・Ctrl+/・Ctrl+Shift+ろ は何も生まない）。
+
+### 変更
+- `src/event.rs`:
+  - `ctrl_symbol_byte(c, shift)`: Ctrl+[ 0x1b・Ctrl+\ 0x1c・Ctrl+] 0x1d・Ctrl+Shift+6 0x1e・Ctrl+Shift+- と Ctrl+_ 0x1f。`key_to_bytes` は Ctrl＋英字の次にこれを見る（Alt 付き＝AltGr の記号を含む は今までどおり ESC＋文字）
+  - `pane_key_bytes(key, app_cursor, claude_running)`: Claude が動いているペイン（`Pane::claude_running`）では、Shift・Alt の付かない Ctrl+Z（`is_plain_ctrl_z`・CapsLock の `Char('Z')` も）を `CLAUDE_UNDO`＝0x1f にする。`handle_key` の素通しはこれで送る
+  - 変えない物: シェルのペイン（cmd・Ctrl+C 2 連打でシェルにしたペイン）の Ctrl+Z（0x1a）・Ctrl+Shift+Z・Ctrl+Alt+Z・Ctrl+-（Shift なし）・Ctrl+@・日本語配列の Ctrl+^・Ctrl+/・Ctrl+Space・Ctrl＋数字（Ctrl+1〜5 は ccnest の割り当て）
+  - 眠っているペインを起こす・サイドバーにフォーカス中は捨てる・タブ名の入力中は名前の欄が取る、は今までどおり（`resolve` は Ctrl+Z を素通しのまま）
+- `src/keymap.rs`: テストだけ（Ctrl+Z・Ctrl＋記号が素通しのまま）
+- `scripts/e2e/ctrl-z-undo.py`: 新規。使い捨ての ccnest（自前の ConPTY・窓なし）＋偽 claude（`emoji-input-stub.js`）。Ctrl+C 2 連打でシェルにしたペインでは、cmd から同じ偽物を別のログで起こして受け取ったバイトを見る（ComSpec を偽物にすると、偽 claude の .cmd も ComSpec で起こされて動かない）
+- `README.md`（キーの表 2 行・ver0.1.75）・`Cargo.toml`／`Cargo.lock` を 0.1.75
+
+### 確かめたこと
+- 単体: 直す前（`pane_key_bytes` が `key_to_bytes` を呼ぶだけの仮の版）で `ctrl_z_is_undo_only_in_a_claude_pane`（0x1a）と `key_to_bytes_ctrl_symbols_are_the_standard_control_codes`（`-`）が FAIL → 直して ok。`cargo test --all` は lib 811 passed（1 ignored）＋結合 9 passed。clippy `-D warnings` 通過
+- E2E（窓なし）: `ctrl-z-undo.py` 9 項目 PASS。v0.1.74 では FAIL (6)（Claude のペインの Ctrl+Z 2 形が 1a・Ctrl+_ 2 形が `-`・Ctrl+] が `]`、シェルのペインの Ctrl+_ が `-`。シェルの Ctrl+Z と Ctrl+Shift+Z は前から 1a）。`emoji-input.py` 9 項目 PASS
+- 本物の Claude Code（新しい exe の中・窓なし・pyte で入力欄を読む・Enter は送らない・`WORKLOG_OFF=1`）:
+
+| 操作 | v0.1.75 | v0.1.74 |
+|---|---|---|
+| `alpha bravo` と打つ | `alpha bravo` | `alpha bravo` |
+| Backspace ×6 | `alpha` | `alpha` |
+| Ctrl+Z | `alpha bravo` | `alpha`（何も起きない） |
+| Ctrl+A → Ctrl+K | （空） | （空） |
+| Ctrl+Z | `alpha bravo` | （空のまま） |
+| ` charlie` と打つ | ` charliealpha bravo`（戻した後のカーソルは行頭） | ` charlie` |
+| Ctrl+Shift+-（Ctrl+_） | `alpha bravo` | ` charlie-` |
+| 0x1f | （空・もう 1 つ前） | ` charlie--` |
+
+### 知っておくこと
+- Claude Code は約 1 秒以内に続いた変更を 1 つの「元に戻す」にまとめる。0.9 秒おきに打った時は、Backspace ×6 のあとの Ctrl+Z で打つ前（空）まで戻った。人が打つ速さなら 1 手ずつ戻る
+- 元に戻したあとのカーソルは行頭に来ることがある（Claude Code の動き）
+- 効くのは、新しい版で開いた窓だけ
+- ゆうさんの Windows Terminal の settings.json は Ctrl+Shift+Z を `User.TogglePaneZoom` に使っているので、Ctrl+Shift+Z は ccnest まで届かない（今回は変えない）。同じ settings.json に Ctrl+Z・Ctrl+Shift+- の割り当ては無い
+
+---
+
 ## 2026-12-16 — グループの見出しは「▾」を押したときだけ開閉する（v0.1.74）
 
 ブランチ: `feature/fold-mark-only`（main `b1e4362`＝v0.1.73 から）
