@@ -1209,7 +1209,9 @@ fn handle_key(app: &mut App, key: KeyEvent, pane_rects: &HashMap<PaneId, Rect>) 
                         .map(|g| g.screen().application_cursor())
                 })
                 .unwrap_or(false);
-            let bytes = key_to_bytes(&key, app_cursor);
+            // Claude が動いているペインか (Ctrl+Z を「元に戻す」にするか)。
+            let claude_running = app.panes.get(&focused_id).is_some_and(|p| p.claude_running);
+            let bytes = pane_key_bytes(&key, app_cursor, claude_running);
             if !bytes.is_empty() {
                 if let Some(pane) = app.panes.get(&focused_id) {
                     pane.scroll_to_bottom();
@@ -3833,6 +3835,10 @@ fn key_to_bytes(key: &KeyEvent, app_cursor: bool) -> Vec<u8> {
                 let lower = c.to_ascii_lowercase();
                 if lower.is_ascii_alphabetic() {
                     buf.push((lower as u8) - b'a' + 1);
+                } else if let Some(b) = ctrl_symbol_byte(c, shift).filter(|_| !alt) {
+                    // Ctrl＋記号は標準の制御文字 (Ctrl+_ = 0x1f)。Alt 付き (AltGr で
+                    // 打った記号を含む) は今までどおり ESC＋文字。
+                    buf.push(b);
                 } else {
                     buf.extend_from_slice(c.to_string().as_bytes());
                 }
@@ -3895,6 +3901,54 @@ fn key_to_bytes(key: &KeyEvent, app_cursor: bool) -> Vec<u8> {
         _ => {}
     }
     buf
+}
+
+/// Claude Code の「元に戻す」(chat:undo) の既定のキー Ctrl+_ が送る制御文字。
+const CLAUDE_UNDO: u8 = 0x1f;
+
+/// 純粋関数: フォーカス中のペインへ送るバイト列 (v0.1.75)。`key_to_bytes` に、
+/// ペインの中身で変わる物を足す: Claude が動いているペイン (`claude_running`) では
+/// Ctrl+Z を Claude Code の「元に戻す」(0x1f) にする (Claude Code は 0x1a では
+/// 何もしない。2026-12-16 に Claude Code 2.1.348 で確認)。シェルのペインには
+/// 今までどおり 0x1a。Ctrl+Shift+Z と Alt 付きは変えない。
+fn pane_key_bytes(key: &KeyEvent, app_cursor: bool, claude_running: bool) -> Vec<u8> {
+    if claude_running && is_plain_ctrl_z(key) {
+        return vec![CLAUDE_UNDO];
+    }
+    key_to_bytes(key, app_cursor)
+}
+
+/// Shift・Alt の付かない Ctrl+Z か。CapsLock が点いていると crossterm は
+/// `Char('Z')` + CONTROL (SHIFT なし) で渡すので、大文字も同じに扱う。
+fn is_plain_ctrl_z(k: &KeyEvent) -> bool {
+    k.modifiers.contains(KeyModifiers::CONTROL)
+        && !k
+            .modifiers
+            .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
+        && matches!(k.code, KeyCode::Char('z') | KeyCode::Char('Z'))
+}
+
+/// 純粋関数: Ctrl＋記号 (英字以外) を Windows の標準の制御文字にする (v0.1.75)。
+/// `c` は crossterm が渡す文字 = その配列で Shift なしに出る文字 (制御文字を
+/// 生むキーでは crossterm が元の文字を引き直す)。Windows の英語・日本語配列が
+/// Ctrl (と Shift) で生む制御文字だけを返し、それ以外は None (今までどおり
+/// 文字のまま送る)。2026-12-16 に ConPTY へ 0x1c〜0x1f を書いて形を実測した。
+/// - Ctrl+[ → ESC (0x1b)、Ctrl+\ (日本語配列の ¥ と ろ も) → 0x1c、Ctrl+] → 0x1d
+/// - Ctrl+Shift+6 (= Ctrl+^) → 0x1e
+/// - Ctrl+Shift+- (= Ctrl+_。ConPTY は 0x1f をこの形で渡す) と Ctrl+_ → 0x1f
+///
+/// Ctrl+- (Shift なし)・Ctrl+@・日本語配列の Ctrl+^・Ctrl+/・Ctrl+Space は、
+/// Windows の配列では制御文字にならない (または決めかねる) ので変えない。
+/// Ctrl＋数字は ccnest の割り当て (Ctrl+1..5) があるので、Shift 付きの 6 だけ。
+fn ctrl_symbol_byte(c: char, shift: bool) -> Option<u8> {
+    match (c, shift) {
+        ('[', false) => Some(0x1b),
+        ('\\', false) => Some(0x1c),
+        (']', false) => Some(0x1d),
+        ('6', true) => Some(0x1e),
+        ('-', true) | ('_', _) => Some(0x1f),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -6271,6 +6325,121 @@ mod tests {
         assert_eq!(key_to_bytes(&plain(KeyCode::PageUp), false), b"\x1b[5~");
     }
 
+    fn ctrl_key(c: char, extra: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL | extra)
+    }
+
+    /// v0.1.75: Ctrl＋記号は Windows の標準の制御文字にする。形は crossterm が
+    /// 実際に渡してくる物 (2026-12-16 に自前の ConPTY で実測・日本語配列):
+    /// 0x1f を書くと `Char('-')` + CONTROL|SHIFT (Ctrl+Shift+- と同じ)、0x1c は
+    /// `Char('\\')` + CONTROL、0x1d は `Char(']')` + CONTROL、0x1e は
+    /// `Char('6')` + CONTROL|SHIFT。今までは記号の文字のまま送っていた
+    /// (Ctrl+_ で入力欄に「-」が打たれた)。
+    #[test]
+    fn key_to_bytes_ctrl_symbols_are_the_standard_control_codes() {
+        let s = KeyModifiers::SHIFT;
+        let n = KeyModifiers::NONE;
+        for (k, want, what) in [
+            (ctrl_key('-', s), 0x1f, "Ctrl+Shift+- (= Ctrl+_)"),
+            (ctrl_key('_', n), 0x1f, "Ctrl+_"),
+            (ctrl_key('_', s), 0x1f, "Ctrl+Shift+_"),
+            (ctrl_key('[', n), 0x1b, "Ctrl+["),
+            (ctrl_key('\\', n), 0x1c, "Ctrl+\\"),
+            (ctrl_key(']', n), 0x1d, "Ctrl+]"),
+            (ctrl_key('6', s), 0x1e, "Ctrl+Shift+6 (= Ctrl+^)"),
+        ] {
+            assert_eq!(key_to_bytes(&k, false), vec![want], "{what}");
+            assert_eq!(key_to_bytes(&k, true), vec![want], "{what}");
+        }
+    }
+
+    /// Windows の配列で Ctrl を足しても制御文字にならない組み合わせ・決めかねる物は
+    /// 今までどおり文字のまま。Alt 付き (AltGr = Ctrl+Alt を含む) も今までどおり
+    /// ESC＋文字。Ctrl＋英字も変えない。
+    #[test]
+    fn key_to_bytes_other_ctrl_symbols_unchanged() {
+        let s = KeyModifiers::SHIFT;
+        let n = KeyModifiers::NONE;
+        let a = KeyModifiers::ALT;
+        for (k, want) in [
+            (ctrl_key('-', n), b"-".to_vec()),
+            (ctrl_key('@', n), b"@".to_vec()),
+            (ctrl_key('^', n), b"^".to_vec()),
+            (ctrl_key('/', n), b"/".to_vec()),
+            (ctrl_key(' ', n), b" ".to_vec()),
+            (ctrl_key('\\', s), b"\\".to_vec()),
+            (ctrl_key('[', s), b"[".to_vec()),
+            (ctrl_key('6', n), b"6".to_vec()),
+            (ctrl_key('[', a), b"\x1b[".to_vec()),
+            (ctrl_key('-', s | a), b"\x1b-".to_vec()),
+            (ctrl_key('z', n), vec![0x1a]),
+            (ctrl_key('Z', s), vec![0x1a]),
+            (ctrl_key('a', n), vec![0x01]),
+        ] {
+            assert_eq!(key_to_bytes(&k, false), want, "{k:?}");
+        }
+    }
+
+    /// v0.1.75: Claude が動いているペインでは Ctrl+Z を Claude Code の
+    /// 「元に戻す」(chat:undo の既定のキー Ctrl+_ = 0x1f) にする。シェルのペイン
+    /// (cmd・Ctrl+C 2 連打でシェルにしたペイン) には今までどおり 0x1a。
+    /// Ctrl+Shift+Z と Alt 付きは変えない。
+    #[test]
+    fn ctrl_z_is_undo_only_in_a_claude_pane() {
+        let n = KeyModifiers::NONE;
+        // CapsLock が点いていると crossterm は Char('Z') + CONTROL (SHIFT なし) で渡す。
+        for c in ['z', 'Z'] {
+            assert_eq!(
+                pane_key_bytes(&ctrl_key(c, n), false, true),
+                vec![0x1f],
+                "{c}"
+            );
+            assert_eq!(
+                pane_key_bytes(&ctrl_key(c, n), false, false),
+                vec![0x1a],
+                "{c}"
+            );
+        }
+        let shift_z = ctrl_key('Z', KeyModifiers::SHIFT);
+        assert_eq!(pane_key_bytes(&shift_z, false, true), vec![0x1a]);
+        let alt_z = ctrl_key('z', KeyModifiers::ALT);
+        assert_eq!(pane_key_bytes(&alt_z, false, true), vec![0x1b, 0x1a]);
+        assert_eq!(
+            pane_key_bytes(&plain(KeyCode::Char('z')), false, true),
+            b"z".to_vec()
+        );
+        // Ctrl+_ はどちらのペインでも 0x1f。ほかのキーは key_to_bytes と同じ。
+        let undo = ctrl_key('-', KeyModifiers::SHIFT);
+        for claude in [true, false] {
+            assert_eq!(pane_key_bytes(&undo, false, claude), vec![0x1f]);
+            assert_eq!(
+                pane_key_bytes(&plain(KeyCode::Left), true, claude),
+                b"\x1bOD".to_vec()
+            );
+            assert_eq!(pane_key_bytes(&ctrl_key('a', n), false, claude), vec![0x01]);
+        }
+    }
+
+    /// タブ名の入力中の Ctrl+Z・Ctrl+_ は名前を変えず、入力も終えない
+    /// (handle_key は名前の入力中のキーを全部 handle_rename_key へ回すので、
+    /// ペインへは届かない)。
+    #[test]
+    fn rename_ignores_ctrl_z_and_ctrl_underscore() {
+        let mut buf = "ccnest".to_string();
+        let mut fresh = false;
+        for k in [
+            ctrl_key('z', KeyModifiers::NONE),
+            ctrl_key('-', KeyModifiers::SHIFT),
+        ] {
+            assert_eq!(
+                rename_key(&mut buf, &mut fresh, &k),
+                RenameOutcome::Editing,
+                "{k:?}"
+            );
+        }
+        assert_eq!(buf, "ccnest");
+    }
+
     #[test]
     fn format_trace_line_summarizes_batch() {
         let evs = vec![
@@ -6942,3 +7111,12 @@ mod fold_mark_tests {
 //                        happen only on the mark. Tests: on_fold_mark and fold_mark_tests
 //                        (handle_mouse: mark and space fold / open, name and right side do
 //                        nothing and keep the selection).
+// ver0.39 - 2026-12-16 - v0.1.75: Ctrl+Z is Claude Code's undo in a Claude pane. The
+//                        PassThrough branch of handle_key sends pane_key_bytes(key,
+//                        app_cursor, pane.claude_running): Ctrl+Z without Shift / Alt
+//                        (is_plain_ctrl_z, 'z' or 'Z') becomes CLAUDE_UNDO = 0x1f where
+//                        claude runs, 0x1a stays for shell panes. key_to_bytes maps Ctrl +
+//                        symbol to the Windows control code (ctrl_symbol_byte, not with Alt):
+//                        Ctrl+[ 0x1b, Ctrl+\ 0x1c, Ctrl+] 0x1d, Ctrl+Shift+6 0x1e,
+//                        Ctrl+Shift+- / Ctrl+_ 0x1f (crossterm hands 0x1f over as
+//                        Char('-') + CONTROL|SHIFT, which used to type "-"). Others unchanged.
