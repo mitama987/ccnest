@@ -492,6 +492,11 @@ pub struct App {
     /// マウスドラッグで作られた画面テキスト選択範囲。選択がある状態で Ctrl+C を
     /// 押すとクリップボードへコピーされる。
     pub selection: Option<Selection>,
+    /// 入力欄で反転させた所を消している途中 (v0.1.76・`crate::cut`)。
+    /// イベントループが毎周 `step` を進める。
+    pub cut_job: Option<crate::cut::CutJob>,
+    /// 切り取りの途中に届いたキー・貼り付け。終わってから順に流す (順番を保つ)。
+    pub cut_held: Vec<crate::cut::Held>,
     /// 直近の左クリックの (押下時刻, ペイン, ペイン内 row)。閾値内に同じペインの
     /// 同じ行で再クリックされたらダブルクリックと判定し、その行を全選択する。
     pub last_left_click: Option<(Instant, PaneId, u16)>,
@@ -918,6 +923,8 @@ impl App {
             last_ctrl_c: None,
             last_quit_press: None,
             selection: None,
+            cut_job: None,
+            cut_held: Vec::new(),
             last_left_click: None,
             click_anchor: None,
             last_wheel_at: None,
@@ -995,6 +1002,8 @@ impl App {
             last_ctrl_c: None,
             last_quit_press: None,
             selection: None,
+            cut_job: None,
+            cut_held: Vec::new(),
             last_left_click: None,
             click_anchor: None,
             last_wheel_at: None,
@@ -4075,3 +4084,5 @@ mod tests {
 //                        tab_menu_items (「Orchestrator にする」/「Orchestrator を外す」) and
 //                        parent_notice (「タブ「…」を Orchestrator にしました」 etc.). Inner names
 //                        (parent, SetParent, tab-parent.json) are unchanged.
+// ver0.37 - 2026-12-16 - v0.1.76: App.cut_job (a running selection cut, crate::cut) and
+//                        App.cut_held (keys / pastes held while it runs).

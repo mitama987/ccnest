@@ -2,6 +2,7 @@ pub mod ancestry;
 pub mod app;
 pub mod claude;
 pub mod cli;
+pub mod cut;
 pub mod event;
 pub mod keymap;
 pub mod mouse;
