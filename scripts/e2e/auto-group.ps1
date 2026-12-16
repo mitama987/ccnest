@@ -25,6 +25,13 @@
 #  R.  a failed (empty) answer is asked again after the wait (retry 6 s): hotel gets '' first,
 #      then 'Retry' -> under 'Retry', by ai, asked exactly twice
 #  C.  CCNEST_AUTO_GROUP=off: two named sessions -> no call at all, no entry, no "regroup" item
+#  V.  (v0.1.77) the provider settings in settings.json's env reach the call. CLAUDE_CONFIG_DIR
+#      points to a temp folder whose settings.json env has CLAUDE_CODE_USE_VERTEX = "1" (and a
+#      key that is not a provider setting). For the new tabs india / juliet the fake says
+#      "Not logged in" with exit code 1 unless CLAUDE_CODE_USE_VERTEX=1 reached it, else it
+#      answers 'Vertex'. With the mark: india -> under 'Vertex' (by ai), the other key is not
+#      passed. A settings.json without the mark: juliet is asked once, gets no entry and stays
+#      ungrouped. Run with -Exe <v0.1.76> to see the bug: india stays ungrouped there.
 param(
   [string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\ccnest.exe')
 )
@@ -39,6 +46,7 @@ New-Item -ItemType Directory -Force $work | Out-Null
 $groupsFile = Join-Path $work 'tab-groups.json'
 $callsFile = Join-Path $work 'haiku-calls.txt'
 $inputsFile = Join-Path $work 'haiku-inputs.txt'
+$envFile = Join-Path $work 'haiku-env.txt'
 $screenFile = Join-Path $work 'screen.txt'
 
 # Fake claude for the panes: just waits (the tab name comes from the session log).
@@ -53,10 +61,11 @@ Set-Content $fakePs @(
   '[Console]::InputEncoding = [Text.Encoding]::UTF8',
   '$in = [Console]::In.ReadToEnd()',
   '$tab = "?"',
-  'foreach ($t in @("alpha", "bravo", "cc", "delta", "echo", "foxtrot", "golf", "hotel")) { if ($in -match "(?m): $t\r?$") { $tab = $t } }',
+  'foreach ($t in @("alpha", "bravo", "cc", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet")) { if ($in -match "(?m): $t\r?$") { $tab = $t } }',
   "`$seen = if (Test-Path '$callsFile') { @(Get-Content '$callsFile' -Encoding UTF8 | Where-Object { `$_ -eq `$tab }).Count } else { 0 }",
   "Add-Content -Path '$callsFile' -Value `$tab -Encoding UTF8",
   "Add-Content -Path '$inputsFile' -Value ('=== ' + `$tab + [Environment]::NewLine + `$in) -Encoding UTF8",
+  "if (`$tab -in @('india', 'juliet')) { Add-Content -Path '$envFile' -Value (`$tab + ' vertex=' + `$env:CLAUDE_CODE_USE_VERTEX + ' other=' + `$env:E2E_NOT_A_PROVIDER_KEY) -Encoding UTF8; if (`$env:CLAUDE_CODE_USE_VERTEX -ne '1') { 'Not logged in - Please run /login'; exit 1 }; 'Vertex'; exit 0 }",
   'switch ($tab) { "alpha" { "Spike" } "bravo" { "SPIKE" } "cc" { "" } "delta" { "spike" } "hotel" { if ($seen -eq 0) { "" } else { "Retry" } } default { "WRONG-$tab" } }'
 ) -Encoding ASCII
 Set-Content (Join-Path $binDir 'claude.cmd') @('@echo off', "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$fakePs`"") -Encoding ASCII
@@ -83,9 +92,10 @@ foreach ($n in @('alpha', 'bravo', 'cc', 'delta', 'echo')) { $ids[$n] = New-Sess
 $seed = '{"' + $ids.delta + '":{"group":"dance","by":"user","at":1},"' + $ids.echo + '":{"group":"","by":"user","at":1}}'
 [IO.File]::WriteAllText($groupsFile, $seed, $utf8)
 
-function Write-Run($file, $names, $autoOff, $retrySec = 600) {
+function Write-Run($file, $names, $autoOff, $retrySec = 600, $configDir = $null) {
   $lines = @('@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_UI_PREFS=%TEMP%\ccnest-e2e-ui-%RANDOM%.json', 'set CCNEST_TAB_PARENT=%TEMP%\ccnest-e2e-parent-%RANDOM%.json', 'set CCNEST_USAGE=off', "set CCNEST_AUTO_GROUP_RETRY_SEC=$retrySec")
   if ($autoOff) { $lines += 'set CCNEST_AUTO_GROUP=off' }
+  if ($configDir) { $lines += "set CLAUDE_CONFIG_DIR=$configDir" }
   $resume = ($names | ForEach-Object { "--resume $($ids[$_])" }) -join ' '
   $lines += @("set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$(Join-Path $work 'tab-holds.json')", "set CCNEST_TAB_GROUPS=$groupsFile", "set CCNEST_CLAUDE_BIN=$shim", "set `"PATH=$binDir;%PATH%`"", "`"$exe`" `"$work`" $resume")
   Set-Content $file $lines -Encoding ASCII
@@ -139,6 +149,8 @@ function GroupOf($rows, $name) { $r = RowNamed $rows $name; if ($r -lt 0) { retu
 function DumpSide($rows) { for ($r = 2; $r -lt $rows.Count; $r++) { if ($rows[$r].Side) { "   [$r] " + $rows[$r].Side } } }
 function Entry($id) { if (Test-Path $groupsFile) { (Get-Content $groupsFile -Raw -Encoding UTF8 | ConvertFrom-Json).$id } else { $null } }
 function Calls { if (Test-Path $callsFile) { @(Get-Content $callsFile -Encoding UTF8 | Where-Object { $_ }) } else { @() } }
+# What the fake saw for tab $t (scene V): lines "<tab> vertex=<CLAUDE_CODE_USE_VERTEX> other=<...>".
+function EnvSeen($t) { if (Test-Path $envFile) { @(Get-Content $envFile -Encoding UTF8 | Where-Object { $_ -like "$t *" }) } else { @() } }
 
 function Start-Cc($runFile) {
   $before = @(Get-Process ccnest -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
@@ -269,6 +281,43 @@ try {
   }
   Stop-Cc $h; $h = $null
 
+  "V. the provider settings in settings.json's env reach the call (CLAUDE_CONFIG_DIR = a temp folder)"
+  $cfgOn = Join-Path $work 'config-vertex'; $cfgOff = Join-Path $work 'config-plain'
+  New-Item -ItemType Directory -Force $cfgOn, $cfgOff | Out-Null
+  [IO.File]::WriteAllText((Join-Path $cfgOn 'settings.json'), '{"env":{"CLAUDE_CODE_USE_VERTEX":"1","E2E_NOT_A_PROVIDER_KEY":"1"},"hooks":{}}', $utf8)
+  [IO.File]::WriteAllText((Join-Path $cfgOff 'settings.json'), '{"env":{"E2E_NOT_A_PROVIDER_KEY":"1"},"hooks":{}}', $utf8)
+
+  "V1. settings.json with CLAUDE_CODE_USE_VERTEX = 1 -> india under 'Vertex'"
+  $ids['india'] = New-Session 'india'
+  $runV = Join-Path $work 'runVertex.cmd'; Write-Run $runV @('india') $false 600 $cfgOn
+  $h = Start-Cc $runV
+  $s = Wait-For $h.Cc 45 { param($x) (GroupOf $x 'india') -eq 'Vertex' }
+  DumpSide $s
+  "   the fake saw: $((EnvSeen 'india') -join ' / ')"
+  Check ((GroupOf $s 'india') -eq 'Vertex') "india is under 'Vertex' (the mark in settings.json reached the call)"
+  Start-Sleep -Seconds 1
+  $ei = Entry $ids.india
+  Check ($ei.group -ceq 'Vertex' -and $ei.by -eq 'ai') "india: Vertex by ai ($($ei.group) / $($ei.by))"
+  Check (@(EnvSeen 'india').Count -ge 1 -and @(EnvSeen 'india' | Where-Object { $_ -match ' other=\S' }).Count -eq 0) "the key that is not a provider setting was not passed"
+  Stop-Cc $h; $h = $null
+
+  "V2. settings.json without the mark -> juliet is asked once, says Not logged in, no group"
+  $ids['juliet'] = New-Session 'juliet'
+  $runP = Join-Path $work 'runPlain.cmd'; Write-Run $runP @('juliet') $false 600 $cfgOff
+  $h = Start-Cc $runP
+  $deadline = (Get-Date).AddSeconds(40)
+  while (@(Calls | Where-Object { $_ -eq 'juliet' }).Count -lt 1 -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
+  Start-Sleep -Seconds 3
+  $s = Send $h.Cc 'sleep:200'
+  DumpSide $s
+  "   the fake saw: $((EnvSeen 'juliet') -join ' / ')"
+  $jc = @(Calls | Where-Object { $_ -eq 'juliet' }).Count
+  Check ($jc -eq 1) "juliet asked once (calls for juliet: $jc)"
+  Check (@(EnvSeen 'juliet' | Where-Object { $_ -match 'vertex=1' }).Count -eq 0) "CLAUDE_CODE_USE_VERTEX did not reach the fake"
+  Check ($null -eq (Entry $ids.juliet)) "juliet: no entry"
+  Check ((RowNamed $s 'juliet') -ge 0 -and (GroupOf $s 'juliet') -in @('', $UNGROUPED)) "juliet has a row and no group header above it"
+  Stop-Cc $h; $h = $null
+
   if ($fails -eq 0) { "PASS" } else { "FAIL ($fails)" }
 } finally {
   Stop-Cc $h
@@ -290,3 +339,9 @@ try {
 #                       (CCNEST_AUTO_GROUP_RETRY_SEC=6; hotel gets '' then 'Retry', asked
 #                       exactly twice). The other scenes run with a 600 s wait, so "cc is
 #                       not asked again" still holds there.
+# ver0.3 - 2026-12-16 - Scene V (v0.1.77): CLAUDE_CONFIG_DIR -> a temp settings.json whose
+#                       env has CLAUDE_CODE_USE_VERTEX = "1". The fake says "Not logged in"
+#                       (exit 1) for india / juliet unless the mark reached it. With the
+#                       mark india goes under 'Vertex' (by ai) and a non-provider key is not
+#                       passed; without it juliet is asked once and gets no group. Write-Run
+#                       takes an optional config dir. The other scenes are unchanged.
