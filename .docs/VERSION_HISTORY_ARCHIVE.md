@@ -5,6 +5,45 @@
 
 ---
 
+## 2026-12-16 — Vertex の環境で日本語タブ名・自動グループが付かないのを直す（v0.1.77）
+
+ブランチ: `fix/haiku-provider-env`（main `dab1b20`＝v0.1.76 から）
+
+### 背景
+ゆうさん「ccnest って自動でセッションの内容をグルーピングしないのはなぜ？」。Vertex を使う別の PC（Claude Code を Vertex AI で使用）で、v0.1.65 以降も一度もグループが付いておらず、タブ名も英語の kebab-case のままだった。`%APPDATA%\ccnest\tab-groups.json` も `jp-titles.json` も作られていない＝裏の `claude -p --model haiku` が毎回失敗していた。その PC には Rust が無いので、原因の調べと差分（未コンパイル・未テスト）をそちらで作り、このPCで仕上げた。
+
+### 原因（Vertex を使う別の PC で実測）
+- Vertex の設定（`CLAUDE_CODE_USE_VERTEX=1`・`CLOUD_ML_REGION`・`ANTHROPIC_VERTEX_PROJECT_ID`・`ANTHROPIC_DEFAULT_HAIKU_MODEL`）は `~/.claude/settings.json` の `env` にだけあり、Windows の環境変数には無い
+- `haiku.rs` の `run()` は `--setting-sources ""` で settings.json を読ませず、さらに `should_strip_env` で `CLAUDE*` を消していた → 子は Vertex を知らずに Anthropic へ直接ログインしようとする
+- ccnest と同じ引数・同じ環境変数の消し方で呼ぶと `Not logged in · Please run /login`、`CLAUDE_CODE_USE_VERTEX=1` を足すと `OK`
+- `claude.cmd`（npm のシム）経由であることは無関係（文面に改行が無いので 1 つの引数で渡せている）
+
+### 変更
+- `src/claude/haiku.rs`:
+  - `is_provider_env`: プロバイダとモデルを決める環境変数（`CLAUDE_CODE_USE_VERTEX`／`_BEDROCK`／`_FOUNDRY`・`CLAUDE_CODE_SKIP_*_AUTH`・`ANTHROPIC_*`・`CLOUD_ML_REGION`・`VERTEX_REGION_*`・`AWS_REGION`／`AWS_PROFILE`）
+  - `settings_path`／`provider_env_from_settings`: `$CLAUDE_CONFIG_DIR`（無ければ `~/.claude`）の settings.json の `env` から上のキーだけを拾う（数・真偽は文字に、null は渡さない、BOM 可、無い・壊れているときは空）
+  - `Haiku::from_env` で起動時に 1 回読み、`spawn`→`run` に渡す。`run` は親の印を消したあとに `cmd.env` で入れる（settings.json の値が勝つ）
+  - `should_strip_env` は `is_provider_env` に当たるキーを消さない（Windows の環境変数に `CLAUDE_CODE_USE_VERTEX` を置いている環境も、今までは消していた）
+  - hooks・permissions・CLAUDE.md・MCP は今までどおり読ませない（`--setting-sources ""` はそのまま）
+- テスト: `keeps_provider_selection_env`・`provider_env_is_read_from_settings_env`・`provider_env_accepts_numbers_bools_and_bom`・`provider_env_is_empty_when_settings_are_unusable`・`run_passes_provider_env_to_the_child`（Windows のみ。偽の `claude.cmd` が受け取った環境変数を echo する）
+- `scripts/e2e/auto-group.ps1` に場面 V: `CLAUDE_CONFIG_DIR` を一時フォルダに向け、その settings.json の `env` に `CLAUDE_CODE_USE_VERTEX` = "1"（と、プロバイダの設定でないキー）を書く。偽の claude は新しいタブ（india／juliet）のときだけ、印が届かなければ `Not logged in`・終了コード 1、届けば `Vertex` を返す。V1 印あり → india が `Vertex`（by ai）の下・ほかのキーは届かない／V2 印なし → juliet は 1 回聞かれ、グループも記録も付かない。`Write-Run` に設定フォルダの引数（省略可）を足しただけで、今までの場面は変えていない
+- `README.md`: 日本語タブ名の節に一段落（Bedrock／Foundry は「渡すが未確認」）と ver0.1.77 の行。`Cargo.toml`／`Cargo.lock` を 0.1.77
+
+### 確かめたこと
+- 単体: テスト 5 本を先に入れ、コンパイルエラー（`provider_env_from_settings` が無い 6 か所・`run` と `spawn` の引数の数）を見てから直した。`claude::haiku` 9 件 PASS。`cargo test --all` は lib 841 passed（1 ignored）＋結合 9 passed。`cargo fmt --check`・clippy `-D warnings`・release ビルド通過
+- E2E（窓なし・偽の claude）: `auto-group.ps1`
+  - v0.1.76 の exe: 31 ok／2 FAIL。落ちたのは V1 の 2 項目だけ（偽の claude が見たのは `india vertex= other=`＝印が届かず `Not logged in`）＝不具合の再現
+  - 新しい exe: 33 項目 PASS（V1 は `india vertex=1 other=`・`Vertex` by ai、V2 は juliet が 1 回だけ聞かれて記録なし）
+- 本物の claude: `auto-group-real.ps1`（sonnet の短い 2 ターン＋Haiku）4 項目 PASS（`ccnest`／`ココナラ` の 2 グループが by ai で付いた）。このPCの settings.json の `env` には許可リストに当たるキーが無いので、このPCの動きは変わらない
+- 本物の Vertex での確認はまだ（配布のあと、Vertex を使う別の PC で確かめる）
+
+### 知っておくこと
+- settings.json は ccnest の起動時に 1 回だけ読む。設定を変えたら ccnest を開き直す。効くのは、新しい版で開いた窓だけ
+- 渡すのは許可リストのキーだけ。Vertex／Bedrock の認証情報（`GOOGLE_APPLICATION_CREDENTIALS`・`AWS_ACCESS_KEY_ID` など）やプロキシ（`HTTPS_PROXY`・`NODE_EXTRA_CA_CERTS`）を settings.json の `env` にだけ書いている環境では、まだ失敗しうる（今回は足していない）
+- `apiKeyHelper` など `env` 以外の設定は今までどおり読まない
+
+---
+
 ## 2026-12-16 — 入力欄で反転させた所を Backspace／Delete／Ctrl+X で消す（v0.1.76）
 
 ブランチ: `feature/cut-selection`（main `860e0db`＝v0.1.75 から）
