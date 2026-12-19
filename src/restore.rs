@@ -206,6 +206,16 @@ pub fn plan(
     out
 }
 
+/// `--restore-model`: 開く全セッションをこのモデルで始める (`claude --model`)。
+/// None なら何もしない (claude の既定)。
+pub fn set_model(plan: &mut Plan, model: Option<&str>) {
+    if let Some(m) = model {
+        for spec in &mut plan.specs {
+            spec.model = Some(m.to_string());
+        }
+    }
+}
+
 /// `cwd` の会話ファイル `id` のパス。
 fn log_path(cwd: &Path, id: &Uuid) -> Option<PathBuf> {
     session::session_path(cwd, &id.to_string())
@@ -782,6 +792,30 @@ mod tests {
         assert_eq!(p.skipped[0].reason, SkipReason::AlreadyOpen);
     }
 
+    /// `--restore-model`: 開く全セッション (保留も) にモデルを付ける。None なら付けない。
+    #[test]
+    fn set_model_marks_every_spec() {
+        let s = state(
+            5,
+            r"C:\w",
+            1,
+            vec![tab("a", false, &[id(1)]), tab("b", true, &[id(2)])],
+        );
+        let mut p = plan(
+            &s,
+            &HashSet::new(),
+            |i| *i,
+            |_| true,
+            Some("続き"),
+            |_| None,
+        );
+        set_model(&mut p, None);
+        assert!(p.specs.iter().all(|r| r.model.is_none()));
+        set_model(&mut p, Some("fable"));
+        let models: Vec<Option<&str>> = p.specs.iter().map(|r| r.model.as_deref()).collect();
+        assert_eq!(models, [Some("fable"), Some("fable")]);
+    }
+
     /// id が変わったら保留と名前を写す。保留のタブのセッションは保留にする。
     #[test]
     fn carry_marks_copies_hold_and_name_to_the_new_id() {
@@ -979,3 +1013,5 @@ mod tests {
 //                       never overwrites a group the new id already has).
 // ver0.3 - 2026-12-13 - v0.1.71: the parent tab mark (tab_parent) follows a changed id
 //                       too (carry_parent_at, called from carry_marks).
+// ver0.4 - 2026-12-19 - v0.1.78: set_model gives every reopened session the model of
+//                       `--restore-model` (held ones too; None leaves claude's default).

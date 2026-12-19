@@ -1,5 +1,5 @@
 # Reopen the tabs of a closed window (v0.1.59): `--restore`, `--restore-file`,
-# `--restore-prompt-file`, `--add --restore` and `--closed-windows`.
+# `--restore-prompt-file`, `--restore-model` (v0.1.78), `--add --restore` and `--closed-windows`.
 # Real check with disposable ccnest windows started without a console window (CREATE_NO_WINDOW)
 # and a fake claude (a cmd that logs CCNEST_PID and its arguments, then waits). The lineup files,
 # tab holds and tab names live in a temp folder (CCNEST_WINDOW_STATE_DIR / CCNEST_TAB_HOLDS /
@@ -179,7 +179,7 @@ try {
 
   "1. --restore-file + --restore-prompt-file"
   $list1 = Plant 'w1.json' $proj 60 @(@('tab-a', $false, $a), @('tab-b', $true, $b), @('tab-c', $false, $c))
-  $cc1 = Start-Window "`"$proj`" --restore-file `"$list1`" --restore-prompt-file `"$promptFile`""
+  $cc1 = Start-Window "`"$proj`" --restore-file `"$list1`" --restore-prompt-file `"$promptFile`" --restore-model fable"
   $ok = Wait-Until 15 { (Launched $cc1 $a2).Count -ge 1 -and (Launched $cc1 $c).Count -ge 1 }
   Check $ok "A2 and C were started with claude --resume (within 15 s)"
   Start-Sleep -Seconds 2
@@ -187,6 +187,7 @@ try {
   $la2 = @(Launched $cc1 $a2)[0]; $lc = @(Launched $cc1 $c)[0]
   Check ($la2 -match "--resume $a2\s+--permission-mode\s+acceptEdits" -and $la2.Contains('"' + $prompt + '"')) "A2 (newest id along continued-in) got the prompt and its last mode (acceptEdits)"
   Check ($lc -match "--resume $c\s+--permission-mode\s+plan" -and $lc.Contains('"' + $prompt + '"')) "C got the prompt in the window default mode (no mode in its log)"
+  Check ($la2 -match '--model fable' -and $lc -match '--model fable') "--restore-model fable: A2 and C were started with --model fable"
   Check (@(ShimLines | Where-Object { $_ -match "--resume $a\b" }).Count -eq 0) "the old id A was not opened"
   Check (@(ShimLines | Where-Object { $_ -match $b }).Count -eq 0) "held B did not start claude (opened asleep, no prompt)"
   $s1 = Read-State $cc1
@@ -214,17 +215,19 @@ try {
   Check ((Launched $cc2 $e).Count -eq 0) "E (older list) was not opened"
   Check (@(ShimLines | Where-Object { $_ -match "^$cc2 " -and $_ -match '--resume' }).Count -eq 1) "window 2 opened only F (the running window 1's own newer file was not picked)"
   Check ((Launched $cc2 $f)[0] -notmatch [regex]::Escape($prompt)) "no prompt without --restore-prompt-file"
+  Check (@(Launched $cc2 $f)[0] -notmatch '--model') "no --model without --restore-model"
   Check (-not (Test-Path $listF) -and (Test-Path $listE)) "F's list moved, E's list stays"
 
   "3. --add --to <window 1> --restore"
   $g = G
   Write-Log $proj $g @((Snap $g))
   $listG = Plant 'wG.json' $proj 5 @(@('tab-g', $false, $g), @('tab-a2', $false, $a2))
-  Run @('--add', '--to', $cc1, '--restore')
+  Run @('--add', '--to', $cc1, '--restore', '--restore-model', 'opus')
   Check ($last.Code -eq 0) "exit code 0"
   Check ($last.Out -match $jpAlready) "the reply says A2 is already open"
   $ok = Wait-Until 10 { (Launched $cc1 $g).Count -ge 1 }
   Check $ok "G was added to window 1 (CCNEST_PID $cc1)"
+  Check (@(Launched $cc1 $g)[0] -match '--model opus') "--add --restore-model opus: G was started with --model opus"
   Check ((Launched $cc1 $a2).Count -eq 1) "A2 was not opened twice"
   Check (-not (Test-Path $listG) -and (Test-Path (Join-Path $restoredDir 'wG.json'))) "the list moved to restored\ after the reply"
 

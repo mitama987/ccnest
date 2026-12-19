@@ -53,6 +53,8 @@ pub struct Cli {
     /// `--restore-prompt-file <path>` の文面 ([`normalize_prompt`] 済み)。戻す全タブ
     /// (保留のタブを除く) の最初の一言。
     pub restore_prompt: Option<String>,
+    /// `--restore-model <model>`: 戻す全タブをこのモデルで始める (`claude --model`・v0.1.78)。
+    pub restore_model: Option<String>,
     /// `--closed-windows`: 閉じた窓の一覧を JSON で出して終わる。
     pub closed_windows: bool,
     /// `--list`: 動いている窓のタブの一覧を JSON で出して終わる (v0.1.70)。
@@ -176,6 +178,13 @@ where
             cli.restore_prompt = Some(read_restore_prompt(&value, &read_file)?);
         } else if let Some(value) = arg.strip_prefix("--restore-prompt-file=") {
             cli.restore_prompt = Some(read_restore_prompt(value, &read_file)?);
+        } else if arg == "--restore-model" {
+            let value = it
+                .next()
+                .ok_or_else(|| anyhow!("--restore-model needs <model>"))?;
+            cli.restore_model = Some(check_model("--restore-model", &value)?);
+        } else if let Some(value) = arg.strip_prefix("--restore-model=") {
+            cli.restore_model = Some(check_model("--restore-model", value)?);
         } else if arg == "--closed-windows" {
             cli.closed_windows = true;
         } else if arg == "--list" {
@@ -293,6 +302,7 @@ where
             || cli.cwd.is_some()
             || cli.restoring()
             || cli.restore_prompt.is_some()
+            || cli.restore_model.is_some()
         {
             return Err(anyhow!(
                 "--close cannot be combined with --add / --resume / --restore / --to / a folder (it closes the tab of the pane it is typed in)"
@@ -313,6 +323,11 @@ where
     if cli.restore_prompt.is_some() && !cli.restoring() {
         return Err(anyhow!(
             "--restore-prompt-file is only valid with --restore or --restore-file"
+        ));
+    }
+    if cli.restore_model.is_some() && !cli.restoring() {
+        return Err(anyhow!(
+            "--restore-model is only valid with --restore or --restore-file"
         ));
     }
     if cli.after.is_some() {
@@ -428,19 +443,23 @@ fn set_prompt(
 
 fn set_model(cli: &mut Cli, model: &str) -> Result<()> {
     let spec = last_resume(cli, "--resume-model")?;
+    spec.model = Some(check_model("--resume-model", model)?);
+    Ok(())
+}
+
+/// モデル名 (別名 `fable` / 完全名 `claude-fable-5-1` / `opus[1m]`) を確かめる。`-` 始まりは
+/// claude がオプションと読むので不可。
+fn check_model(option: &str, model: &str) -> Result<String> {
     let model = model.trim();
-    // モデル名 (別名 `fable` / 完全名 `claude-fable-5-1` / `opus[1m]`)。`-` 始まりは
-    // claude がオプションと読むので不可。
     let ok = !model.is_empty()
         && !model.starts_with('-')
         && model
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '[' | ']' | ':'));
     if !ok {
-        return Err(anyhow!("--resume-model: invalid model {model:?}"));
+        return Err(anyhow!("{option}: invalid model {model:?}"));
     }
-    spec.model = Some(model.to_string());
-    Ok(())
+    Ok(model.to_string())
 }
 
 fn set_permission_mode(cli: &mut Cli, mode: &str) -> Result<()> {
@@ -784,6 +803,17 @@ mod tests {
         assert!(cli.add && cli.restore && cli.resumes.is_empty());
         let cli = parse(&["--add", "--restore-file", "a.json"]).unwrap();
         assert!(cli.add && cli.restoring());
+        let cli = parse(&[
+            "--add",
+            "--restore-file",
+            "a.json",
+            "--restore-model",
+            "fable",
+        ])
+        .unwrap();
+        assert_eq!(cli.restore_model.as_deref(), Some("fable"));
+        let cli = parse(&["--restore-model=opus", "--restore"]).unwrap();
+        assert_eq!(cli.restore_model.as_deref(), Some("opus"), "順番は問わない");
         let cli = parse(&["--closed-windows"]).unwrap();
         assert!(cli.closed_windows);
         assert!(!cli.restoring() && !cli.add);
@@ -805,6 +835,15 @@ mod tests {
         assert!(parse_with_file(&["--restore", "--restore-prompt-file", "p.txt"], " \n").is_err());
         assert!(parse(&["--restore", "--restore-prompt-file"]).is_err());
         assert!(parse(&["--restore-file"]).is_err());
+        assert!(
+            parse(&["--restore-model", "fable"]).is_err(),
+            "--restore 無しの --restore-model"
+        );
+        assert!(parse(&["--resume", ID, "--restore-model", "fable"]).is_err());
+        assert!(parse(&["--restore", "--restore-model"]).is_err());
+        assert!(parse(&["--restore", "--restore-model", "--fable"]).is_err());
+        assert!(parse(&["--restore", "--restore-model", "a b"]).is_err());
+        assert!(parse(&["--close", "--restore-model", "fable"]).is_err());
         assert!(parse(&["--restore-file", " "]).is_err());
         assert!(parse(&["--close", "--restore"]).is_err());
         assert!(parse(&["--close", "--restore-file", "a.json"]).is_err());
@@ -1025,6 +1064,9 @@ mod tests {
 //                       <uuid> (--text <text> | --text-file <path>) [--to <pid>]` (Cli.send /
 //                       Cli.send_text; exactly one --session; the file is read here). --session
 //                       is valid with --close or --send; --to with --add, --list or --send.
+// ver0.10 - 2026-12-19 - v0.1.78: `--restore-model <model>` (Cli.restore_model): every tab
+//                       reopened by --restore / --restore-file starts with `claude --model <model>`.
+//                       Only valid with --restore*. Same name check as --resume-model (check_model).
 // ver0.9 - 2026-12-13 - v0.1.71: `--parent [--off] [--session <uuid>]... [--to <pid>]` (Cli.parent /
 //                       Cli.off): make the tab the parent tab (or take the mark off) in a running
 //                       window. Only --off / --session / --to go with it; --off only with --parent.
