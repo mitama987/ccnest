@@ -32,6 +32,13 @@
 #      answers 'Vertex'. With the mark: india -> under 'Vertex' (by ai), the other key is not
 #      passed. A settings.json without the mark: juliet is asked once, gets no entry and stays
 #      ungrouped. Run with -Exe <v0.1.76> to see the bug: india stays ungrouped there.
+#  P.  (v0.1.79) a /resume inside the pane is followed. The tab starts as a NEW session (no
+#      --resume); its fake claude takes its --session-id and appends a line with that id as
+#      the top-level session_id to kilo's existing log (what Claude Code does after /resume:
+#      it goes on writing into the resumed conversation's file, not <pane id>.jsonl). ccnest
+#      must read kilo's log: the row is named kilo (its custom-title) and goes under
+#      'Resumed' (by ai, keyed by the pane's id). Run with -Exe <v0.1.78> to see the bug:
+#      there is no kilo row and no call for kilo.
 param(
   [string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\ccnest.exe')
 )
@@ -61,12 +68,12 @@ Set-Content $fakePs @(
   '[Console]::InputEncoding = [Text.Encoding]::UTF8',
   '$in = [Console]::In.ReadToEnd()',
   '$tab = "?"',
-  'foreach ($t in @("alpha", "bravo", "cc", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet")) { if ($in -match "(?m): $t\r?$") { $tab = $t } }',
+  'foreach ($t in @("alpha", "bravo", "cc", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo")) { if ($in -match "(?m): $t\r?$") { $tab = $t } }',
   "`$seen = if (Test-Path '$callsFile') { @(Get-Content '$callsFile' -Encoding UTF8 | Where-Object { `$_ -eq `$tab }).Count } else { 0 }",
   "Add-Content -Path '$callsFile' -Value `$tab -Encoding UTF8",
   "Add-Content -Path '$inputsFile' -Value ('=== ' + `$tab + [Environment]::NewLine + `$in) -Encoding UTF8",
   "if (`$tab -in @('india', 'juliet')) { Add-Content -Path '$envFile' -Value (`$tab + ' vertex=' + `$env:CLAUDE_CODE_USE_VERTEX + ' other=' + `$env:E2E_NOT_A_PROVIDER_KEY) -Encoding UTF8; if (`$env:CLAUDE_CODE_USE_VERTEX -ne '1') { 'Not logged in - Please run /login'; exit 1 }; 'Vertex'; exit 0 }",
-  'switch ($tab) { "alpha" { "Spike" } "bravo" { "SPIKE" } "cc" { "" } "delta" { "spike" } "hotel" { if ($seen -eq 0) { "" } else { "Retry" } } default { "WRONG-$tab" } }'
+  'switch ($tab) { "alpha" { "Spike" } "bravo" { "SPIKE" } "cc" { "" } "delta" { "spike" } "hotel" { if ($seen -eq 0) { "" } else { "Retry" } } "kilo" { "Resumed" } default { "WRONG-$tab" } }'
 ) -Encoding ASCII
 Set-Content (Join-Path $binDir 'claude.cmd') @('@echo off', "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$fakePs`"") -Encoding ASCII
 
@@ -92,12 +99,12 @@ foreach ($n in @('alpha', 'bravo', 'cc', 'delta', 'echo')) { $ids[$n] = New-Sess
 $seed = '{"' + $ids.delta + '":{"group":"dance","by":"user","at":1},"' + $ids.echo + '":{"group":"","by":"user","at":1}}'
 [IO.File]::WriteAllText($groupsFile, $seed, $utf8)
 
-function Write-Run($file, $names, $autoOff, $retrySec = 600, $configDir = $null) {
+function Write-Run($file, $names, $autoOff, $retrySec = 600, $configDir = $null, $bin = $shim) {
   $lines = @('@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_UI_PREFS=%TEMP%\ccnest-e2e-ui-%RANDOM%.json', 'set CCNEST_TAB_PARENT=%TEMP%\ccnest-e2e-parent-%RANDOM%.json', 'set CCNEST_USAGE=off', "set CCNEST_AUTO_GROUP_RETRY_SEC=$retrySec")
   if ($autoOff) { $lines += 'set CCNEST_AUTO_GROUP=off' }
   if ($configDir) { $lines += "set CLAUDE_CONFIG_DIR=$configDir" }
   $resume = ($names | ForEach-Object { "--resume $($ids[$_])" }) -join ' '
-  $lines += @("set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$(Join-Path $work 'tab-holds.json')", "set CCNEST_TAB_GROUPS=$groupsFile", "set CCNEST_CLAUDE_BIN=$shim", "set `"PATH=$binDir;%PATH%`"", "`"$exe`" `"$work`" $resume")
+  $lines += @("set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$(Join-Path $work 'tab-holds.json')", "set CCNEST_TAB_GROUPS=$groupsFile", "set CCNEST_CLAUDE_BIN=$bin", "set `"PATH=$binDir;%PATH%`"", "`"$exe`" `"$work`" $resume")
   Set-Content $file $lines -Encoding ASCII
 }
 
@@ -318,6 +325,38 @@ try {
   Check ((RowNamed $s 'juliet') -ge 0 -and (GroupOf $s 'juliet') -in @('', $UNGROUPED)) "juliet has a row and no group header above it"
   Stop-Cc $h; $h = $null
 
+  "P. a /resume inside the pane: the new tab's claude writes into kilo's log -> kilo under 'Resumed'"
+  $ids['kilo'] = New-Session 'kilo'
+  $kiloLog = Join-Path $projDir "$($ids.kilo).jsonl"
+  # Fake claude for this scene: like Claude Code after /resume, it appends to kilo's log with its
+  # own --session-id as the top-level session_id (sessionId stays kilo's), then waits.
+  $resumePs = Join-Path $work 'shim-resume.ps1'
+  $paneIdFile = Join-Path $work 'pane-id.txt'
+  Set-Content $resumePs @(
+    '$i = [array]::IndexOf($args, "--session-id"); $sid = if ($i -ge 0) { $args[$i + 1] } else { "none" }',
+    "Set-Content -Path '$paneIdFile' -Value `$sid -Encoding ASCII",
+    "Start-Sleep -Seconds 1",
+    "`$line = '{`"type`":`"assistant`",`"message`":{`"model`":`"claude-opus-5-5`"},`"session_id`":`"' + `$sid + '`",`"sessionId`":`"$($ids.kilo)`"}' + [char]10",
+    "[IO.File]::AppendAllText('$kiloLog', `$line, (New-Object Text.UTF8Encoding `$false))",
+    'Start-Sleep -Seconds 600'
+  ) -Encoding ASCII
+  $shimResume = Join-Path $work 'claude-shim-resume.cmd'
+  Set-Content $shimResume @('@echo off', 'echo SHIM resume', "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$resumePs`" %*") -Encoding ASCII
+  $runR = Join-Path $work 'runResume.cmd'; Write-Run $runR @() $false 600 $null $shimResume
+  $h = Start-Cc $runR
+  $s = Wait-For $h.Cc 50 { param($x) (GroupOf $x 'kilo') -eq 'Resumed' }
+  DumpSide $s
+  $paneId = if (Test-Path $paneIdFile) { (Get-Content $paneIdFile -Raw).Trim() } else { '' }
+  "   pane id: $paneId (kilo's log: $($ids.kilo))"
+  Check ($paneId -match '^[0-9a-f-]{36}$' -and $paneId -ne $ids.kilo) "the tab started as a new session (its own id, not kilo's)"
+  Check ((RowNamed $s 'kilo') -ge 0) "the row is named kilo (kilo's log was read)"
+  Check ((GroupOf $s 'kilo') -eq 'Resumed') "kilo is under 'Resumed'"
+  Start-Sleep -Seconds 1
+  $ep = Entry $paneId
+  Check ($ep.group -ceq 'Resumed' -and $ep.by -eq 'ai') "the pane's id: Resumed by ai ($($ep.group) / $($ep.by))"
+  Check (@(Calls | Where-Object { $_ -eq 'kilo' }).Count -eq 1) "asked once for kilo"
+  Stop-Cc $h; $h = $null
+
   if ($fails -eq 0) { "PASS" } else { "FAIL ($fails)" }
 } finally {
   Stop-Cc $h
@@ -345,3 +384,9 @@ try {
 #                       mark india goes under 'Vertex' (by ai) and a non-provider key is not
 #                       passed; without it juliet is asked once and gets no group. Write-Run
 #                       takes an optional config dir. The other scenes are unchanged.
+# ver0.4 - 2026-12-19 - Scene P (v0.1.79): a /resume inside the pane. A new tab (no --resume)
+#                       whose fake claude appends a line with its --session-id as the
+#                       top-level session_id to kilo's log; the row must be named kilo and go
+#                       under 'Resumed' (by ai, keyed by the pane's id). Write-Run takes an
+#                       optional pane claude (CCNEST_CLAUDE_BIN). The other scenes are
+#                       unchanged.
