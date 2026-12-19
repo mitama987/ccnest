@@ -5,6 +5,42 @@
 
 ---
 
+## 2026-12-19 — ペインの中で /resume したタブに日本語タブ名・自動グループが付かないのを直す（v0.1.79）
+
+ブランチ: `fix/follow-in-pane-resume`（main `2fb766a`＝v0.1.78 から）
+
+### 背景
+ゆうさん「ccnest 更新したけど、まだメニューのグループ化失敗する？」。Vertex を使う別の PC で v0.1.77 に更新後、新しく始めたタブには日本語名と `ccnest` グループ（by ai）が付いた＝v0.1.77 の修正は効いていた。一方、同じ窓のもう 1 本のタブは英語の名前のまま、グループも付かなかった。その PC には Rust が無いので、原因の調べと差分（未コンパイル・未テスト）をそちらで作り、この PC で仕上げた。
+
+### 原因（Vertex を使う別の PC の実データで確認）
+- そのタブは新規セッション（ペインの ID を A とする）として起動し、ペインの中の `/resume` で別の会話 B を開いていた
+- Claude Code は続きを `B.jsonl` に書き、`A.jsonl` は作らない。その行の最上位の `session_id` はペインの ID（A）、`sessionId` は開いた会話の ID（B）
+  - 他の会話ファイルでも同じ形（`--resume` で開いた claude は、自分の新しい ID を `session_id` に書く）
+- ccnest は `<ペインの ID>.jsonl` を読み続けるので、ai-title が読めず名前が決まらない → グループの問い合わせ（名前が決まったタブだけ）も始まらない
+
+### 変更
+- `src/claude/session.rs`
+  - `find_live_log`（純関数）: ペインのプロジェクトのフォルダの `*.jsonl` のうち、ペインの起動（の 2 秒前）より後に書かれたものを新しい順に見て、`<ペインの ID>.jsonl` か、末尾に `"session_id":"<ペインの ID>"` を含むものを返す。`LogScan` に、ファイルごとにどこまで探したか（続きだけ読む・初回は末尾 64 KB）と、ペインのものと分かったファイルを覚える
+  - `SessionTailer::following`: 10 秒ごとに `find_live_log` で探し、違うファイルなら読み先を替えて最初から読む。`SessionTailer::new` は今までどおり替えない。`path()`／`follow_now()`
+- `src/pane/mod.rs`: 新規セッション（`SessionStart::New`）のペインだけ `following`。`--resume` で開いたペインは ID が昔の会話の ID なので、昔の `/resume` の行に当たらないよう追わない
+- テスト（session.rs）: `live_log_is_the_file_the_pane_writes_into_after_resume`・`live_log_skips_files_of_other_panes_and_old_files`・`live_log_takes_the_newest_of_the_panes_files`・`live_log_remembers_a_file_once_it_was_seen_as_the_panes`・`tailer_follows_a_resume_inside_the_pane`・`plain_tailer_never_switches_files`。測るだけの `find_live_log_cost`（`#[ignore]`・`CCNEST_FOLLOW_COST_DIR`、無ければ `~/.claude/projects` の下で `*.jsonl` がいちばん多いフォルダに 2 回当てる）
+- `scripts/e2e/auto-group.ps1` に場面 P: 新規タブの偽 claude が、自分の `--session-id` を `session_id` に入れた行を kilo の会話ファイルに足す → kilo の名前の行ができ、`Resumed`（by ai・ペインの ID で記録）の下に入る。`Write-Run` にペインの claude（`CCNEST_CLAUDE_BIN`）の引数（省略可）を足した
+- `README.md`: 日本語タブ名の節に一段落と ver0.1.79 の行。`Cargo.toml`／`Cargo.lock` を 0.1.79
+
+### 確かめたこと
+- 単体: `cargo fmt --all -- --check`（別の PC で書いたテストの折り返しだけ `cargo fmt --all` で整えた）・`cargo clippy --all-targets -- -D warnings`・`cargo test --all`（lib 848 passed・2 ignored、結合 2／5／2 passed。新しいテスト 6 本を含む）・`cargo build --release` を通した。コンパイルを通すための直しは無かった
+- 重さ（`find_live_log_cost`・この PC の会話 633 本のフォルダ・release）: 1 日以内に書かれた 29 本が対象のとき 1 回目 10.3 ms／2 回目 1.2 ms。633 本すべてを対象にしても 2 回目は 1.05 ms（1 回目は各ファイルの末尾 64 KB を読むので 198 ms）。debug では 47.3／1.03 ms と 1087.5／2.47 ms。実際の対象はペインの起動より後に書かれたファイルだけで、一度読んだ所は読み直さない
+- E2E `auto-group.ps1`（窓なし・偽 claude）: 新しい exe は 38 項目すべて ok で PASS（場面 P: kilo の行ができ `Resumed` の下・ペインの ID に Resumed by ai・kilo の問い合わせ 1 回）。v0.1.78 の exe は 34 ok／FAIL (4)、落ちたのは場面 P の 4 項目だけ（kilo の行が無くタブに名前が付かない・kilo の問い合わせ 0 回）＝不具合の再現
+- この PC（Claude Code 2.1.353）の会話ファイルでも同じ形を確かめた: 新しい順 150 本のうち 147 本に最上位の `session_id` があり、10 本はファイル名と違う ID の行（user／assistant／attachment）を持つ
+- 本物の claude でのペインの中の `/resume` と、Vertex を使う別の PC での確認はまだ
+
+### 知っておくこと
+- 名前・グループ・保留の記録はペインの ID のまま。窓を閉じて `--restore`／Ctrl+Shift+T で開き直すと、ペインの ID（会話ファイルが無い）で開こうとするのは今までどおり（別の課題）
+- 別のフォルダの会話を `/resume` した場合は追わない（同じプロジェクトのフォルダだけ探す）
+- `--resume` で開いたペインの中での `/resume` も追わない
+
+---
+
 ## 2026-12-19 — 閉じた窓を戻すときのモデル指定 `--restore-model`（v0.1.78）
 
 ブランチ: `feature/restore-model`（main `eafe1ea`＝v0.1.77 から）
