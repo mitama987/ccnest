@@ -51,11 +51,12 @@ fn main() -> Result<()> {
     // `--restore` / `--restore-file`: 戻す段取りは raw mode に入る前に決める
     // (名指しの一覧が読めなければ、窓を開く前にエラーで終わる)。
     let restore = if cli.restoring() {
-        let prepared = restore::prepare_launch(
+        let mut prepared = restore::prepare_launch(
             cli.cwd.clone(),
             cli.restore_file.as_deref(),
             cli.restore_prompt.as_deref(),
         )?;
+        restore::set_model(&mut prepared.plan, cli.restore_model.as_deref());
         restore::carry_marks(&prepared.plan, now_secs());
         Some(prepared)
     } else {
@@ -144,11 +145,12 @@ fn send_add(cli: &Cli) -> Result<(String, bool)> {
 /// 送らずに移す)。成功 = 戻す一覧のセッションがすべてその窓 (か動いている別の窓) に
 /// ある。
 fn send_add_restore(cli: &Cli, pid: u32, root: &std::path::Path) -> Result<(String, bool)> {
-    let prepared = restore::prepare_add(
+    let mut prepared = restore::prepare_add(
         pid,
         cli.restore_file.as_deref(),
         cli.restore_prompt.as_deref(),
     )?;
+    restore::set_model(&mut prepared.plan, cli.restore_model.as_deref());
     let plan = &prepared.plan;
     let source = prepared
         .source

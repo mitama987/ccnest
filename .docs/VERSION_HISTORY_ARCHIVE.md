@@ -5,6 +5,26 @@
 
 ---
 
+## 2026-12-19 — 閉じた窓を戻すときのモデル指定 `--restore-model`（v0.1.78）
+
+ブランチ: `feature/restore-model`（main `eafe1ea`＝v0.1.77 から）
+
+### 背景
+ゆうさん「ひらくときは Fable にして。制限かかってたら Opus 5.5 で」（デスクトップの「Claudeセッション（復元だけ）」で戻すタブのモデル）。`--resume` には `--resume-model` があるが、閉じた窓を戻す `--restore`／`--restore-file` にはモデルの口が無かった。
+
+### 変更
+- `src/cli.rs`: `Cli.restore_model`・`--restore-model <model>`／`--restore-model=<model>`。`--restore*` と一緒のときだけ（`--close` とは不可）。名前の確かめは `--resume-model` と共通の `check_model` に切り出した
+- `src/restore.rs`: `set_model(plan, model)`＝戻す全セッション（保留も）に `model` を付ける。None なら何もしない
+- `src/main.rs`: 起動（`prepare_launch`）と `--add`（`prepare_add`）の両方で `set_model`
+- テスト: `restore_options_parse`／`restore_option_errors` に追記・`set_model_marks_every_spec`（単体 843 passed）
+- E2E `scripts/e2e/restore-window.ps1`: 場面 1 に `--restore-model fable`（A2・C が `--model fable`）・場面 2 は付けない（`--model` なし）・場面 3 の `--add` に `--restore-model opus`（G が `--model opus`）→ PASS
+
+### 知っておくこと
+- `--add` は、送る側の CLI で段取り（モデル込み）を作って窓へ送る。受け取る窓は v0.1.46 以降なら `ResumeSpec.model` を読む
+- Fable か Opus かを選ぶのは呼ぶ側（`~/.claude/scripts/claude-sessions-toggle.ps1`）。ccnest は渡された名前を付けるだけ
+
+---
+
 ## 2026-12-16 — Vertex の環境で日本語タブ名・自動グループが付かないのを直す（v0.1.77）
 
 ブランチ: `fix/haiku-provider-env`（main `dab1b20`＝v0.1.76 から）
