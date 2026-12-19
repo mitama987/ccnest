@@ -32,7 +32,9 @@
 - 重さ（`find_live_log_cost`・この PC の会話 633 本のフォルダ・release）: 1 日以内に書かれた 29 本が対象のとき 1 回目 10.3 ms／2 回目 1.2 ms。633 本すべてを対象にしても 2 回目は 1.05 ms（1 回目は各ファイルの末尾 64 KB を読むので 198 ms）。debug では 47.3／1.03 ms と 1087.5／2.47 ms。実際の対象はペインの起動より後に書かれたファイルだけで、一度読んだ所は読み直さない
 - E2E `auto-group.ps1`（窓なし・偽 claude）: 新しい exe は 38 項目すべて ok で PASS（場面 P: kilo の行ができ `Resumed` の下・ペインの ID に Resumed by ai・kilo の問い合わせ 1 回）。v0.1.78 の exe は 34 ok／FAIL (4)、落ちたのは場面 P の 4 項目だけ（kilo の行が無くタブに名前が付かない・kilo の問い合わせ 0 回）＝不具合の再現
 - この PC（Claude Code 2.1.353）の会話ファイルでも同じ形を確かめた: 新しい順 150 本のうち 147 本に最上位の `session_id` があり、10 本はファイル名と違う ID の行（user／assistant／attachment）を持つ
-- 本物の claude でのペインの中の `/resume` と、Vertex を使う別の PC での確認はまだ
+- 本物の claude（2.1.353・sonnet）で、ペインの中の `/resume` を通した（新しい台本 `scripts/e2e/resume-in-pane-real.ps1`・窓なし。使い捨ての ccnest #1 で会話を 1 本作り、ccnest #2 の新規タブで `/resume` → 一覧の 1 本目を Enter → 1 往復）。前提は本物でも同じ: `<ペインの ID>.jsonl` はできず、開いた会話のファイルに、最上位の `session_id` がペインの ID・`sessionId` が開いた会話の ID の行が 4 行（attachment 2・assistant 1・system 1）足された（その会話の元の行の `session_id` は自分の ID）
+- 新しい exe: 返答の 3 秒後に日本語名「メロンパン屋の名前」（ai-title「Melon bread bakery name」から）、6 秒後にペインの ID で `雑務`（by ai）。トレースは `group_ask` → `group_reply` → `group_set`。8 項目すべて ok で PASS。v0.1.78 の exe: 前提の 4 項目は ok、名前・グループ・トレースの 3 項目が 90 秒待っても起きず FAIL (3)（一覧は英語の「Melon bread bakery …」のまま）＝不具合の再現
+- Vertex を使う別の PC での確認はまだ
 
 ### 知っておくこと
 - 名前・グループ・保留の記録はペインの ID のまま。窓を閉じて `--restore`／Ctrl+Shift+T で開き直すと、ペインの ID（会話ファイルが無い）で開こうとするのは今までどおり（別の課題）
