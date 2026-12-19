@@ -131,10 +131,15 @@ impl Pane {
             hooks.clone(),
         )?;
         // claude が起動できなかった (shell フォールバック) ペインは追跡しない。
-        let session = if claude_running {
-            SessionTailer::new(session_path(cwd, &session_id.to_string()))
-        } else {
+        // 新規のセッションは、ペインの中の `/resume` も追う (v0.1.79)。`--resume` で
+        // 開いたペインの ID は昔の会話の ID なので、昔の `/resume` の行に当たらないよう追わない。
+        let path = session_path(cwd, &session_id.to_string());
+        let session = if !claude_running {
             SessionTailer::default()
+        } else if start == SessionStart::New {
+            SessionTailer::following(path, &session_id.to_string())
+        } else {
+            SessionTailer::new(path)
         };
         Ok(Self {
             id,
@@ -413,6 +418,9 @@ mod tests {
 }
 
 // Version History
+// ver0.10 - 2026-12-19 - v0.1.79: a pane started as a new session (SessionStart::New) tracks
+//                        its log with SessionTailer::following, so a /resume inside the pane
+//                        is followed; a pane opened with --resume keeps SessionTailer::new.
 // ver0.9 - 2026-12-16 - write() counts its calls (writes / write_count(), v0.1.76): a
 //                       selection cut (crate::cut) gives up when anything else was
 //                       written to the pane while it moved Claude's caret.

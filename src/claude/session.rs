@@ -1,7 +1,8 @@
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::Result;
 use serde::Deserialize;
@@ -408,6 +409,20 @@ pub struct SessionTailer {
     stamp: Option<(u64, SystemTime)>,
     info: SessionInfo,
     state: SessionState,
+    /// ペインの中の `/resume` を追う ([`SessionTailer::following`])。None = 追わない。
+    follow: Option<Follow>,
+}
+
+/// ペインの中の `/resume` を追うための覚え (v0.1.79)。
+#[derive(Debug)]
+struct Follow {
+    /// ペインの claude の ID (`--session-id` で渡したもの)。
+    id: String,
+    /// これより前に書かれたファイルは見ない (ペインの起動の少し前)。
+    since: SystemTime,
+    /// 次に目印を探しに行く時刻。
+    next: Instant,
+    scan: LogScan,
 }
 
 impl SessionTailer {
@@ -415,6 +430,68 @@ impl SessionTailer {
         Self {
             path,
             ..Default::default()
+        }
+    }
+
+    /// [`SessionTailer::new`] に加えて、ペインの中の `/resume` を追う。
+    ///
+    /// Claude Code はペインの中で `/resume` すると、続きを**開いた会話のファイル**
+    /// (`<開いた ID>.jsonl`) に書き、`<ペインの ID>.jsonl` には書かない。その行の
+    /// 最上位の `session_id` はペインの ID のまま (`sessionId` は開いた会話の ID・
+    /// 2026-12-17 実データ)。そこで [`FOLLOW_EVERY`] ごとに、同じフォルダで
+    /// ペインの起動後に書かれたファイルからペインの ID の目印を探し
+    /// ([`find_live_log`])、見つかればそちらを読む。追わないと ai-title が読めず、
+    /// 日本語のタブ名も自動グループも付かない。
+    pub fn following(path: Option<PathBuf>, session_id: &str) -> Self {
+        let follow = path.as_ref().map(|_| Follow {
+            id: session_id.to_string(),
+            since: SystemTime::now()
+                .checked_sub(FOLLOW_SINCE_SLACK)
+                .unwrap_or(SystemTime::UNIX_EPOCH),
+            next: Instant::now(),
+            scan: LogScan::default(),
+        });
+        Self {
+            path,
+            follow,
+            ..Default::default()
+        }
+    }
+
+    /// 今読んでいる会話ファイル。
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// 次の [`SessionTailer::refresh`] で、間隔を待たずに目印を探す。
+    pub fn follow_now(&mut self) {
+        if let Some(f) = self.follow.as_mut() {
+            f.next = Instant::now();
+        }
+    }
+
+    /// 間隔が来ていれば、ペインが今書いているファイルを探し、違えば読み先を替える
+    /// (最初から読み直す)。
+    fn follow_resume(&mut self) {
+        let (Some(f), Some(cur)) = (self.follow.as_mut(), self.path.as_ref()) else {
+            return;
+        };
+        let now = Instant::now();
+        if now < f.next {
+            return;
+        }
+        f.next = now + FOLLOW_EVERY;
+        let Some(dir) = cur.parent() else {
+            return;
+        };
+        let Some(live) = find_live_log(dir, &f.id, f.since, &mut f.scan) else {
+            return;
+        };
+        if live != *cur {
+            self.path = Some(live);
+            self.offset = 0;
+            self.stamp = None;
+            self.info = SessionInfo::default();
         }
     }
 
@@ -433,6 +510,7 @@ impl SessionTailer {
 
     /// metadata が変化していれば読み直す。2 秒 tick から呼ぶ。
     pub fn refresh(&mut self) {
+        self.follow_resume();
         let Some(path) = self.path.clone() else {
             self.state = SessionState::NoSession;
             return;
@@ -499,6 +577,100 @@ impl SessionTailer {
         }
         Ok(self.offset + complete as u64)
     }
+}
+
+/// ペインの中の `/resume` を追うとき、目印を探しに行く間隔 (2 秒 tick の 5 回に 1 回)。
+const FOLLOW_EVERY: Duration = Duration::from_secs(10);
+/// 目印を探すとき、まだ見ていないファイルの末尾から読む量。目印の `session_id` は
+/// 行の後ろの方にあるので、最後の行の終わりが入れば足りる。
+const FOLLOW_TAIL: u64 = 64 * 1024;
+/// ペインの起動の少し前に書かれたファイルも候補にする (時計の刻みのずれ)。
+const FOLLOW_SINCE_SLACK: Duration = Duration::from_secs(2);
+
+/// [`find_live_log`] の覚え。ファイルごとに「どこまで目印を探したか」と、
+/// 目印が見つかった (ペインが書いた) ファイル。毎回同じところを読み直さない。
+#[derive(Debug, Default)]
+pub struct LogScan {
+    upto: HashMap<PathBuf, u64>,
+    ours: HashSet<PathBuf>,
+}
+
+/// `path` (長さ `len`) のまだ探していない所に、目印のどれかがあるか。
+/// 読むのは前回の続きから (多くても末尾 [`FOLLOW_TAIL`])。
+fn has_marker(path: &Path, len: u64, markers: &[Vec<u8>], scan: &mut LogScan) -> bool {
+    let seen = scan.upto.get(path).copied().unwrap_or(0);
+    // 縮んだ (書き直された) ら最初から。
+    let seen = if seen > len { 0 } else { seen };
+    if seen == len {
+        return false;
+    }
+    let longest = markers.iter().map(|m| m.len() as u64).max().unwrap_or(0);
+    // 前回の終わりをまたぐ目印も拾えるよう、少し戻ってから読む。
+    let start = seen
+        .saturating_sub(longest)
+        .max(len.saturating_sub(FOLLOW_TAIL));
+    let Ok(mut f) = File::open(path) else {
+        return false;
+    };
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return false;
+    }
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    if f.take(len - start).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    scan.upto.insert(path.to_path_buf(), len);
+    markers
+        .iter()
+        .any(|m| !m.is_empty() && buf.windows(m.len()).any(|w| w == m.as_slice()))
+}
+
+/// ペイン (claude の ID `own_id`) が今書いている会話ファイル。`dir` (ペインの
+/// プロジェクトのフォルダ) の `*.jsonl` のうち、`since` より後に書かれたものを
+/// 新しい順に見て、最初に当たったもの:
+/// - `<own_id>.jsonl` (ペインが自分の会話に書いている)
+/// - 最上位の `"session_id":"<own_id>"` を含む (ペインの中で `/resume` した会話)
+///
+/// 他のタブの会話には、その claude の ID しか書かれないので当たらない。
+/// どれも当たらなければ None (読み先はそのまま)。
+pub fn find_live_log(
+    dir: &Path,
+    own_id: &str,
+    since: SystemTime,
+    scan: &mut LogScan,
+) -> Option<PathBuf> {
+    let own_name = format!("{own_id}.jsonl");
+    let markers = [
+        format!("\"session_id\":\"{own_id}\"").into_bytes(),
+        format!("\"session_id\": \"{own_id}\"").into_bytes(),
+    ];
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let modified = meta.modified().ok()?;
+            (modified >= since).then_some((modified, meta.len(), path))
+        })
+        .collect();
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    for (_, len, path) in files {
+        let ours = scan.ours.contains(&path)
+            || path.file_name().and_then(|n| n.to_str()) == Some(own_name.as_str())
+            || has_marker(&path, len, &markers, scan);
+        if ours {
+            scan.ours.insert(path.clone());
+            return Some(path);
+        }
+    }
+    None
 }
 
 /// 閉じた窓のタブを戻すとき (`ccnest --restore`) に会話ファイルの末尾から読む量。
@@ -1194,6 +1366,236 @@ mod tests {
         assert_eq!(t.state(), SessionState::NoSession);
     }
 
+    // ---- ペインの中の /resume に追従 (v0.1.79) ---------------------------------
+
+    const PANE_ID: &str = "11111111-2222-4333-8444-555555555555";
+
+    /// 別の会話を `/resume` したあと、ペインの claude が書く行 (最上位の
+    /// `session_id` がペインの ID、`sessionId` は開いた会話の ID)。実データの形。
+    fn resumed_line(file_id: &str) -> String {
+        format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"model\":\"claude-opus-5-5\"}},\
+             \"session_id\":\"{PANE_ID}\",\"sessionId\":\"{file_id}\"}}\n"
+        )
+    }
+
+    fn write_at(dir: &Path, name: &str, body: &str, mtime: SystemTime) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, body).unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        path
+    }
+
+    fn secs_ago(s: u64) -> SystemTime {
+        SystemTime::now() - std::time::Duration::from_secs(s)
+    }
+
+    #[test]
+    fn live_log_is_the_file_the_pane_writes_into_after_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = write_at(
+            dir.path(),
+            "bbbbbbbb.jsonl",
+            &format!(
+                "{{\"type\":\"user\",\"sessionId\":\"bbbbbbbb\"}}\n{}",
+                resumed_line("bbbbbbbb")
+            ),
+            secs_ago(1),
+        );
+        let mut scan = LogScan::default();
+        assert_eq!(
+            find_live_log(dir.path(), PANE_ID, secs_ago(60), &mut scan),
+            Some(other)
+        );
+    }
+
+    #[test]
+    fn live_log_skips_files_of_other_panes_and_old_files() {
+        let dir = tempfile::tempdir().unwrap();
+        // 他のタブの会話 (いちばん新しいが、ペインの ID が無い)。
+        write_at(
+            dir.path(),
+            "other-tab.jsonl",
+            "{\"type\":\"assistant\",\"session_id\":\"ffffffff\",\"sessionId\":\"ffffffff\"}\n",
+            secs_ago(1),
+        );
+        // ペインが起動する前に書かれた (目印があっても古い)。
+        write_at(
+            dir.path(),
+            "before.jsonl",
+            &resumed_line("before"),
+            secs_ago(600),
+        );
+        let mut scan = LogScan::default();
+        assert_eq!(
+            find_live_log(dir.path(), PANE_ID, secs_ago(60), &mut scan),
+            None
+        );
+
+        let ours = write_at(dir.path(), "ours.jsonl", &resumed_line("ours"), secs_ago(5));
+        assert_eq!(
+            find_live_log(dir.path(), PANE_ID, secs_ago(60), &mut scan),
+            Some(ours)
+        );
+    }
+
+    #[test]
+    fn live_log_takes_the_newest_of_the_panes_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = write_at(
+            dir.path(),
+            &format!("{PANE_ID}.jsonl"),
+            "{\"type\":\"user\"}\n",
+            secs_ago(30),
+        );
+        let resumed = write_at(
+            dir.path(),
+            "resumed.jsonl",
+            &resumed_line("resumed"),
+            secs_ago(2),
+        );
+        let mut scan = LogScan::default();
+        assert_eq!(
+            find_live_log(dir.path(), PANE_ID, secs_ago(60), &mut scan),
+            Some(resumed.clone())
+        );
+        // 自分のファイルに戻って書いた (もう一度 /resume した) ら、そちら。
+        File::options()
+            .write(true)
+            .open(&own)
+            .unwrap()
+            .set_modified(SystemTime::now())
+            .unwrap();
+        assert_eq!(
+            find_live_log(dir.path(), PANE_ID, secs_ago(60), &mut scan),
+            Some(own)
+        );
+    }
+
+    #[test]
+    fn live_log_remembers_a_file_once_it_was_seen_as_the_panes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_at(dir.path(), "r.jsonl", &resumed_line("r"), secs_ago(3));
+        let mut scan = LogScan::default();
+        assert_eq!(
+            find_live_log(dir.path(), PANE_ID, secs_ago(60), &mut scan),
+            Some(path.clone())
+        );
+        // そのあと目印の無い行 (ai-title など) だけが足されても、ペインのファイルのまま。
+        let mut f = File::options().append(true).open(&path).unwrap();
+        f.write_all(&vec![b'x'; 70 * 1024]).unwrap();
+        f.write_all(b"\n{\"type\":\"ai-title\",\"aiTitle\":\"t\"}\n")
+            .unwrap();
+        drop(f);
+        assert_eq!(
+            find_live_log(dir.path(), PANE_ID, secs_ago(60), &mut scan),
+            Some(path)
+        );
+    }
+
+    #[test]
+    fn tailer_follows_a_resume_inside_the_pane() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join(format!("{PANE_ID}.jsonl"));
+        let mut t = SessionTailer::following(Some(own.clone()), PANE_ID);
+        t.refresh();
+        assert_eq!(t.state(), SessionState::NoSession);
+        assert_eq!(t.path(), Some(own.as_path()));
+
+        // ペインの中で /resume → 開いた会話のファイルに書き始める。
+        let resumed = dir.path().join("bbbbbbbb.jsonl");
+        std::fs::write(
+            &resumed,
+            format!(
+                "{{\"type\":\"ai-title\",\"aiTitle\":\"tidy-up-docs\",\"sessionId\":\"bbbbbbbb\"}}\n{}",
+                resumed_line("bbbbbbbb")
+            ),
+        )
+        .unwrap();
+        t.follow_now();
+        t.refresh();
+        assert_eq!(t.path(), Some(resumed.as_path()));
+        assert_eq!(t.state(), SessionState::Ok);
+        assert_eq!(t.info().ai_title.as_deref(), Some("tidy-up-docs"));
+        assert_eq!(t.info().model.as_deref(), Some("claude-opus-5-5"));
+    }
+
+    #[test]
+    fn plain_tailer_never_switches_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join(format!("{PANE_ID}.jsonl"));
+        let mut t = SessionTailer::new(Some(own.clone()));
+        std::fs::write(dir.path().join("x.jsonl"), resumed_line("x")).unwrap();
+        t.refresh();
+        assert_eq!(t.path(), Some(own.as_path()));
+        assert_eq!(t.state(), SessionState::NoSession);
+    }
+
+    /// 測るだけ (`cargo test find_live_log_cost -- --ignored --nocapture`): 実物の会話の
+    /// フォルダ (`CCNEST_FOLLOW_COST_DIR`、無ければ `~/.claude/projects` の下で `*.jsonl` が
+    /// いちばん多いフォルダ) に、どこにも無いペインの ID で [`find_live_log`] を当てる。
+    /// 1 回目はまだ見ていないファイルの末尾 (多くても [`FOLLOW_TAIL`]) を読み、2 回目は
+    /// 増えた所だけを読む (10 秒ごとの探し方の重さ)。フォルダが無ければ何もしない。
+    #[test]
+    #[ignore]
+    fn find_live_log_cost() {
+        let count = |d: &Path| -> usize {
+            std::fs::read_dir(d).map_or(0, |it| {
+                it.flatten()
+                    .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
+                    .count()
+            })
+        };
+        let dir = std::env::var_os("CCNEST_FOLLOW_COST_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::fs::read_dir(claude_projects_root()?)
+                    .ok()?
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .max_by_key(|p| count(p))
+            });
+        let Some(dir) = dir.filter(|d| d.is_dir()) else {
+            println!("find_live_log_cost: no folder, skipped");
+            return;
+        };
+        let id = "00000000-0000-4000-8000-000000000000";
+        for (label, since) in [
+            ("1 day", secs_ago(24 * 3600)),
+            ("all", SystemTime::UNIX_EPOCH),
+        ] {
+            let recent = std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
+                .filter(|e| {
+                    e.metadata()
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|m| m >= since)
+                })
+                .count();
+            let mut scan = LogScan::default();
+            let t = std::time::Instant::now();
+            assert_eq!(find_live_log(&dir, id, since, &mut scan), None);
+            let first = t.elapsed();
+            let t = std::time::Instant::now();
+            assert_eq!(find_live_log(&dir, id, since, &mut scan), None);
+            let second = t.elapsed();
+            println!(
+                "find_live_log_cost: since {label}: {recent} of {} jsonl searched; first {:.1} ms, second {:.2} ms",
+                count(&dir),
+                first.as_secs_f64() * 1e3,
+                second.as_secs_f64() * 1e3,
+            );
+        }
+    }
+
     // ---- task extraction ---------------------------------------------------
 
     // 素の文字列 content の user 行から task が取れる
@@ -1811,3 +2213,11 @@ mod tests {
 //                       the next non-empty line (or the rest of the same line); a text with only
 //                       the mark is not a task (the previous one stays). The tab name, the AI title
 //                       input and the AI group input all read SessionInfo.task, so all three skip it.
+// ver0.12 - 2026-12-19 - v0.1.79: a /resume inside the pane is followed. SessionTailer::following
+//                        (pane id) looks every FOLLOW_EVERY (10 s) for the file the pane's claude
+//                        writes into (find_live_log: *.jsonl in the same folder written since the
+//                        pane started, newest first; <pane id>.jsonl or one whose tail has the
+//                        top-level "session_id":"<pane id>"; LogScan remembers how far each file
+//                        was searched and which files are the pane's) and reads that file from
+//                        the start. SessionTailer::new never switches. path() / follow_now().
+//                        find_live_log_cost (ignored) measures one search on a real folder.
