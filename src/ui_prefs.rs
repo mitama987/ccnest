@@ -1,8 +1,10 @@
 //! 見た目の覚え書き (`%APPDATA%\ccnest\ui.json`)。
 //!
-//! 今は左のサイドバーの幅 (`{"sidebar_width": N}`) だけ。右の枠線をドラッグして
+//! 左のサイドバーの幅 (`{"sidebar_width": N}`)。右の枠線をドラッグして
 //! 離したときに保存し、次に開く窓は起動時にそれを読む (開いているほかの窓は
-//! 開き直すまで元の幅)。
+//! 開き直すまで元の幅)。ほかに、ゆうさんが手で書く設定 `auto_orchestrator` /
+//! `orchestrator_model` (v0.1.80・[`crate::auto_orchestrator`]) も同じファイルに置く
+//! (ccnest は書かない・幅を保存するときも残す)。
 //!
 //! - ファイルが無い・壊れている・範囲外の値のときは既定の幅
 //!   ([`crate::sidebar::SIDEBAR_DEFAULT_W`])
@@ -31,8 +33,8 @@ pub fn store_path() -> Option<PathBuf> {
 }
 
 /// ファイルを JSON のオブジェクトとして読む。無い・壊れている・オブジェクトで
-/// ないときは空。
-fn load_map(path: &Path) -> Map<String, Value> {
+/// ないときは空。[`crate::auto_orchestrator`] も起動時にこれで読む (v0.1.80)。
+pub(crate) fn load_map(path: &Path) -> Map<String, Value> {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -186,3 +188,6 @@ mod tests {
 //                       default 28. Same shape as tab_holds (re-read before write,
 //                       temp file -> rename); unknown keys are kept.
 //                       CCNEST_UI_PREFS overrides the path (E2E).
+// ver0.2 - 2026-12-21 - v0.1.80: load_map is pub(crate) so auto_orchestrator reads its keys
+//                       (auto_orchestrator / orchestrator_model, written by hand) from the
+//                       same file at start. ccnest never writes those keys; save keeps them.

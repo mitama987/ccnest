@@ -5,6 +5,35 @@
 
 ---
 
+## 2026-12-21 — 窓を開いたら Orchestrator を自動で開く設定（v0.1.80）
+
+ブランチ: `feature/auto-orchestrator`（main `3971959`＝v0.1.79 から）
+
+### 背景
+ゆうさん「Orchestratorタブ ccnest起動時に一番上に毎回おいてほしいかも」。全員の既定にはせず、ゆうさんの PC だけ（会社の PC で ccnest を起動したときも効くこと）＝入れた PC だけの設定にした。今までは窓を開くたびに `~/.claude/scripts/open-parent-tab.ps1` で開いていた。会社の PC（Vertex）にはそのスクリプトが無いので、ccnest の中で開く。
+
+### 変更
+- `src/auto_orchestrator.rs`（新規）: 設定の読み方 `settings_from`（純関数）＝ ui.json の `auto_orchestrator`（true/false・"on"/"off"・1/0）と環境変数 `CCNEST_AUTO_ORCHESTRATOR`（読める値なら ui.json より勝つ・空は無いのと同じ）。既定は切。モデルは `orchestrator_model`／`CCNEST_ORCHESTRATOR_MODEL`（既定 `sonnet`・変な名前は既定へ）。判断 `should_open(armed, startup_done, window_has_parent)`・`decides_now`。最初の一言 `~/.claude/skills/ccnest-parent/first-message.md`（無い・空なら一言なし・`CCNEST_ORCHESTRATOR_PROMPT_FILE` で場所を変えられる）。起動指定 `extras`＝`bypassPermissions`＋モデル
+- `src/app.rs`: `App.auto_orchestrator`（起動時に読む）。`take_auto_orchestrator`＝開き待ちの再開セッションが無くなった最初の判断で、開いても開かなくても None にする（後の `--add` では開かない）。`open_auto_orchestrator`＝新しいセッションのタブを末尾に足し、タブ名 `Orchestrator`（tab_names に保存）・親の印（`set_parent_tab`）・お知らせ。アクティブなタブは変えない
+- `src/event.rs`: 2 秒 tick で `spawn_next_resume` が `Ok(false)`（開く残りが無い）のときに `open_auto_orchestrator`（最後の再開から 1 tick あく＝claude を同時に 2 つ起こさない）
+- `src/ui_prefs.rs`: `load_map` を `pub(crate)`（幅を保存するときも新しいキーは残る）
+- `scripts/e2e/auto-orchestrator.ps1`（新規）・`README.md`（Orchestrator の節に小節・ver0.1.80 の行）・`Cargo.toml`／`Cargo.lock` を 0.1.80
+
+### 確かめたこと
+- 単体: `cargo fmt --all -- --check`・`cargo clippy --all-targets -- -D warnings`・`cargo test --all`（lib 859 passed・2 ignored、結合 2／5／2 passed。新しいテスト 10 本）
+- E2E `scripts/e2e/auto-orchestrator.ps1 -Real`（窓なし・偽 claude＋本物の claude・一時ファイル・`WORKLOG_OFF=1`）: 21 項目すべて ok で PASS
+  - A: ui.json で入れた新しい窓 → 2 タブ・2 本目が `Orchestrator` で唯一の親・tab-parent.json はそのセッションだけ・1 本目がアクティブのまま・左の一覧の最初の見出しが `Orchestrator`・claude に `--session-id … --dangerously-skip-permissions --model sonnet <最初の一言>`
+  - B: その窓へ `--add` → 3 タブ・親 1 つ。`--parent --off` してからもう一度 `--add` → 4 タブ・新しい Orchestrator は開かない
+  - C: 設定なし → 1 タブ・tab-parent.json なし／D: ui.json で入れても `CCNEST_AUTO_ORCHESTRATOR=off` なら開かない／E: 環境変数で入れる・`opus`・最初の一言のファイルが無い → `--model opus` で一言なし
+  - F: `--resume` 2 本の 2 本目に親の印 → 2 タブのまま（その 1 本が親）／G: 印の無い 2 本 → 2 本が開いた後に 3 本目として Orchestrator・1 本目がアクティブ／H: 上のタブバー → Orchestrator が番号 1・元のタブがアクティブのまま
+  - R（本物の claude 2.1.353）: claude.exe が `--dangerously-skip-permissions --model sonnet "あなたは、この ccnest の窓の Orchest…"` で起動し、会話ログができた。最初は一時フォルダで試して会話ログができなかった（新しいフォルダの「このフォルダを信頼しますか」で止まる）ので、R は信頼済みのリポの下（`target\e2e-auto-orch-*`）で開く
+
+### 知っておくこと
+- 会社の PC の Claude Code が承認なし（bypass）を管理者の設定で禁止していると、Orchestrator の claude は承認なしで始まらない（その PC では未確認）
+- 古い窓は開き直すまで今までどおり
+
+---
+
 ## 2026-12-19 — ペインの中で /resume したタブに日本語タブ名・自動グループが付かないのを直す（v0.1.79）
 
 ブランチ: `fix/follow-in-pane-resume`（main `2fb766a`＝v0.1.78 から）

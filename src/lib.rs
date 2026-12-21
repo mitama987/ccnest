@@ -1,5 +1,6 @@
 pub mod ancestry;
 pub mod app;
+pub mod auto_orchestrator;
 pub mod claude;
 pub mod cli;
 pub mod cut;
