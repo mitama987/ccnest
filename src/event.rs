@@ -318,8 +318,17 @@ pub fn run_event_loop<B: Backend>(term: &mut Terminal<B>, mut app: App) -> Resul
             app.process_pending_closes(Instant::now());
             // `--resume` の残りを 1 tick 1 タブずつ開く。失敗はステータス行に
             // 出して次へ (1 件の失敗で残りを止めない)。
-            if let Err(e) = app.spawn_next_resume() {
-                app.status = Some(format!("resume failed: {e}"));
+            // 残りが無い tick (= 起動の段取りが済んだ) に、設定が入っていれば
+            // Orchestrator を 1 回だけ開く (v0.1.80・最後の再開から 1 tick あける＝
+            // claude を同時に 2 つ起こさない)。
+            match app.spawn_next_resume() {
+                Ok(true) => {}
+                Ok(false) => {
+                    if let Err(e) = app.open_auto_orchestrator() {
+                        app.status = Some(format!("Orchestrator failed: {e}"));
+                    }
+                }
+                Err(e) => app.status = Some(format!("resume failed: {e}")),
             }
             // 窓のタブの顔ぶれを、前回と違えば書く。開く・閉じる・並べ替え・
             // 名前・保留・開き待ちの変化は、ここ 1 か所でまとめて拾う。
@@ -7328,3 +7337,6 @@ mod fold_mark_tests {
 //                        Claude pane's live screen only; Plan::Outside keeps the old path,
 //                        a refusal or failure deletes nothing and sets a notice; Ctrl+X
 //                        copies first (on a refusal the Ctrl+C text), a chip is not cut.
+// ver0.40 - 2026-12-21 - v0.1.80: on the 2 s tick, when spawn_next_resume has nothing left to
+//                        open (Ok(false)), app.open_auto_orchestrator() opens the Orchestrator
+//                        tab once if the window has the setting on (errors go to the status line).

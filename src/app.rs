@@ -568,6 +568,10 @@ pub struct App {
     pub auto_grouper: AutoGrouper,
     /// `--resume` で渡され、まだタブを開いていないセッション。
     pub pending_resumes: VecDeque<ResumeSpec>,
+    /// 起動の段取りが済んだら Orchestrator を自動で開く設定 (v0.1.80・
+    /// [`crate::auto_orchestrator`])。Some = 入っていて、この窓でまだ判断していない。
+    /// 判断したら (開いても開かなくても) None にする (後の `--add` では開かない)。
+    pub auto_orchestrator: Option<crate::auto_orchestrator::Settings>,
     /// 閉じたタブ (新しいものが末尾)。Ctrl+Shift+T で末尾から開き直す。
     pub closed_tabs: Vec<ClosedTab>,
     /// `ccnest --add` の依頼が届くフォルダ (`remote::Inbox`)。作れなかったら
@@ -904,6 +908,7 @@ impl App {
         if let Some(p) = ui_prefs_path.as_deref() {
             sidebar.width = crate::ui_prefs::load_sidebar_width(p);
         }
+        let auto_orchestrator = crate::auto_orchestrator::load_settings(ui_prefs_path.as_deref());
         Ok(Self {
             cwd: cwd.clone(),
             tabs: vec![tab],
@@ -946,6 +951,7 @@ impl App {
             jp_titler: JpTitler::from_env(&haiku),
             auto_grouper: AutoGrouper::from_env(&haiku),
             pending_resumes,
+            auto_orchestrator,
             closed_tabs: Vec::new(),
             inbox: Inbox::open_own(),
             pending_closes: Vec::new(),
@@ -1025,6 +1031,7 @@ impl App {
             jp_titler: JpTitler::disabled(),
             auto_grouper: AutoGrouper::disabled(),
             pending_resumes: VecDeque::new(),
+            auto_orchestrator: None,
             closed_tabs: Vec::new(),
             inbox: None,
             pending_closes: Vec::new(),
@@ -1094,6 +1101,75 @@ impl App {
             layout: Layout::Leaf(new_id),
             focused: new_id,
             slide: None,
+        });
+        Ok(true)
+    }
+
+    /// 自動の Orchestrator (v0.1.80) を今開くなら、その設定を返す。起動の段取り
+    /// (`pending_resumes`) が済んでいれば、開くかどうかに関わらず判断を済ませる
+    /// (`auto_orchestrator` を None にする＝この窓ではもう開かない)。
+    pub(crate) fn take_auto_orchestrator(&mut self) -> Option<crate::auto_orchestrator::Settings> {
+        use crate::auto_orchestrator::{decides_now, should_open};
+        let armed = self.auto_orchestrator.is_some();
+        let startup_done = self.pending_resumes.is_empty();
+        let has_parent = self.tabs.iter().any(|t| t.parent);
+        let open = should_open(armed, startup_done, has_parent);
+        if !decides_now(armed, startup_done) {
+            return None;
+        }
+        let settings = self.auto_orchestrator.take();
+        settings.filter(|_| open)
+    }
+
+    /// 設定が入っていて、起動の段取りが済み、窓に Orchestrator がまだ無ければ、
+    /// Orchestrator のタブを 1 つ開く (新しいセッション・タブ名 `Orchestrator`・承認なし・
+    /// 設定のモデル・最初の一言は `first-message.md`)。末尾に足して親の印を付ける
+    /// (左の一覧では見出し「Orchestrator」の下の一番上・上のタブバーでは番号 1 へ)。
+    /// アクティブなタブは変えない。開いたら true。2 秒 tick で、再開の残りが無いときに呼ぶ。
+    pub fn open_auto_orchestrator(&mut self) -> Result<bool> {
+        let Some(settings) = self.take_auto_orchestrator() else {
+            return Ok(false);
+        };
+        let prompt = crate::auto_orchestrator::prompt_path()
+            .and_then(|p| crate::auto_orchestrator::read_prompt(&p));
+        let has_prompt = prompt.is_some();
+        let extras = crate::auto_orchestrator::extras(&settings, prompt);
+        let cwd = self.cwd.clone();
+        let new_id = self.next_pane_id;
+        self.next_pane_id += 1;
+        let pane = Pane::spawn_with(
+            new_id,
+            &cwd,
+            Uuid::new_v4(),
+            SessionStart::New,
+            &extras,
+            self.wake_tx.clone(),
+        )?;
+        self.panes.insert(new_id, pane);
+        let name = crate::auto_orchestrator::TAB_NAME.to_string();
+        self.tabs.push(Tab {
+            title: name.clone(),
+            user_title: None,
+            parked: false,
+            working_since: None,
+            held: false,
+            parent: false,
+            topic: None,
+            layout: Layout::Leaf(new_id),
+            focused: new_id,
+            slide: None,
+        });
+        let idx = self.tabs.len() - 1;
+        // 名前と親の印はセッション id ごとに保存する (窓を戻しても Orchestrator のまま)。
+        self.set_tab_user_title(idx, Some(name));
+        self.set_parent_tab(idx, true);
+        self.set_notice(if has_prompt {
+            format!("Orchestrator を開きました ({})", settings.model)
+        } else {
+            format!(
+                "Orchestrator を開きました ({}・最初の一言なし: first-message.md がありません)",
+                settings.model
+            )
         });
         Ok(true)
     }
@@ -3705,6 +3781,67 @@ mod tests {
         Uuid::from_u128(n)
     }
 
+    fn orchestrator_on() -> Option<crate::auto_orchestrator::Settings> {
+        Some(crate::auto_orchestrator::Settings {
+            model: "sonnet".into(),
+        })
+    }
+
+    fn resume_spec(n: u128) -> ResumeSpec {
+        ResumeSpec {
+            session_id: sid(n),
+            title: None,
+            prompt: None,
+            permission_mode: None,
+            model: None,
+        }
+    }
+
+    /// 自動の Orchestrator (v0.1.80): 入っていて、戻すタブが開き終わり、窓に Orchestrator が
+    /// 無いときに 1 回だけ。開いたらもう開かない (後の `--add` でも)。
+    #[test]
+    fn auto_orchestrator_opens_once_after_the_startup() {
+        let (mut app, _tmp) = test_app();
+        app.auto_orchestrator = orchestrator_on();
+        app.pending_resumes.push_back(resume_spec(7));
+        assert!(
+            app.take_auto_orchestrator().is_none(),
+            "戻すタブがまだ開き待ち"
+        );
+        assert!(app.auto_orchestrator.is_some(), "まだ判断していない");
+        app.pending_resumes.clear();
+        let s = app.take_auto_orchestrator().expect("段取りが済んだら開く");
+        assert_eq!(s.model, "sonnet");
+        assert!(app.auto_orchestrator.is_none(), "判断は 1 回だけ");
+        // 後から `--add` で足したタブ (開き待ち → 開いた) でも開かない。
+        app.pending_resumes.push_back(resume_spec(8));
+        assert!(app.take_auto_orchestrator().is_none());
+        app.pending_resumes.clear();
+        assert!(app.take_auto_orchestrator().is_none());
+    }
+
+    /// 戻したタブがもう Orchestrator なら開かない (判断は済ませる)。
+    #[test]
+    fn auto_orchestrator_skips_a_window_that_already_has_one() {
+        let (mut app, _tmp) = test_app();
+        app.auto_orchestrator = orchestrator_on();
+        push_tab(&mut app, sid(2), "Orchestrator", None);
+        app.tabs[1].parent = true;
+        assert!(app.take_auto_orchestrator().is_none());
+        assert!(app.auto_orchestrator.is_none(), "判断は済んだ");
+        // あとで印を外しても、この窓ではもう開かない。
+        app.tabs[1].parent = false;
+        assert!(app.take_auto_orchestrator().is_none());
+    }
+
+    /// 設定が切 (既定) なら開かない。
+    #[test]
+    fn auto_orchestrator_off_never_opens() {
+        let (mut app, _tmp) = test_app();
+        assert!(app.auto_orchestrator.is_none(), "テストの窓は切");
+        assert!(app.take_auto_orchestrator().is_none());
+    }
+
     /// 左の一覧を出しているときは、親にしてもタブを動かさない (見出し「Orchestrator」が一番上・
     /// ほかのタブの番号を変えない)。
     #[test]
@@ -4086,3 +4223,10 @@ mod tests {
 //                        (parent, SetParent, tab-parent.json) are unchanged.
 // ver0.37 - 2026-12-16 - v0.1.76: App.cut_job (a running selection cut, crate::cut) and
 //                        App.cut_held (keys / pastes held while it runs).
+// ver0.38 - 2026-12-21 - v0.1.80: App.auto_orchestrator (auto_orchestrator::load_settings at
+//                        start; None in for_test). take_auto_orchestrator decides once, on the
+//                        first tick with no pending resumes (should_open / decides_now), and
+//                        open_auto_orchestrator opens a new session tab named Orchestrator
+//                        (bypassPermissions, the set model, first-message.md if present) at the
+//                        end, names it (tab_names) and marks it parent (set_parent_tab). The
+//                        active tab does not change.
