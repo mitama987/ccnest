@@ -7337,6 +7337,6 @@ mod fold_mark_tests {
 //                        Claude pane's live screen only; Plan::Outside keeps the old path,
 //                        a refusal or failure deletes nothing and sets a notice; Ctrl+X
 //                        copies first (on a refusal the Ctrl+C text), a chip is not cut.
-// ver0.40 - 2026-12-21 - v0.1.80: on the 2 s tick, when spawn_next_resume has nothing left to
+// ver0.41 - 2026-12-21 - v0.1.80: on the 2 s tick, when spawn_next_resume has nothing left to
 //                        open (Ok(false)), app.open_auto_orchestrator() opens the Orchestrator
 //                        tab once if the window has the setting on (errors go to the status line).

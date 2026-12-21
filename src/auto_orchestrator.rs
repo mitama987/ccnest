@@ -125,8 +125,15 @@ pub fn decides_now(armed: bool, startup_done: bool) -> bool {
     armed && startup_done
 }
 
-/// 最初の一言のファイル (`~/.claude/skills/ccnest-parent/first-message.md`)。
+/// 最初の一言のファイルの場所を変える環境変数 (E2E 用・空なら無いのと同じ)。
+pub const PROMPT_ENV: &str = "CCNEST_ORCHESTRATOR_PROMPT_FILE";
+
+/// 最初の一言のファイル。[`PROMPT_ENV`] があればそのパス、無ければ
+/// `~/.claude/skills/ccnest-parent/first-message.md`。
 pub fn prompt_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(PROMPT_ENV).filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
     Some(
         dirs::home_dir()?
             .join(".claude")
@@ -293,4 +300,5 @@ mod tests {
 //                       wins; off by default), "orchestrator_model" / CCNEST_ORCHESTRATOR_MODEL
 //                       (default sonnet). Pure settings_from / should_open / decides_now,
 //                       first message from ~/.claude/skills/ccnest-parent/first-message.md
-//                       (none if missing), extras = bypassPermissions + the model.
+//                       (none if missing; CCNEST_ORCHESTRATOR_PROMPT_FILE overrides the path
+//                       for E2E), extras = bypassPermissions + the model.

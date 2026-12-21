@@ -251,6 +251,33 @@ a window would get a second orchestrator this way, the first one keeps the mark 
 that window. A window older than v0.1.71 can not read `--parent`; the command
 says so and changes nothing — restart that window.
 
+#### Open the orchestrator tab when a window starts (opt-in, v0.1.80)
+
+Off by default. Turn it on per PC with either of:
+
+```jsonc
+// %APPDATA%\ccnest\ui.json (keep the keys already there, e.g. sidebar_width)
+{ "auto_orchestrator": true, "orchestrator_model": "sonnet" }
+```
+
+```bat
+setx CCNEST_AUTO_ORCHESTRATOR on   & rem the env var wins over ui.json ("off" turns it off)
+```
+
+When the window has finished its startup (the tabs of `--resume` / `--restore`
+are all open), and no tab of that window is the orchestrator yet, it opens one
+more tab: a new Claude session named `Orchestrator`, started without approval
+(`bypassPermissions`, as `--resume-permission-mode bypassPermissions`; not when
+`CCNEST_CLAUDE_NO_SKIP_PERMISSIONS` is set) on `orchestrator_model` /
+`CCNEST_ORCHESTRATOR_MODEL` (default `sonnet`), whose first message is
+`~/.claude/skills/ccnest-parent/first-message.md` (UTF-8; when the file is
+missing the tab opens without a first message). It is marked as the orchestrator, so it
+sits on top of the sessions list (`1:` in the tab bar); the tab you are on stays
+the active one. Each window decides once: a restored orchestrator means no new one,
+and tabs added later with `ccnest --add` never open one (nor does taking the mark
+off). `CCNEST_ORCHESTRATOR_PROMPT_FILE=<path>` moves the first-message file (E2E).
+Check: `scripts/e2e/auto-orchestrator.ps1` (`-Real` also starts the real claude).
+
 A text sent from the orchestrator starts with a mark line,
 `（Orchestrator から・ゆうさんの指示）` (before v0.1.72: `（親タブから・ゆうさんの指示）`).
 A tab with no name of its own is named after the first line of the last
@@ -867,3 +894,4 @@ ver0.1.76 - 2026-12-16 - `Backspace` / `Delete` / `Ctrl+X` on a selection in Cla
 ver0.1.77 - 2026-12-16 - Fix: where Claude Code uses Vertex AI and that is set only in `~/.claude/settings.json`'s `env`, tabs never got a Japanese name or an automatic group. The background `claude -p --model haiku` call reads no settings (`--setting-sources ""`) and dropped the `CLAUDE*` variables, so it failed with `Not logged in` every time. ccnest now reads the provider and model entries of that `env` once at start (`CLAUDE_CODE_USE_VERTEX` / `_BEDROCK` / `_FOUNDRY`, `CLAUDE_CODE_SKIP_*_AUTH`, `ANTHROPIC_*`, `CLOUD_ML_REGION`, `VERTEX_REGION_*`, `AWS_REGION` / `AWS_PROFILE`; `$CLAUDE_CONFIG_DIR` is honoured) and passes them to the call, and no longer drops those variables from its own environment. Hooks, permissions, CLAUDE.md and MCP are still not loaded. Checked with Vertex only; the Bedrock / Foundry entries are passed the same way but untried. Check: `scripts/e2e/auto-group.ps1` V (a temp `CLAUDE_CONFIG_DIR` whose settings.json `env` has `CLAUDE_CODE_USE_VERTEX`; a fake claude that says `Not logged in` unless it arrives; v0.1.76 fails it).
 ver0.1.78 - 2026-12-19 - `--restore-model <model>` for `--restore` / `--restore-file` (also with `--add`): every reopened session starts with `claude --model <model>`. Same name check as `--resume-model`. Used by the desktop restore shortcut to reopen in Fable, or Opus when the Fable limit is used up.
 ver0.1.79 - 2026-12-19 - Fix: a tab where `/resume` was used inside the pane never got a Japanese name or an automatic group (and its context use and last request were not shown). Claude Code goes on writing into the resumed conversation's file, while ccnest kept reading the file of the id it started the pane with, which never appears. A pane started as a new session now looks every 10 s, in its project folder, for the log written since it started whose tail carries the pane's id as the top-level `session_id`, and follows it (`find_live_log`). Panes opened with `--resume` are unchanged. Check: `scripts/e2e/auto-group.ps1` P (a new tab whose fake claude appends a line with its `--session-id` to another session's log; v0.1.78 fails it), and with the real claude `scripts/e2e/resume-in-pane-real.ps1` (`/resume` in a new tab, then one turn; v0.1.78 fails it).
+ver0.1.80 - 2026-12-21 - Opt-in: a window opens the orchestrator tab by itself. With `"auto_orchestrator": true` in `%APPDATA%\ccnest\ui.json` or `CCNEST_AUTO_ORCHESTRATOR=on` (the env var wins; `off` turns it off; off by default), once the window's startup is done (all `--resume` / `--restore` tabs open) and none of its tabs is the orchestrator, it opens a new Claude session tab named `Orchestrator` (`bypassPermissions`, model `orchestrator_model` / `CCNEST_ORCHESTRATOR_MODEL`, default `sonnet`; first message `~/.claude/skills/ccnest-parent/first-message.md`, none if the file is missing) and marks it, so it is on top of the sessions list; the active tab does not change. Decided once per window: never for tabs added later with `--add`. Check: `scripts/e2e/auto-orchestrator.ps1` (fake claude; `-Real` with the real claude).
