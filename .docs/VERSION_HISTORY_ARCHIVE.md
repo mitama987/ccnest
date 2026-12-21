@@ -21,7 +21,7 @@
 
 ### 確かめたこと
 - 単体: `cargo fmt --all -- --check`・`cargo clippy --all-targets -- -D warnings`・`cargo test --all`（lib 859 passed・2 ignored、結合 2／5／2 passed。新しいテスト 10 本）
-- E2E `scripts/e2e/auto-orchestrator.ps1 -Real`（窓なし・偽 claude＋本物の claude・一時ファイル・`WORKLOG_OFF=1`）: 25 項目すべて ok で PASS
+- E2E `scripts/e2e/auto-orchestrator.ps1 -Real`（窓なし・偽 claude＋本物の claude・一時ファイル・`WORKLOG_OFF=1`）: 21 項目すべて ok で PASS
   - A: ui.json で入れた新しい窓 → 2 タブ・2 本目が `Orchestrator` で唯一の親・tab-parent.json はそのセッションだけ・1 本目がアクティブのまま・左の一覧の最初の見出しが `Orchestrator`・claude に `--session-id … --dangerously-skip-permissions --model sonnet <最初の一言>`
   - B: その窓へ `--add` → 3 タブ・親 1 つ。`--parent --off` してからもう一度 `--add` → 4 タブ・新しい Orchestrator は開かない
   - C: 設定なし → 1 タブ・tab-parent.json なし／D: ui.json で入れても `CCNEST_AUTO_ORCHESTRATOR=off` なら開かない／E: 環境変数で入れる・`opus`・最初の一言のファイルが無い → `--model opus` で一言なし
