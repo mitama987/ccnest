@@ -1258,7 +1258,12 @@ impl App {
             }
         };
         let idx = self.tab_index_of_pane(pick.pane);
-        if let Err(e) = remote::check_close(idx.is_some(), self.tabs.len()) {
+        let parent = idx.is_some_and(|i| self.tabs[i].parent);
+        if let Err(e) = remote::check_close(idx.is_some(), self.tabs.len(), parent) {
+            // Orchestrator の断りは窓のお知らせにも同じ文を出す (v0.1.81)。
+            if parent && self.tabs.len() > 1 {
+                self.set_notice(e.clone());
+            }
             return Reply {
                 error: Some(e),
                 ..Reply::default()
@@ -1290,7 +1295,8 @@ impl App {
 
     /// 期限の来た `--close` の予約を実行する (タブバー中クリックと同じ [`App::close_tab`]
     /// なので、子プロセス木ごと終了し、Ctrl+Shift+T で開き直せる)。ペインがもう無い
-    /// (手で閉じた) 予約は捨てる。最後のタブは閉じない。閉じたら true。
+    /// (手で閉じた) 予約は捨てる。最後のタブは閉じない。予約のあとで Orchestrator に
+    /// したタブも閉じない (v0.1.81・お知らせは [`App::close_tab`] が出す)。閉じたら true。
     /// イベントループの 2 秒 tick からのみ呼ぶ。
     pub fn process_pending_closes(&mut self, now: Instant) -> bool {
         let mut closed = false;
@@ -1303,7 +1309,9 @@ impl App {
                 continue;
             }
             let title = self.tab_display_name(idx);
-            self.close_tab(idx);
+            if !self.close_tab(idx) {
+                continue;
+            }
             self.set_notice(format!(
                 "タブ「{title}」を閉じました (Ctrl+Shift+T で開き直せます)"
             ));
@@ -1784,11 +1792,19 @@ impl App {
         Ok(())
     }
 
-    pub fn close_focused_pane(&mut self) {
+    /// Ctrl+W: フォーカス中の 1 ペインを閉じる。最後の 1 ペインならタブごと消える。
+    /// Orchestrator のタブが消えるとき (最後の 1 ペイン) だけは閉じずにお知らせを出す
+    /// (v0.1.81・分割中の 1 ペインは閉じてよい)。閉じたら true。
+    pub fn close_focused_pane(&mut self) -> bool {
         let focused = self.current_tab().focused;
+        let removes_tab = self.current_tab().layout.leaves() == [focused];
+        if let Some(why) = crate::tab_parent::refuses_close(self.current_tab().parent, removes_tab)
+        {
+            self.set_notice(why.to_string());
+            return false;
+        }
         // タブ最後のペインならタブごと消えるので、閉じる前に控えを取る。
-        let snapshot = (self.current_tab().layout.leaves() == [focused])
-            .then(|| self.snapshot_tab(self.active_tab));
+        let snapshot = removes_tab.then(|| self.snapshot_tab(self.active_tab));
         if let Some(p) = self.panes.remove(&focused) {
             p.terminate();
         }
@@ -1809,15 +1825,21 @@ impl App {
                 self.remove_tab(self.active_tab);
             }
         }
+        true
     }
 
     /// タブ `idx` を配下の全ペインごと閉じる (確認なし。タブバーの中クリック用)。
     /// Ctrl+W (`close_focused_pane`) はフォーカス中の 1 ペインだけを閉じるのに対し、
     /// こちらは分割中のペインもまとめて terminate する。`idx` が範囲外
-    /// (描画後に閉じられた古い矩形からのヒットなど) なら何もしない。
-    pub fn close_tab(&mut self, idx: usize) {
+    /// (描画後に閉じられた古い矩形からのヒットなど) なら何もしない。Orchestrator の
+    /// タブは閉じずにお知らせを出す (v0.1.81・控えも取らない)。閉じたら true。
+    pub fn close_tab(&mut self, idx: usize) -> bool {
         if idx >= self.tabs.len() {
-            return;
+            return false;
+        }
+        if let Some(why) = crate::tab_parent::refuses_close(self.tabs[idx].parent, true) {
+            self.set_notice(why.to_string());
+            return false;
         }
         let snapshot = self.snapshot_tab(idx);
         push_closed(&mut self.closed_tabs, snapshot);
@@ -1827,6 +1849,7 @@ impl App {
             }
         }
         self.remove_tab(idx);
+        true
     }
 
     /// タブ `idx` の控え (タブ名・分割の形・各ペインのセッション) を取る。
@@ -3842,6 +3865,143 @@ mod tests {
         assert!(app.take_auto_orchestrator().is_none());
     }
 
+    /// 窓 (先頭は test_app のタブ) に b (sid 2)・c (sid 3) を足し、b を Orchestrator にする。
+    fn app_with_orchestrator() -> (App, tempfile::TempDir) {
+        let (mut app, tmp) = test_app();
+        push_tab(&mut app, sid(2), "b", None);
+        push_tab(&mut app, sid(3), "c", None);
+        app.tabs[1].parent = true;
+        (app, tmp)
+    }
+
+    fn tab_idx(app: &App, title: &str) -> usize {
+        app.tabs.iter().position(|t| t.title == title).unwrap()
+    }
+
+    fn notice_text(app: &App) -> String {
+        app.notice
+            .as_ref()
+            .map(|(t, _)| t.clone())
+            .unwrap_or_default()
+    }
+
+    /// v0.1.81: 中クリック (close_tab) は Orchestrator のタブを閉じない。控えも取らず、
+    /// ペインも止めず、お知らせを出す。印を外したあとは今までどおり閉じる。
+    #[test]
+    fn close_tab_refuses_the_orchestrator_tab() {
+        let (mut app, _tmp) = app_with_orchestrator();
+        assert!(!app.close_tab(1));
+        assert_eq!(app.tabs.len(), 3);
+        assert_eq!(app.panes.len(), 3);
+        assert!(app.closed_tabs.is_empty(), "控えは取らない");
+        let n = notice_text(&app);
+        assert!(
+            n.contains("Orchestrator") && n.contains("閉じません"),
+            "{n}"
+        );
+
+        // 印の無いタブは閉じる。
+        assert!(app.close_tab(tab_idx(&app, "c")));
+        assert_eq!(app.tabs.len(), 2);
+
+        // 印を外せば閉じられる。
+        let b = tab_idx(&app, "b");
+        app.set_parent_tab(b, false);
+        let b = tab_idx(&app, "b");
+        assert!(!app.tabs[b].parent);
+        assert!(app.close_tab(b));
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.closed_tabs.len(), 2);
+    }
+
+    /// v0.1.81: Ctrl+W (close_focused_pane) は、Orchestrator のタブが消える最後の 1 ペイン
+    /// だけ断る。分割中の 1 ペインは閉じてよい (タブと印は残る)。
+    #[test]
+    fn close_focused_pane_keeps_the_last_pane_of_the_orchestrator_tab() {
+        let (mut app, _tmp) = app_with_orchestrator();
+        app.active_tab = 1;
+        assert!(!app.close_focused_pane(), "1 ペインの Orchestrator は断る");
+        assert_eq!(app.tabs.len(), 3);
+        assert_eq!(app.panes.len(), 3);
+        assert!(app.closed_tabs.is_empty());
+        assert!(notice_text(&app).contains("Orchestrator"));
+
+        // 2 ペインに分割: 1 つは閉じられて、タブは残る。
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let extra = app.next_pane_id;
+        app.next_pane_id += 1;
+        app.panes
+            .insert(extra, Pane::dormant(extra, &app.cwd.clone(), sid(9), tx));
+        let first = app.tabs[1].focused;
+        let layout = std::mem::replace(&mut app.tabs[1].layout, Layout::Leaf(first));
+        app.tabs[1].layout = layout.split(first, Direction::Right, extra);
+        app.tabs[1].focused = extra;
+        app.notice = None;
+        assert!(app.close_focused_pane(), "分割中の 1 ペインは閉じる");
+        assert_eq!(app.tabs.len(), 3);
+        assert!(app.tabs[1].parent);
+        assert_eq!(app.tabs[1].layout.leaves(), vec![first]);
+        assert!(!app.panes.contains_key(&extra));
+        // 残った 1 ペインは断る。
+        assert!(!app.close_focused_pane());
+        assert_eq!(app.tabs.len(), 3);
+        assert!(app.panes.contains_key(&first));
+
+        // 印の無いタブは今までどおり閉じる (控えも取る)。
+        app.active_tab = tab_idx(&app, "c");
+        assert!(app.close_focused_pane());
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.closed_tabs.len(), 1);
+    }
+
+    fn close_by_session(n: u128, after_secs: u64) -> CloseRequest {
+        CloseRequest {
+            pane: None,
+            sessions: vec![sid(n)],
+            after_secs,
+        }
+    }
+
+    /// v0.1.81: `ccnest --close` は Orchestrator のセッションを指すと断る (予約しない・
+    /// お知らせにも同じ文)。印を外すと受け付ける。
+    #[test]
+    fn accept_close_refuses_the_orchestrator_tab() {
+        let (mut app, _tmp) = app_with_orchestrator();
+        let r = app.accept_close(close_by_session(2, 0));
+        let e = r.error.expect("断る");
+        assert!(e.contains("Orchestrator") && e.contains("外す"), "{e}");
+        assert!(r.close.is_none());
+        assert!(app.pending_closes.is_empty());
+        assert!(notice_text(&app).contains("Orchestrator"));
+
+        app.set_parent_tab(tab_idx(&app, "b"), false);
+        let r = app.accept_close(close_by_session(2, 0));
+        assert!(r.error.is_none(), "{:?}", r.error);
+        assert!(r.close.is_some());
+        assert_eq!(app.pending_closes.len(), 1);
+    }
+
+    /// v0.1.81: 予約したあとで Orchestrator にしたタブは、期限が来ても閉じない。
+    #[test]
+    fn process_pending_closes_skips_a_tab_made_orchestrator_later() {
+        let (mut app, _tmp) = app_with_orchestrator();
+        let r = app.accept_close(close_by_session(3, 0));
+        assert!(r.close.is_some());
+        let c = tab_idx(&app, "c");
+        app.tabs[1].parent = false;
+        app.tabs[c].parent = true;
+        app.notice = None;
+        assert!(!app.process_pending_closes(Instant::now() + Duration::from_secs(1)));
+        assert_eq!(app.tabs.len(), 3);
+        assert!(app.closed_tabs.is_empty());
+        let n = notice_text(&app);
+        assert!(
+            n.contains("Orchestrator") && !n.contains("閉じました"),
+            "{n}"
+        );
+        assert!(app.pending_closes.is_empty(), "予約は捨てる");
+    }
+
     /// 左の一覧を出しているときは、親にしてもタブを動かさない (見出し「Orchestrator」が一番上・
     /// ほかのタブの番号を変えない)。
     #[test]
@@ -4230,3 +4390,8 @@ mod tests {
 //                        (bypassPermissions, the set model, first-message.md if present) at the
 //                        end, names it (tab_names) and marks it parent (set_parent_tab). The
 //                        active tab does not change.
+// ver0.39 - 2026-12-22 - v0.1.81: the Orchestrator tab is not closed. close_tab(idx) -> bool and
+//                        close_focused_pane() -> bool refuse (notice, no snapshot, no terminate)
+//                        when tab_parent::refuses_close says so (Ctrl+W on a split pane still
+//                        closes that pane). accept_close passes the parent flag to check_close and
+//                        shows the same text as a notice; process_pending_closes skips a refusal.

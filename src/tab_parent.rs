@@ -118,6 +118,17 @@ pub fn opens_as_parent(saved: bool, window_has_parent: bool) -> bool {
     saved && !window_has_parent
 }
 
+/// Orchestrator のタブを閉じなかったときのお知らせ (ステータスバー) と、
+/// `ccnest --close` の断りの文 (v0.1.81)。
+pub const KEEP_NOTICE: &str = "Orchestrator は閉じません (左の一覧で右クリック →「Orchestrator を外す」、または ccnest --parent --off のあとなら閉じられます)";
+
+/// 純粋関数: 閉じる操作を断るか (v0.1.81)。`parent` はそのタブが Orchestrator か、
+/// `removes_tab` はその操作でタブが消えるか (中クリック・`--close`・最後の 1 ペインの
+/// Ctrl+W)。両方のときだけ断り、お知らせの文を返す。分割中の 1 ペインは通す。
+pub fn refuses_close(parent: bool, removes_tab: bool) -> Option<&'static str> {
+    (parent && removes_tab).then_some(KEEP_NOTICE)
+}
+
 /// 純粋関数: セッション id が変わったとき (閉じた窓を戻す `restore`) に、印を
 /// 新しい id へ写す。`moved` = (元の id, 新しい id)。写した数を返す。新しい id に
 /// もう印があればそのまま。
@@ -264,6 +275,20 @@ mod tests {
         );
     }
 
+    /// v0.1.81: タブが消える閉じ方で、Orchestrator のときだけ断る (お知らせの文を返す)。
+    #[test]
+    fn refuses_close_only_when_the_orchestrator_tab_would_disappear() {
+        let text = refuses_close(true, true).expect("Orchestrator のタブが消える閉じ方は断る");
+        assert!(
+            text.contains("Orchestrator") && text.contains("外す"),
+            "{text}"
+        );
+        assert!(text.contains("ccnest --parent --off"), "{text}");
+        assert_eq!(refuses_close(true, false), None, "分割中の 1 ペインは通す");
+        assert_eq!(refuses_close(false, true), None, "印の無いタブは通す");
+        assert_eq!(refuses_close(false, false), None);
+    }
+
     /// 写すものが無ければファイルを作らない。
     #[test]
     fn carry_without_marks_does_not_create_the_file() {
@@ -282,3 +307,6 @@ mod tests {
 //                       theirs). Same shape as tab_holds (re-read before write, temp file,
 //                       at most 200 entries). opens_as_parent (the first tab opened wins) and
 //                       carry (copy the mark to a new session id when a window is restored).
+// ver0.2 - 2026-12-22 - v0.1.81: refuses_close(parent, removes_tab) + KEEP_NOTICE. The
+//                       Orchestrator tab is not closed by middle-click, Ctrl+W on its last pane
+//                       or `ccnest --close`; the same text is the notice and the --close error.
