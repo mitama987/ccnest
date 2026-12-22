@@ -54,7 +54,8 @@ pub struct Pane {
     /// (`status::unseen_turn_end`)。
     pub detected: ClaudeStatus,
     /// 返答が終わった瞬間にこのタブを見ていなかった目印。立っている間は
-    /// 裏が動いていても 🟨 (`status::displayed_status`)。開いたら下りる。
+    /// 裏にシェルが残っていても 🟨 (`status::displayed_status`)。ただし担当
+    /// (エージェント・workflow) が動いている間は 🟢 で出す。開いたら下りる。
     pub unseen_turn_end: bool,
     /// 「今なにをしているか」の表示文字列 (OSC タイトル優先、無ければ
     /// セッション JSONL の最後のユーザー発話)。これも tick 更新キャッシュ。
@@ -418,6 +419,8 @@ mod tests {
 }
 
 // Version History
+// ver0.11 - 2026-12-22 - v0.1.82: comment only (unseen_turn_end is not shown as yellow while
+//                        agents / workflows run, status::displayed_status).
 // ver0.10 - 2026-12-19 - v0.1.79: a pane started as a new session (SessionStart::New) tracks
 //                        its log with SessionTailer::following, so a /resume inside the pane
 //                        is followed; a pane opened with --resume keeps SessionTailer::new.

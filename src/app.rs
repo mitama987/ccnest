@@ -13,8 +13,8 @@ use crate::claude::usage::{UsageCell, UsageLabel, UsageSnapshot};
 use crate::cli::ResumeSpec;
 use crate::pane::grid::{Direction, Layout};
 use crate::pane::status::{
-    aggregate_status, at_empty_prompt, detect_status, displayed_status, is_safe_to_stop,
-    sanitize_task, screen_text, unseen_turn_end, ClaudeStatus,
+    aggregate_status, at_empty_prompt, detect_status, displayed_status, has_background_agents,
+    is_safe_to_stop, sanitize_task, screen_text, unseen_turn_end, ClaudeStatus,
 };
 use crate::pane::{Pane, PaneId};
 use crate::remote::{
@@ -1637,8 +1637,10 @@ impl App {
             let scroll = p.screen().scrollback();
             let text = live_screen_text(&mut p);
             let detected = detect_status(&text);
-            // 返答が終わった瞬間に見ていなかったタブは、裏が動いていても
-            // 開くまで 🟨 (status::unseen_turn_end)。
+            // 返答が終わった瞬間に見ていなかったタブは、裏にシェルが残って
+            // いても開くまで 🟨 (status::unseen_turn_end)。担当 (エージェント・
+            // workflow) が動いている間だけは、開かなくても 🟢。
+            let agents = has_background_agents(&text);
             pane.unseen_turn_end = unseen_turn_end(
                 pane.detected,
                 detected,
@@ -1646,10 +1648,10 @@ impl App {
                 viewing.contains(id),
             );
             pane.detected = detected;
-            pane.status = displayed_status(detected, pane.unseen_turn_end);
+            pane.status = displayed_status(detected, pane.unseen_turn_end, agents);
             if let Some(t) = trace.as_mut() {
                 t.push_str(&format!(
-                    "=== pane {id} status={:?} detected={:?} unseen={} scroll={scroll} ===\n{text}\n",
+                    "=== pane {id} status={:?} detected={:?} unseen={} scroll={scroll} agents={agents} ===\n{text}\n",
                     pane.status, detected, pane.unseen_turn_end
                 ));
             }
@@ -4395,3 +4397,7 @@ mod tests {
 //                        when tab_parent::refuses_close says so (Ctrl+W on a split pane still
 //                        closes that pane). accept_close passes the parent flag to check_close and
 //                        shows the same text as a notice; process_pending_closes skips a refusal.
+// ver0.40 - 2026-12-22 - v0.1.82: refresh_pane_state passes has_background_agents to
+//                        displayed_status, so a tab whose reply ended unseen stays green while
+//                        agents / workflows run (a shell alone is still yellow until opened).
+//                        CCNEST_STATUS_TRACE headers end with agents=.

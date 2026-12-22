@@ -597,10 +597,13 @@ its normal colour:
 A tab with several Claude panes shows 🟨 as soon as one of them is
 waiting for you, otherwise 🟢.
 
-A reply that ends while you are on another tab is 🟨 until you open that
-tab, even when something keeps running in the background (the reply
-itself is for you to read). Once you have opened it, the tab is 🟢 while
-the background work runs. A reply that ends while you are watching the
+While background agents or workflows are running, the tab stays 🟢
+whether you have opened it or not: there is nothing for you to do yet,
+and Claude carries on when they finish. When only a shell or a monitor
+is left (`1 shell` — perhaps a dev server nobody stopped), a reply that
+ended while you were on another tab is 🟨 until you open that tab, since
+the reply itself is for you to read; once you have opened it, the tab is
+🟢 while the shell runs. A reply that ends while you are watching the
 tab goes straight to 🟢. The status is always judged from the bottom of
 the pane, also while you have scrolled up into its history.
 
@@ -905,3 +908,4 @@ ver0.1.78 - 2026-12-19 - `--restore-model <model>` for `--restore` / `--restore-
 ver0.1.79 - 2026-12-19 - Fix: a tab where `/resume` was used inside the pane never got a Japanese name or an automatic group (and its context use and last request were not shown). Claude Code goes on writing into the resumed conversation's file, while ccnest kept reading the file of the id it started the pane with, which never appears. A pane started as a new session now looks every 10 s, in its project folder, for the log written since it started whose tail carries the pane's id as the top-level `session_id`, and follows it (`find_live_log`). Panes opened with `--resume` are unchanged. Check: `scripts/e2e/auto-group.ps1` P (a new tab whose fake claude appends a line with its `--session-id` to another session's log; v0.1.78 fails it), and with the real claude `scripts/e2e/resume-in-pane-real.ps1` (`/resume` in a new tab, then one turn; v0.1.78 fails it).
 ver0.1.80 - 2026-12-21 - Opt-in: a window opens the orchestrator tab by itself. With `"auto_orchestrator": true` in `%APPDATA%\ccnest\ui.json` or `CCNEST_AUTO_ORCHESTRATOR=on` (the env var wins; `off` turns it off; off by default), once the window's startup is done (all `--resume` / `--restore` tabs open) and none of its tabs is the orchestrator, it opens a new Claude session tab named `Orchestrator` (`bypassPermissions`, model `orchestrator_model` / `CCNEST_ORCHESTRATOR_MODEL`, default `sonnet`; first message `~/.claude/skills/ccnest-parent/first-message.md`, none if the file is missing) and marks it, so it is on top of the sessions list; the active tab does not change. Decided once per window: never for tabs added later with `--add`. Check: `scripts/e2e/auto-orchestrator.ps1` (fake claude; `-Real` with the real claude).
 ver0.1.81 - 2026-12-22 - The orchestrator tab can not be closed by mistake: middle-click (sessions list and tab bar), `Ctrl+W` on its last pane and `ccnest --close` leave it open and show `Orchestrator は閉じません (…)` on the status line; `--close` exits with code 1 and closes nothing, and a `--close` scheduled before the tab became the orchestrator does not close it either. `Ctrl+W` on one pane of a split orchestrator tab still closes that pane. Take the mark off first (right-click `Orchestrator を外す` or `ccnest --parent --off`), then it closes as before. The tab is not reopened by itself. Windows started before v0.1.81 still close it until they are reopened. Check: `scripts/e2e/orchestrator-no-close.ps1`.
+ver0.1.82 - 2026-12-22 - A tab whose reply ended while you were on another tab stays 🟢 as long as background agents or workflows are running (since v0.1.53 it was 🟨 until you opened it). With only a shell or monitor left it is still 🟨 until opened, also when the agents finish and a shell stays behind. A "waiting for your decision" section with an item to answer is 🟨 as before. Windows started before v0.1.82 keep the old colours until they are reopened. Check: `scripts/e2e/unseen-agents-green.ps1`.
