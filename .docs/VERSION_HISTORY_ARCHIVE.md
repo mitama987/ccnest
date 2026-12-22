@@ -5,6 +5,44 @@
 
 ---
 
+## 2026-12-22 — 担当が動いている間は、開かなくても 🟢（v0.1.82）
+
+ブランチ: `fix/unseen-green-while-agents`（main `cd197ae`＝v0.1.81 から）・計画 Fable／実装 Opus
+
+### 背景
+ゆうさん「一回オレンジになって確認しに行ったら緑になるが、確認しなくてもずっと緑になっててくれないんだっけ？」。スクショは裏で担当 2 人が動いていて、返答が `✻ Waiting for 2 background agents to finish` で終わったタブ。やることは無いのに、開くまで 🟨 だった。
+
+### 原因
+v0.1.53 の「見るまでオレンジ」。`unseen_turn_end` の目印が立つと `displayed_status` が 🟨 で出す。裏にあるのが担当か、シェルだけかは見ていなかった。
+
+### 決めたこと
+- ゆうさん（3 案から）: **担当が動く間は緑**。裏がシェルだけのときは今までどおり開くまで 🟨（終わった報告の見落としを防ぐ）。「裏が動く間は全部緑」「変えない」は選ばなかった
+- ゆうさんの言葉に無かった所: 札が `background tasks`（種類が混ざった札）なら担当ありと読む。`monitor`・`MCP task` だけならシェルと同じ扱い
+
+### 変更
+- `src/pane/status.rs`: `has_background_agents`（待ちの行・一覧の行・フッターの担当の札のどれか）・`AGENT_NOUNS`・`is_agent_pill`。`displayed_status` に `agents_running`。フッターの切り分けを `footer_tokens` に切り出し、`has_background_work` と共用（結果は変えていない）
+- `src/app.rs` `refresh_pane_state`: 上の判定を渡す。`CCNEST_STATUS_TRACE` の見出しの末尾に `agents=`
+- 目印（`unseen_turn_end`）の立て方・下ろし方は変えていない。担当が動いている間も覚えたままなので、担当が終わってシェルだけ残ると、開いていなくても 🟨 になる
+- 触っていない: `detect_status`・`asks_for_decision`・`is_safe_to_stop`・`aggregate_status`・`window_state`
+- `scripts/e2e/unseen-agents-green.ps1`（新規）・`scripts/e2e/turn-end-shim.ps1`（旗 `agent<N>`・`agentdone<N>`）・README・`Cargo.toml`／`Cargo.lock` を 0.1.82
+
+### 確かめたこと
+- 単体: 先にテストを足して 5 本が落ちるのを見てから実装。`cargo fmt --all`・`cargo clippy --all-targets -- -D warnings`・`cargo test --all`（lib 873 passed・2 ignored、結合 2／5／2 passed）
+- E2E `unseen-agents-green.ps1`（窓なし・偽 claude）: 11 項目 ok で PASS。担当だけ → 開かないまま 🟢（3 tick 後も）／シェルだけ → 🟨／担当が終わりシェルだけ残る → 開かないまま 🟨／開く → 🟢／担当＋シェル → 🟢
+- 同じ台本を `-Expect red` で v0.1.81 の exe に: 担当だけ・担当＋シェルが 🟨 になるのを再現（11 項目 ok）
+- 回し直し（どれも FAIL 0）: `unseen-turn-end.ps1` 11・`agent-list-waiting.ps1` 10・`idle-compaction-waiting.ps1` 7・`decision-later-items.ps1` 10・`park-working-tabs.ps1` 21。ccnest のプロセスは前後とも 1（ゆうさんの窓だけ）
+- 【未確認】本物の Claude Code での見え方（窓を開き直してから）
+
+### 知っておくこと
+- 開いたままの窓は古い版のまま。開き直すまで今までどおり 🟨 になる
+- 🟢 になったタブは、ほかの 🟢 と同じ扱い: タブバーでは右へ小さく寄る・Alt+←→ で飛ばされる・`--list --last` と Orchestrator の「私待ち」に出ない
+- 担当が動く間に、「判断待ち」の節を使わず文章だけで質問して終わった返答は 🟢 のまま
+- 担当の合図が全部 1 tick 消えると（シェルの札は残っている）2 秒だけ 🟨 が出る。ならす仕組みは入れていない（本当の 🟨 が毎回 2 秒遅れるため）
+- 一度開いたタブで、担当の完了の知らせのターンが tick の間（2 秒未満）に終わり、シェルだけ残ると 🟢 のまま（前からある穴）
+- E2E の台本は「自分の開始より後に起きた ccnest」を掴むので、7 秒ずつずらせば並べて回せる（7 本で確かめた）。古い exe は `ccnest.exe` という名前の写しを `-Exe` に渡す
+
+---
+
 ## 2026-12-22 — Orchestrator のタブを閉じられないようにする（v0.1.81）
 
 ブランチ: `feature/orchestrator-no-close`（main `c42bc58`＝v0.1.80 から）
