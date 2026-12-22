@@ -120,6 +120,26 @@ const BACKGROUND_NOUNS: &[&str] = &[
     "MCP tasks",
 ];
 
+/// [`BACKGROUND_NOUNS`] のうち、担当 (自分で作業を進めて、終わると Claude に知らせが
+/// 来るもの) の名詞。`background task(s)` は種類が混ざったときの札で、シェルと monitor
+/// だけなら `1 shell, 1 monitor` と並ぶので、担当が入っていると読む。
+/// `shell`・`monitor`・`MCP task` は入れない (消し忘れのサーバーなど、返答が終わって
+/// いても残り続けることがある)。
+const AGENT_NOUNS: &[&str] = &[
+    "local agent",
+    "local agents",
+    "team",
+    "teams",
+    "background task",
+    "background tasks",
+    "background dynamic workflow",
+    "background dynamic workflows",
+    "remote dynamic workflow",
+    "remote dynamic workflows",
+    "cloud session",
+    "cloud sessions",
+];
+
 /// 返答が終わったあとも裏で何かが動いているか。入力欄の下のフッター
 /// `  ⏵⏵ bypass permissions on · 1 shell · ← 8 agents          /rc` の札を見る。
 ///
@@ -133,14 +153,18 @@ const BACKGROUND_NOUNS: &[&str] = &[
 /// 会話に残る文字で、裏の仕事が終わったあとも画面に残りうる (罫線より上にあり、
 /// 札の文言とも完全一致しないので当たらない)。
 pub fn has_background_work(screen_text: &str) -> bool {
-    let Some((_, end)) = last_rule(screen_text) else {
-        return false;
-    };
-    screen_text[end..]
+    footer_tokens(screen_text).any(is_background_pill)
+}
+
+/// 最後の罫線より後ろ (フッター) を、`·` と空白 2 個で区切った 1 つ分ずつ。
+/// 罫線が無い画面では空。
+fn footer_tokens(screen_text: &str) -> impl Iterator<Item = &str> {
+    last_rule(screen_text)
+        .map_or("", |(_, end)| &screen_text[end..])
         .lines()
         .flat_map(|line| line.split('·'))
         .flat_map(|piece| piece.split("  "))
-        .any(|token| is_background_pill(token.trim()))
+        .map(str::trim)
 }
 
 /// 画面で最後の罫線 (`─` が 3 個以上並んだ所) の (開始, 終了) バイト位置。
@@ -176,6 +200,14 @@ fn is_background_pill(token: &str) -> bool {
         && body
             .split(", ")
             .all(|part| is_count_and_noun(part, BACKGROUND_NOUNS))
+}
+
+/// [`is_background_pill`] のうち、担当 ([`AGENT_NOUNS`]) を 1 つでも含む札か。
+fn is_agent_pill(token: &str) -> bool {
+    is_background_pill(token)
+        && strip_leading_glyph(token)
+            .split(", ")
+            .any(|part| is_count_and_noun(part, AGENT_NOUNS))
 }
 
 /// 先頭が「英数字でない 1 文字 + 空白」なら、それを外す (`◇ 1 cloud session` /
@@ -313,6 +345,20 @@ fn is_running_agent_row(line: &str) -> bool {
     head.split_whitespace()
         .next_back()
         .is_some_and(is_seconds_word)
+}
+
+/// 裏で担当 (エージェント・workflow など) が動いているか。シェルや monitor だけなら偽。
+///
+/// 合図は 3 つで、どれか 1 つあれば真: 待ちの行 ([`is_waiting_for_background`]。
+/// シェル待ちの文言は無い)・フッターの下の一覧の行 ([`has_running_agent_row`])・
+/// フッターの札 ([`is_agent_pill`])。
+///
+/// [`displayed_status`] で使う: 担当が動いている間は、返答が終わっていてもユーザーの
+/// やることは無く、終われば知らせで次のターンが始まる。
+pub fn has_background_agents(screen_text: &str) -> bool {
+    is_waiting_for_background(screen_text)
+        || has_running_agent_row(screen_text)
+        || footer_tokens(screen_text).any(is_agent_pill)
 }
 
 /// トークン数の表記か: `302` / `47.7k` / `116.0k` / `1.2m` (数字と小数点 + 単位 1 文字まで)。
@@ -699,6 +745,9 @@ pub fn is_safe_to_stop(screen_text: &str) -> bool {
 /// 目印を立て、立っている間は 🟨 で出す ([`displayed_status`])。
 /// 一度そのタブを開いたら下ろし、裏が動いている間は 🟢 に戻す (ユーザー決定
 /// 2026-11-23「見るまでオレンジ」)。
+/// 担当 (エージェント・workflow) が動いている間は、目印が立っていても 🟢 で出す
+/// (ユーザー決定 2026-12-22「担当が動く間は緑」)。目印はここでは下ろさない:
+/// 担当が終わってシェルだけ残ったときに 🟨 へ戻すため。
 ///
 /// - `prev`: 前回の tick の判定 (目印で 🟨 にする前の値)
 /// - `now`: 今回の判定
@@ -714,8 +763,14 @@ pub fn unseen_turn_end(prev: ClaudeStatus, now: ClaudeStatus, unseen: bool, view
 
 /// タブ・サイドバーに出す状態。「返答は終わったが、まだ見ていない」の目印
 /// ([`unseen_turn_end`]) が立っていれば対応待ち (🟨)、無ければ判定どおり。
-pub fn displayed_status(detected: ClaudeStatus, unseen: bool) -> ClaudeStatus {
-    if unseen {
+/// 担当が動いている間 (`agents_running`・[`has_background_agents`]) は、目印が
+/// 立っていても判定どおり (🟢)。
+pub fn displayed_status(
+    detected: ClaudeStatus,
+    unseen: bool,
+    agents_running: bool,
+) -> ClaudeStatus {
+    if unseen && !agents_running {
         ClaudeStatus::NeedsAttention
     } else {
         detected
@@ -801,18 +856,18 @@ mod tests {
 
     use ClaudeStatus::{Background, Busy, Idle, NeedsAttention};
 
-    // 見ていないタブで返答が終わり、裏の仕事が残った → 見るまで 🟨。
+    // 見ていないタブで返答が終わり、裏にシェルだけが残った → 見るまで 🟨。
     #[test]
     fn turn_end_with_background_while_away_is_unseen() {
         assert!(unseen_turn_end(Busy, Background, false, false));
-        assert_eq!(displayed_status(Background, true), NeedsAttention);
+        assert_eq!(displayed_status(Background, true, false), NeedsAttention);
     }
 
     // そのタブを見ている間に返答が終わったなら、もう見た扱い (🟢 のまま)。
     #[test]
     fn turn_end_while_viewing_is_seen() {
         assert!(!unseen_turn_end(Busy, Background, false, true));
-        assert_eq!(displayed_status(Background, false), Background);
+        assert_eq!(displayed_status(Background, false, false), Background);
     }
 
     // 一度立ったら、開くまで裏の仕事が続くかぎり立ったまま。開いたら下りる。
@@ -845,8 +900,42 @@ mod tests {
     #[test]
     fn displayed_status_passes_through_when_seen() {
         for s in [Idle, Busy, Background, NeedsAttention] {
-            assert_eq!(displayed_status(s, false), s);
+            assert_eq!(displayed_status(s, false, false), s);
+            assert_eq!(displayed_status(s, false, true), s);
         }
+    }
+
+    // 担当が動いている間は、目印が立っていても 🟢 (ゆうさん決定 2026-12-22)。
+    #[test]
+    fn unseen_turn_end_is_green_while_agents_run() {
+        assert_eq!(displayed_status(Background, true, true), Background);
+    }
+
+    // 見ていないタブの tick の列。目印は担当が動いている間も覚えたままなので、
+    // 担当が終わってシェルだけ残ったら、開いていなくても 🟨 になる。
+    #[test]
+    fn unseen_tab_over_ticks_follows_the_agents() {
+        let mut detected = Busy;
+        let mut unseen = false;
+        let mut tick = |now, agents, viewing| {
+            unseen = unseen_turn_end(detected, now, unseen, viewing);
+            detected = now;
+            displayed_status(now, unseen, agents)
+        };
+        assert_eq!(tick(Busy, false, false), Busy);
+        // 返答が終わった。担当とシェルが動いている → 開かなくてもずっと 🟢
+        for _ in 0..3 {
+            assert_eq!(tick(Background, true, false), Background);
+        }
+        // 担当の行が 1 tick だけ消えた → その tick だけ 🟨
+        assert_eq!(tick(Background, false, false), NeedsAttention);
+        assert_eq!(tick(Background, true, false), Background);
+        // 担当が終わってシェルだけ → 開くまで 🟨
+        assert_eq!(tick(Background, false, false), NeedsAttention);
+        assert_eq!(tick(Background, false, false), NeedsAttention);
+        // 開いたら 🟢。離れても 🟨 には戻らない
+        assert_eq!(tick(Background, false, true), Background);
+        assert_eq!(tick(Background, false, false), Background);
     }
 
     // ---- detect_status ----
@@ -1738,6 +1827,153 @@ mod tests {
         assert_eq!(detect_status(&text), ClaudeStatus::NeedsAttention);
     }
 
+    // ---- has_background_agents / 裏で動いているのが担当か、シェルだけか ----
+
+    // 2026-12-22 のゆうさんのスクショの書き起こし (実物の trace ではない): 担当 2 人が
+    // 動いていて、ゆうさんのやることは無いのに、開くまで 🟨 だった。
+    fn screenshot_two_agents_running() -> String {
+        let rule = "─".repeat(100);
+        let top = format!("{} reply-proxy-inquiry-form ─", "─".repeat(70));
+        format!(
+            "\
+● 2 background agents launched (↓ to manage)
+   ├ note 料金画像の差し替え
+   └ マーケット比較表の1セル修正
+
+● 続きで見つけた 2 か所を、いま担当（Opus）2 人が裏で直しているところだよ。
+
+  終わったら結果を確かめて、記録まで書いてから報告するね。
+
+  このセッション: まだ閉じないで（裏で担当 2 人が作業中）
+
+✻ Waiting for 2 background agents to finish
+
+{top}
+❯\u{a0}
+{rule}
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 21 agents · ↓ to manage                    /rc
+
+  ● main
+  ○ general-purpose  note記事の6枚目画像を確認中                          2m 0s · ↓ 133.6k tokens
+  ○ general-purpose  比較表の1セルを修正中                               1m 36s · ↓ 100.3k tokens
+"
+        )
+    }
+
+    #[test]
+    fn screenshot_two_agents_running_stays_green_while_unseen() {
+        let text = screenshot_two_agents_running();
+        assert_eq!(detect_status(&text), Background);
+        assert!(has_background_agents(&text));
+        assert_eq!(
+            displayed_status(Background, true, has_background_agents(&text)),
+            Background
+        );
+    }
+
+    // 担当の名詞は、どれも裏の仕事の名詞でもある (片方だけ直すと札が読めなくなる)
+    #[test]
+    fn agent_nouns_are_background_nouns() {
+        for noun in AGENT_NOUNS {
+            assert!(BACKGROUND_NOUNS.contains(noun), "{noun}");
+        }
+    }
+
+    // 合図は 3 つ (待ちの行・一覧の行・フッターの札)。どれか 1 つで担当ありと読む
+    #[test]
+    fn each_agent_sign_alone_is_enough() {
+        // 待ちの行だけ (一覧の行も札も無い)
+        for line in [
+            "✻ Waiting for 1 background agent to finish",
+            "✻ Waiting for 2 dynamic workflows to finish",
+            "✻ Waiting for 2 background agents and 1 dynamic workflow to finish",
+        ] {
+            let text = screen_waiting(line, "  ⏵⏵ bypass permissions on · ← 8 agents");
+            assert!(!has_running_agent_row(&text), "{line}");
+            assert!(has_background_agents(&text), "{line}");
+        }
+        assert!(has_background_agents(REAL_WAITING_AGENT_SCREEN));
+        // 一覧の行だけ (待ちの行が出ないターン)
+        assert!(has_background_agents(
+            &screenshot_agent_running_without_waiting_line()
+        ));
+        // フッターの札だけ
+        for footer in [
+            "⏵⏵ bypass permissions on · 1 local agent · ← 8 agents",
+            "⏵⏵ bypass permissions on · 3 local agents",
+            "⏵⏵ bypass permissions on · 1 team",
+            "⏵⏵ bypass permissions on · 2 teams",
+            "⏵⏵ bypass permissions on · 1 background dynamic workflow",
+            "⏵⏵ bypass permissions on · ◇ 2 remote dynamic workflows",
+            "⏵⏵ bypass permissions on · ◇ 1 cloud session · ← 8 agents",
+            // 種類が混ざった札。シェルと monitor だけなら `1 shell, 1 monitor` と並ぶ
+            "⏵⏵ bypass permissions on · 3 background tasks · ← 8 agents",
+            "⏵⏵ bypass permissions on · 1 shell, 1 local agent",
+        ] {
+            let text = screen_with_footer("● started", footer);
+            assert!(has_background_agents(&text), "{footer}");
+        }
+    }
+
+    // シェル・見張りだけなら担当ではない → 今までどおり開くまで 🟨
+    #[test]
+    fn shells_and_monitors_are_not_agents() {
+        assert!(!has_background_agents(REAL_BACKGROUND_SCREEN));
+        for footer in [
+            "⏵⏵ bypass permissions on · 1 shell · ← 8 agents                  /rc",
+            "⏵⏵ bypass permissions on · 2 shells",
+            "⏵⏵ bypass permissions on · 1 shell, 1 monitor · ← 8 agents",
+            "⏵⏵ bypass permissions on · 2 monitors",
+            "⏵⏵ bypass permissions on · 2 MCP tasks",
+        ] {
+            let text = screen_with_footer("● started", footer);
+            assert_eq!(detect_status(&text), Background, "{footer}");
+            assert!(!has_background_agents(&text), "{footer}");
+            assert_eq!(
+                displayed_status(Background, true, has_background_agents(&text)),
+                NeedsAttention,
+                "{footer}"
+            );
+        }
+    }
+
+    // 担当とシェルの両方 → 担当あり
+    #[test]
+    fn agent_together_with_a_shell_is_an_agent() {
+        let text = screen_with_footer(
+            "● started",
+            "⏵⏵ bypass permissions on · 1 shell · ← 8 agents\n\n  ● main\n  ○ general-purpose  Run ping      2m 0s · ↓ 133.6k tokens",
+        );
+        assert!(has_background_work(&text));
+        assert!(has_background_agents(&text));
+    }
+
+    // 担当が終わってシェルだけ残った: 古い待ちの行・エージェント一覧への案内は数えない
+    #[test]
+    fn finished_agents_with_a_shell_left_are_not_agents() {
+        let text = screen_with_footer(
+            "✻ Waiting for 1 background agent to finish\n\n● Agent \"Run ping\" finished · 4s\n\n● 終わったよ。\n\n✻ Churned for 15s · done 16:34 · 1 shell still running",
+            "⏵⏵ bypass permissions on · 1 shell · /tasks to see subagents · ← 8 agents",
+        );
+        assert_eq!(detect_status(&text), Background);
+        assert!(!has_background_agents(&text));
+    }
+
+    // 何も動いていない・入力欄が無い・本文に同じ形の行があるだけ
+    #[test]
+    fn nothing_running_is_not_an_agent() {
+        assert!(!has_background_agents(REAL_DONE_SCREEN));
+        assert!(!has_background_agents(REAL_AGENT_DONE_SCREEN));
+        assert!(!has_background_agents(
+            "✻ Waiting for 1 background agent to finish\n\nDo you want to proceed?\n❯ 1. Yes\n  2. No"
+        ));
+        let text = screen_with_footer(
+            "● 例:\n  1 local agent\n  ○ general-purpose  Run ping      2m 0s · ↓ 133.6k tokens\n\n✻ Worked for 9s · done 10:09",
+            "⏵⏵ bypass permissions on · ← 8 agents",
+        );
+        assert!(!has_background_agents(&text));
+    }
+
     // ---- asks_for_decision / 裏で動いていても判断待ちならこちらの番 ----
 
     const SHELLS_FOOTER: &str = "  ⏵⏵ bypass permissions on · 2 shells · ← 8 agents          /rc\n\n  ● main\n  ◯ general-purpose  Scheduling final e2e-live.mjs run      1h 1m 46s · ↓ 440.5k tokens";
@@ -2400,6 +2636,10 @@ mod tests {
 }
 
 // Version History
+// - ver1.17 (2026-12-22): 担当 (エージェント・workflow) が裏で動いている間は、返答を
+//   まだ見ていないタブも 🟢 (ゆうさん決定)。has_background_agents / AGENT_NOUNS /
+//   is_agent_pill を足し、displayed_status に agents_running を足した。シェルだけのときは
+//   今までどおり開くまで 🟨。フッターの切り分けは footer_tokens に切り出して共用。
 // - ver1.16 (2026-12-13): v0.1.72 `--list --last` 用に、返答の本文 (会話ログの Markdown) の
 //   判断待ちの項目を返す `waiting_items` を足した。画面の asks_for_decision と同じ決まりを
 //   open_decision_items / decision_items (screen の印で 0 桁目の区切りを見るかだけ変える) に
