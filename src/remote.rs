@@ -687,8 +687,10 @@ pub fn pick_close_pane(
 }
 
 /// 純粋 (窓側): 閉じる予約を受け付けてよいか。`pane_exists` はそのペインが窓に
-/// あるか、`tab_count` は窓のタブ数。最後の 1 タブは閉じない (閉じると ccnest 自体が終わる)。
-pub fn check_close(pane_exists: bool, tab_count: usize) -> Result<(), String> {
+/// あるか、`tab_count` は窓のタブ数、`parent` はそのタブが Orchestrator か。最後の 1 タブは
+/// 閉じない (閉じると ccnest 自体が終わる)。Orchestrator のタブも閉じない (v0.1.81・先に
+/// 印を外す)。理由は「ペイン無し → 最後のタブ → Orchestrator」の順に見る。
+pub fn check_close(pane_exists: bool, tab_count: usize, parent: bool) -> Result<(), String> {
     if !pane_exists {
         return Err(
             "そのペインはこの窓にありません (すでに閉じたか、別の窓のペインです)".to_string(),
@@ -696,6 +698,9 @@ pub fn check_close(pane_exists: bool, tab_count: usize) -> Result<(), String> {
     }
     if tab_count <= 1 {
         return Err("この窓の最後のタブです (閉じると ccnest が終わるので閉じません)".to_string());
+    }
+    if let Some(why) = crate::tab_parent::refuses_close(parent, true) {
+        return Err(why.to_string());
     }
     Ok(())
 }
@@ -1415,17 +1420,29 @@ mod tests {
         assert!(resolve_close_target(Some("100"), Some("-1")).is_err());
     }
 
-    /// 窓側の判定: ペインが無い・最後の 1 タブは断る。
+    /// 窓側の判定: ペインが無い・最後の 1 タブ・Orchestrator のタブ (v0.1.81) は断る。
     #[test]
     fn check_close_refuses_unknown_pane_and_last_tab() {
-        assert!(check_close(true, 2).is_ok());
-        assert!(check_close(false, 3)
+        assert!(check_close(true, 2, false).is_ok());
+        assert!(check_close(false, 3, false)
             .unwrap_err()
             .contains("この窓にありません"));
-        assert!(check_close(true, 1).unwrap_err().contains("最後のタブ"));
-        assert!(check_close(true, 0).is_err());
+        assert!(check_close(true, 1, false)
+            .unwrap_err()
+            .contains("最後のタブ"));
+        assert!(check_close(true, 0, false).is_err());
         // ペインが無いことを先に言う。
-        assert!(check_close(false, 1)
+        assert!(check_close(false, 1, false)
+            .unwrap_err()
+            .contains("この窓にありません"));
+        // Orchestrator のタブは閉じない。
+        let e = check_close(true, 2, true).unwrap_err();
+        assert!(e.contains("Orchestrator") && e.contains("外す"), "{e}");
+        // 順番は「ペイン無し → 最後のタブ → Orchestrator」。
+        assert!(check_close(true, 1, true)
+            .unwrap_err()
+            .contains("最後のタブ"));
+        assert!(check_close(false, 2, true)
             .unwrap_err()
             .contains("この窓にありません"));
     }
@@ -1730,6 +1747,18 @@ mod tests {
             .to_string()
             .contains("最後のタブ"));
         assert!(format_close_reply(1, &by_pane(7, 5), &Reply::default()).is_err());
+        // v0.1.81: Orchestrator の断りも Err (exit 1) で、理由をそのまま見せる。
+        let orchestrator = Reply {
+            error: Some(check_close(true, 3, true).unwrap_err()),
+            ..Reply::default()
+        };
+        let e = format_close_reply(1, &by_sessions(&[A], 0), &orchestrator)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("タブを閉じられません") && e.contains("Orchestrator"),
+            "{e}"
+        );
     }
 
     /// 返事の JSON は欠けた項目を既定値で読める (版が違っても落ちない)。
@@ -2574,3 +2603,6 @@ mod tests {
 // ver0.7 - 2026-12-13 - v0.1.72: format_parent_reply says "Orchestrator" instead of 親タブ
 //                       (「タブ「…」を Orchestrator にしました」「Orchestrator を変えられません」…).
 //                       The JSON fields (parent) are unchanged.
+// ver0.8 - 2026-12-22 - v0.1.81: check_close(pane_exists, tab_count, parent) also refuses the
+//                       Orchestrator tab (tab_parent::KEEP_NOTICE) after the unknown-pane and
+//                       last-tab checks.

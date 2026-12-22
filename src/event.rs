@@ -1985,7 +1985,15 @@ fn handle_mouse(
         }
         TabMouseAction::Close(i) => {
             // 範囲外 idx (閉じた直後の古い矩形) は App 側で no-op。
-            app.close_tab(i);
+            let in_range = i < app.tabs.len();
+            if !app.close_tab(i) && in_range {
+                // Orchestrator のタブは閉じない (v0.1.81・お知らせは App 側)。タブは
+                // 減っていないので、描画済みの矩形はそのまま使える。
+                if input_trace_enabled() {
+                    trace_append_line(&format!("close_tab idx={i} refused=orchestrator"));
+                }
+                return;
+            }
             if input_trace_enabled() {
                 trace_append_line(&format!("close_tab idx={i} tabs_left={}", app.tabs.len()));
             }
@@ -7340,3 +7348,6 @@ mod fold_mark_tests {
 // ver0.41 - 2026-12-21 - v0.1.80: on the 2 s tick, when spawn_next_resume has nothing left to
 //                        open (Ok(false)), app.open_auto_orchestrator() opens the Orchestrator
 //                        tab once if the window has the setting on (errors go to the status line).
+// ver0.42 - 2026-12-22 - v0.1.81: middle-click on the Orchestrator tab is refused by close_tab
+//                        (false): the trace gets `close_tab idx=N refused=orchestrator` and
+//                        tab_rects are kept (no tab was removed).
