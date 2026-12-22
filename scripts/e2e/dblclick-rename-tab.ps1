@@ -227,6 +227,8 @@ function Write-Run($file, $extraArgs) {
     'set CCNEST_USAGE=off',
     'set CCNEST_INPUT_TRACE=1',
     "set CCNEST_TAB_NAMES=$store",
+    "set CCNEST_TAB_HOLDS=$(Join-Path $work 'tab-holds.json')", "set CCNEST_TAB_GROUPS=$(Join-Path $work 'tab-groups.json')",
+    "set CCNEST_SENDS_LOG=$(Join-Path $work 'sends.log')", 'set WORKLOG_OFF=1',
     "set CCNEST_CLAUDE_BIN=$shim",
     "`"$exe`" $extraArgs"
   ) -Encoding ASCII
@@ -406,3 +408,8 @@ try {
   Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
   "ccnest processes before=$($beforePids.Count) after=$(@(Get-Process ccnest -ErrorAction SilentlyContinue).Count)"
 }
+
+# Version History
+# ver0.2 - 2026-12-22 - v0.1.81: the run .cmd also points tab-holds / tab-groups / sends.log at
+#                       temp files and sets WORKLOG_OFF=1 (the throw-away window never touches
+#                       the real %APPDATA%\ccnest files or the work log).

@@ -5,6 +5,38 @@
 
 ---
 
+## 2026-12-22 — Orchestrator のタブを閉じられないようにする（v0.1.81）
+
+ブランチ: `feature/orchestrator-no-close`（main `c42bc58`＝v0.1.80 から）
+
+### 背景
+ゆうさん「Orchestratorのタブは消せないようにしようかな」。Orchestrator はほかのタブへ指示を届ける役で、うっかり閉じると中継が止まる。今までは Ctrl+W・中クリック・`ccnest --close` のどれでも確認なしで閉じていた。
+
+### 変更
+- `src/tab_parent.rs`: 純関数 `refuses_close(parent, removes_tab)`＝両方 true のときだけ断りの文 `KEEP_NOTICE`（「Orchestrator は閉じません (左の一覧で右クリック →「Orchestrator を外す」、または ccnest --parent --off のあとなら閉じられます)」）。お知らせと `--close` の返事で同じ文
+- `src/app.rs`: `close_tab(idx) -> bool`（Orchestrator はお知らせだけで false・控えも取らず、ペインも止めない）。`close_focused_pane() -> bool`（タブが消える最後の 1 ペインだけ断る・分割中の 1 ペインは閉じる）。`accept_close` は `check_close` に印を渡し、断るときは同じ文をお知らせにも出す。`process_pending_closes` は `close_tab` が false なら「閉じました」を出さない（予約のあとで Orchestrator にしたタブも閉じない）
+- `src/remote.rs`: `check_close(pane_exists, tab_count, parent)`。順番は「ペイン無し → 最後のタブ → Orchestrator」
+- `src/event.rs`: 中クリックで断られたら、トレースに `close_tab idx=N refused=orchestrator`・`tab_rects` は消さない
+- `scripts/e2e/orchestrator-no-close.ps1`（新規）・`scripts/e2e/dblclick-rename-tab.ps1`（起動の .cmd に holds／groups／sends.log の一時ファイルと `WORKLOG_OFF=1`）
+- `README.md`（キーの表の Ctrl+W・中クリック、`--close` の節、Orchestrator の節、ver0.1.81 の行）・`Cargo.toml`／`Cargo.lock` を 0.1.81
+- スキル `~/.claude/skills/ccnest-parent/SKILL.md` の「知っておくこと」に 1 行
+
+### 確かめたこと
+- 単体: `cargo fmt --all`・`cargo clippy --all-targets -- -D warnings`・`cargo test --all`（lib 864 passed・2 ignored、結合 2／5／2 passed。新しいテスト 5 本＋`check_close`・`format_close_reply` のテストに断りを足した）
+- E2E `scripts/e2e/orchestrator-no-close.ps1`（窓なし・偽 claude・一時ファイル・`WORKLOG_OFF=1`・`--to`／`--close` は使い捨ての窓の pid だけ）: 36 項目すべて ok で PASS
+  - 窓 W（左の一覧）: alpha の行を中クリック → 4 タブのまま・alpha が親・偽 claude が生きている・最後の行に「Orchestrator は閉じません…」／alpha を前面にして Ctrl+W → 同じ／`--close --after 0 --session <alpha>` → exit 1「タブを閉じられません: Orchestrator は閉じません…」・5 秒後も 4 タブ／bravo を中クリック → 3 タブ／右クリック「Orchestrator を外す」→ Ctrl+W で alpha が消える／delta を `--parent` → `--close` exit 1 → `--parent --off` → `--close --after 0` exit 0 で消える
+  - 窓 T（上のタブバー）: `1:xray` を中クリック → 2 タブのまま／Ctrl+D で分割 → Ctrl+W でペインが 2 → 1・タブと印は残る → もう一度 Ctrl+W → 残る（お知らせあり）／`--close --after 6 <yankee>` のすぐ後に `--parent <yankee>` → 10 秒後も yankee がある
+- 回し直し（同じ条件・環境変数で一時ファイルと `WORKLOG_OFF=1`）: `close-tab.ps1` 42 ok PASS・`parent-tab.ps1` 45 ok PASS・`auto-orchestrator.ps1` 17 ok PASS・`reopen-tab.ps1` 6 ok PASS・`dblclick-rename-tab.ps1` 29 ok PASS（どれも FAIL 0・ccnest のプロセスは前後とも 1＝ゆうさんの窓だけ）。`mmb-close-tab.ps1` は本物のキーボードを取るので回していない
+
+### 知っておくこと
+- 開いたままの窓は古い版で動いているので、開き直すまで今までどおり閉じられる。新しい `ccnest --close` を古い窓へ打っても閉じる（止めるのは窓の側）
+- 分割した Orchestrator のタブで、Claude の入ったペインだけを Ctrl+W で閉じることはできる（タブと印は残る）
+- Orchestrator が窓の最後の 1 タブのときも Ctrl+W・中クリックは止まる。窓を終えるのは Ctrl+Q
+- 上のタブバー表示（幅 90 未満・`CCNEST_SIDEBAR=off`）では右クリックのメニューが無いので、外すのは `ccnest --parent --off` だけ
+- 無くなっても自動では開き直さない（`open_auto_orchestrator` は変えていない）
+
+---
+
 ## 2026-12-21 — 窓を開いたら Orchestrator を自動で開く設定（v0.1.80）
 
 ブランチ: `feature/auto-orchestrator`（main `3971959`＝v0.1.79 から）

@@ -92,7 +92,8 @@ more), which leaves time for the last reply to show. The pane is found through
 pane (v0.1.51 and later); there is no `--to`, so another window's pane can not
 be closed by mistake. Only that pane's tab closes, never any other. It is
 refused, with a reason and exit code 1, when the window has only this one tab
-(closing it would end ccnest), when the pane is not in the window any more, or
+(closing it would end ccnest), when the pane is not in the window any more, when
+the tab is the orchestrator tab (v0.1.81: take the mark off first, see below), or
 when the environment variables are missing (a window started before v0.1.51, or
 a shell outside ccnest: restart that window first).
 
@@ -239,6 +240,14 @@ most one orchestrator: marking another tab takes the mark off the previous one (
 reply line names it). The same is in the right-click menu of a row of the
 sessions list: `Orchestrator にする` / `Orchestrator を外す` (the last item).
 
+Since v0.1.81 the orchestrator tab is not closed by mistake: middle-click,
+`Ctrl+W` on its last pane and `ccnest --close` leave it open and say so on the
+status line (`--close` exits with code 1 and closes nothing). `Ctrl+W` on one
+pane of a split orchestrator tab still closes that pane. To close it, take the
+mark off first (`Orchestrator を外す` in the right-click menu of its row, or
+`ccnest --parent --off`; with the tab bar instead of the sessions list only the
+command works), then close it as usual. `Ctrl+Q` still ends the whole window.
+
 The orchestrator tab is shown first in the sessions list under its own header
 `Orchestrator` (above every group, also above `保留`); its group is kept and it goes
 back there when the mark is taken off. In the tab bar (window narrower than
@@ -343,7 +352,7 @@ PowerShell 5.1 reads it with any console code page:
 | `Ctrl+D` | Split the focused pane vertically (new `claude` to the right) |
 | `Ctrl+E` | Split the focused pane horizontally (new `claude` below) |
 | `Ctrl+T` | Open a new tab with a fresh `claude` pane |
-| `Ctrl+W` | Close the focused pane (SIGTERM) |
+| `Ctrl+W` | Close the focused pane (SIGTERM). The last pane of the orchestrator tab is not closed (v0.1.81) |
 | `Ctrl+Shift+T` | Reopen the tab you closed last (resumes its Claude conversation; press again for older ones, up to 20). In Windows Terminal, unbind WT's own `ctrl+shift+t` first (see below) |
 | `Ctrl+V` | Paste the clipboard into the focused pane: an image (screenshot, a browser's "Copy image", Paint) is handed to Claude Code as `Alt+V` so it shows an `[Image #N]` chip; text is pasted as before. In Windows Terminal, unbind WT's own `ctrl+v` first (see below); `Ctrl+Shift+V` stays WT's text paste |
 | `Alt + ↑` / `Alt + ↓` | Previous / next tab |
@@ -373,7 +382,7 @@ PowerShell 5.1 reads it with any console code page:
 | Double-click on a tab (or `Alt+F` for the active tab) | Rename the tab. The current name starts out selected (blue band): type to replace it, `Backspace` clears it, `Enter` or a click anywhere else commits, `Esc` cancels. `Enter` without typing changes nothing; committing an empty name removes your name and brings the automatic one back. `Ctrl+V` and terminal paste go into the name (first line only) |
 | `Alt+C` | Put the active tab on hold: it moves to the far right of the tab bar and shrinks to a grey dot and its number (`●5`), and the next tab comes to the front. It stays on hold, whatever Claude does in it, until you open it and press `Alt+C` again. If Claude is idle at an empty prompt, it is stopped to free its memory; any key typed into the held tab starts it again where it left off |
 | Drag a tab left / right (left button) | Reorder the tabs — the tab floats under the pointer while you drag and the others slide aside, release to drop |
-| Middle-click (wheel click) on a tab | Close that tab and every pane in it (no confirmation — same as `Ctrl+W` per pane; closing the last tab quits) |
+| Middle-click (wheel click) on a tab | Close that tab and every pane in it (no confirmation — same as `Ctrl+W` per pane; closing the last tab quits). The orchestrator tab is not closed (v0.1.81) |
 | `Shift+PageUp` / `Shift+PageDown` | Scroll the focused pane one screen of history |
 | `Shift+↑` / `Shift+↓` | Scroll the focused pane one line of history |
 | any keystroke | Snaps the view back to the live tail |
@@ -895,3 +904,4 @@ ver0.1.77 - 2026-12-16 - Fix: where Claude Code uses Vertex AI and that is set o
 ver0.1.78 - 2026-12-19 - `--restore-model <model>` for `--restore` / `--restore-file` (also with `--add`): every reopened session starts with `claude --model <model>`. Same name check as `--resume-model`. Used by the desktop restore shortcut to reopen in Fable, or Opus when the Fable limit is used up.
 ver0.1.79 - 2026-12-19 - Fix: a tab where `/resume` was used inside the pane never got a Japanese name or an automatic group (and its context use and last request were not shown). Claude Code goes on writing into the resumed conversation's file, while ccnest kept reading the file of the id it started the pane with, which never appears. A pane started as a new session now looks every 10 s, in its project folder, for the log written since it started whose tail carries the pane's id as the top-level `session_id`, and follows it (`find_live_log`). Panes opened with `--resume` are unchanged. Check: `scripts/e2e/auto-group.ps1` P (a new tab whose fake claude appends a line with its `--session-id` to another session's log; v0.1.78 fails it), and with the real claude `scripts/e2e/resume-in-pane-real.ps1` (`/resume` in a new tab, then one turn; v0.1.78 fails it).
 ver0.1.80 - 2026-12-21 - Opt-in: a window opens the orchestrator tab by itself. With `"auto_orchestrator": true` in `%APPDATA%\ccnest\ui.json` or `CCNEST_AUTO_ORCHESTRATOR=on` (the env var wins; `off` turns it off; off by default), once the window's startup is done (all `--resume` / `--restore` tabs open) and none of its tabs is the orchestrator, it opens a new Claude session tab named `Orchestrator` (`bypassPermissions`, model `orchestrator_model` / `CCNEST_ORCHESTRATOR_MODEL`, default `sonnet`; first message `~/.claude/skills/ccnest-parent/first-message.md`, none if the file is missing) and marks it, so it is on top of the sessions list; the active tab does not change. Decided once per window: never for tabs added later with `--add`. Check: `scripts/e2e/auto-orchestrator.ps1` (fake claude; `-Real` with the real claude).
+ver0.1.81 - 2026-12-22 - The orchestrator tab can not be closed by mistake: middle-click (sessions list and tab bar), `Ctrl+W` on its last pane and `ccnest --close` leave it open and show `Orchestrator は閉じません (…)` on the status line; `--close` exits with code 1 and closes nothing, and a `--close` scheduled before the tab became the orchestrator does not close it either. `Ctrl+W` on one pane of a split orchestrator tab still closes that pane. Take the mark off first (right-click `Orchestrator を外す` or `ccnest --parent --off`), then it closes as before. The tab is not reopened by itself. Windows started before v0.1.81 still close it until they are reopened. Check: `scripts/e2e/orchestrator-no-close.ps1`.
