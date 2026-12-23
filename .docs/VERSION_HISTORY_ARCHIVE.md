@@ -5,6 +5,28 @@
 
 ---
 
+## 2026-12-23 — 担当に送った伝言が未読の間も 🟢（v0.1.83）
+
+ブランチ: `fix/agent-row-queued`（main `40cb615`＝v0.1.82 から）・計画と実装 Opus
+
+### 背景
+ゆうさん「なんで、オレンジアイコン？」。スクショは裏で担当が 1 人動いていて、ゆうさんのやることは無いタブ。開いて見ているのに 🟨 だった。
+
+### 原因
+動いている担当に SendMessage で伝言を足すと、担当が読むまで一覧の行の後ろに `· 1 queued` が付く（`3m 23s · ↓ 124.0k tokens · 1 queued`・Claude Code v2.1.356）。`is_running_agent_row` は ` tokens` で終わる行だけを見ていた。待ちの行も札も無い画面だったので、目印が 1 つも無くなった。`is_safe_to_stop` も同じ関数を使うので、この画面で保留（Alt+C）にすると担当ごと Claude を止めていた。
+
+### 変更
+- `src/pane/status.rs`: `strip_queued_count`（末尾の ` · <数字> queued` を外す）を足し、`is_running_agent_row` の頭で通す。ほかの後ろの文字は受けない（終わった担当の行が残る版が出たときに 🟢 が貼り付くのを防ぐ）
+- `scripts/e2e/agent-list-waiting.ps1` に `-Queued`・`fixtures/agent-list-queued-step1.txt`（新規）・README・`Cargo.toml`／`Cargo.lock` を 0.1.83
+
+### 確かめたこと
+- 先にテストを足して 2 本が落ちるのを見てから実装。`cargo fmt --all`・`cargo clippy --all-targets -- -D warnings`・`cargo test --all`（lib 874 passed・2 ignored、結合 2／5／2 passed）
+- E2E `-Queued`（窓なし・偽 claude）: v0.1.82 の exe で 🟨 と「保留で担当ごと止まる」を再現（4 項目 FAIL）→ 新しい exe で 10 項目 ok
+- 回し直し: `agent-list-waiting.ps1`（既定）10・`unseen-agents-green.ps1` 11、どれも PASS
+- 【未確認】本物の Claude Code の `1 queued` の画面（テストと E2E の画面はスクショからの書き起こし）
+
+---
+
 ## 2026-12-22 — 担当が動いている間は、開かなくても 🟢（v0.1.82）
 
 ブランチ: `fix/unseen-green-while-agents`（main `cd197ae`＝v0.1.81 から）・計画 Fable／実装 Opus

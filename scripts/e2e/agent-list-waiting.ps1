@@ -16,8 +16,14 @@
 #     Alt+C -> stopped (stopped=1 kept=0): the guard does not block the normal case
 # Step 1 is transcribed from a screenshot; the row and the step 2 footer have the shape
 # captured from Claude Code v2.1.331 (agent-list-real.ps1).
+#
+# -Queued: the agent row ends with `1 queued` (a message sent to the running agent that it
+# has not read yet; transcribed from the user's 2026-12-23 screenshot). Same checks.
+# Up to v0.1.82 that row was not recognised: step 1 was NeedsAttention and Alt+C stopped
+# claude together with the agent (run it with the old exe to see 1 and 1b fail).
 param(
-  [string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\ccnest.exe')
+  [string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\ccnest.exe'),
+  [switch]$Queued
 )
 $ErrorActionPreference = 'Stop'
 
@@ -32,12 +38,18 @@ $trace = Join-Path $work 'status-trace.txt'
 $flag = Join-Path $work 'next.flag'
 $screenFile = Join-Path $work 'screen.txt'
 $inputTrace = Join-Path $env:APPDATA 'ccnest\input-trace.log'
+$step1 = 'agent-list-step1.txt'; $tokens = '116.0k tokens'
+$rowRe = '(?m)^  \S general-purpose\s.*\s2m 17s \S \S 116\.0k tokens$'
+if ($Queued) {
+  $step1 = 'agent-list-queued-step1.txt'; $tokens = '124.0k tokens'
+  $rowRe = '(?m)^  \S general-purpose\s.*\s3m 23s \S \S 124\.0k tokens \S 1 queued$'
+}
 $shim = Join-Path $work 'claude-shim.cmd'
 # `title claude` = the generic title a real claude shows first (not taken as a task name).
 Set-Content $shim @(
   '@echo off',
   'title claude',
-  "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$shimPs`" -Dir `"$fixtures`" -Flag `"$flag`" -Step1 agent-list-step1.txt -Step2 agent-list-step2.txt"
+  "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$shimPs`" -Dir `"$fixtures`" -Flag `"$flag`" -Step1 $step1 -Step2 agent-list-step2.txt"
 ) -Encoding ASCII
 $run = Join-Path $work 'run.cmd'
 Set-Content $run @(
@@ -84,12 +96,12 @@ try {
   if (-not $cc) { throw "no new ccnest.exe" }
 
   "1. an agent row below the footer, no waiting line, no pill"
-  $t = Wait-Trace { param($t) $t.Contains('116.0k tokens') -and $t.Contains('to manage') } 40
+  $t = Wait-Trace { param($t) $t.Contains($tokens) -and $t.Contains('to manage') } 40
   Start-Sleep -Seconds 3
   $t = Trace
   Show-Trace $t
   Check ($t -notmatch 'Waiting for') "there is no waiting line on the screen"
-  Check ($t -match '(?m)^  \S general-purpose\s.*\s2m 17s \S \S 116\.0k tokens$') "the agent row is below the footer (elapsed + tokens)"
+  Check ($t -match $rowRe) "the agent row is below the footer (elapsed + tokens)"
   Check ((Field $t 'detected') -eq 'Background') "detected=Background (was NeedsAttention up to v0.1.53): $(Field $t 'detected')"
   Check ((Field $t 'status') -eq 'Background') "status=Background (the tab shows green): $(Field $t 'status')"
 

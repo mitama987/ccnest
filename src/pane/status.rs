@@ -322,7 +322,10 @@ pub fn has_running_agent_row(screen_text: &str) -> bool {
 
 /// 一覧の行のうち、動いているエージェントの行か:
 /// `<経過時間> · ↓ <数> tokens` で終わる (経過時間は `6s` / `2m 24s` / `1h 2m 3s` で、
-/// 必ず秒で終わる)。
+/// 必ず秒で終わる)。担当に送った伝言をまだ読んでいない間は、その後ろに
+/// ` · <数字> queued` が付く (2026-12-23 のゆうさんのスクショ・v2.1.356)。これだけは
+/// 外してから読む。ほかの後ろの文字は受けない: 終わった担当の行が残る版が出たときに
+/// 🟢 が貼り付くのを防ぐため。
 ///
 /// 当たらない行: `● main`・案内 (`← 8 agents` / `↓ to manage` /
 /// `/tasks to see subagents`)・利用制限のお知らせ・出だしの 1 秒の行 (`… 0s` だけで
@@ -330,7 +333,7 @@ pub fn has_running_agent_row(screen_text: &str) -> bool {
 /// 行頭の丸 (`◯` / `○`) とエージェントの種類・説明は見ない (毎回変わる)。
 fn is_running_agent_row(line: &str) -> bool {
     // 後ろから読む: ` tokens` ← `<数>` ← `↓` ← `·` ← `<n>s` (経過時間の最後の語)。
-    let Some(head) = line.trim_end().strip_suffix(" tokens") else {
+    let Some(head) = strip_queued_count(line.trim_end()).strip_suffix(" tokens") else {
         return false;
     };
     let Some((head, count)) = head.rsplit_once('↓') else {
@@ -345,6 +348,14 @@ fn is_running_agent_row(line: &str) -> bool {
     head.split_whitespace()
         .next_back()
         .is_some_and(is_seconds_word)
+}
+
+/// 行の末尾の ` · <数字> queued` を外す。無ければそのまま返す。
+fn strip_queued_count(line: &str) -> &str {
+    line.strip_suffix(" queued")
+        .and_then(|head| head.rsplit_once(" · "))
+        .filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        .map_or(line, |(head, _)| head)
 }
 
 /// 裏で担当 (エージェント・workflow など) が動いているか。シェルや monitor だけなら偽。
@@ -1588,6 +1599,9 @@ mod tests {
             "  ◯ general-purpose  a  5s · ↓1k tokens",
             // 丸が別の記号 (選んでいる行) でも、説明が数字で終わっていてもよい
             "  ❯ general-purpose  Retry step 3                    5s · ↓ 1k tokens",
+            // 担当がまだ読んでいない伝言の数が後ろに付く
+            "  ○ general-purpose  クラス値を確認中    3m 23s · ↓ 124.0k tokens · 1 queued",
+            "  ◯ general-purpose  a  5s · ↓ 302 tokens · 12 queued   ",
         ] {
             assert!(is_running_agent_row(row), "{row}");
             let text = screen_waiting("● started", &format!("  ⏵⏵ bypass\n\n  ● main\n{row}"));
@@ -1613,12 +1627,51 @@ mod tests {
             "  ◯ general-purpose  Run ping command   2s · 47.7k tokens",
             "  ◯ general-purpose  Run ping command   2s ↓ 47.7k tokens",
             "  ◯ general-purpose  Run ping command   2s · ↓ 47.7k tokens used",
+            // `· <数字> queued` 以外の後ろの文字は受けない
+            "  ◯ general-purpose  Run ping command   2s · ↓ 47.7k tokens · queued",
+            "  ◯ general-purpose  Run ping command   2s · ↓ 47.7k tokens · many queued",
+            "  ◯ general-purpose  Run ping command   2s · ↓ 47.7k tokens 1 queued",
+            "  ◯ general-purpose  Run ping command   2s · ↓ 47.7k tokens · done",
+            "  ◯ general-purpose  Run ping command   2s · 1 queued",
+            "  ◯ general-purpose  Run ping command   · 1 queued",
             "",
         ] {
             assert!(!is_running_agent_row(line), "{line}");
             let text = screen_waiting("● started", &format!("  ⏵⏵ bypass\n{line}"));
             assert_eq!(detect_status(&text), ClaudeStatus::NeedsAttention, "{line}");
         }
+    }
+
+    // 2026-12-23 のゆうさんのスクショの書き起こし (実物の trace ではない・claude v2.1.356):
+    // 動いている担当に SendMessage で伝言を足すと、担当が読むまで一覧の行の後ろに
+    // `· 1 queued` が付く。待ちの行も札も無く、目印はこの行だけ。
+    const QUEUED_AGENT_LIST_FOOTER: &str = "\
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 21 agents · ↓ to manage                                      /rc
+
+  ● main
+  ○ general-purpose  globals.cssのクラス値を確認中                       3m 23s · ↓ 124.0k tokens · 1 queued";
+
+    // v0.1.82 までは NeedsAttention = 🟨 で、保留 (Alt+C) にすると担当ごと止めていた
+    #[test]
+    fn running_agent_row_with_queued_message_is_background() {
+        let text = screen_waiting(
+            "● 今は Fable が図の HTML を書いているところ。\n\n  このセッション: まだ閉じないで（Fable が図を作成中）",
+            QUEUED_AGENT_LIST_FOOTER,
+        );
+        assert!(!has_background_work(&text));
+        assert!(!is_waiting_for_background(&text));
+        assert!(has_running_agent_row(&text));
+        assert!(has_background_agents(&text));
+        assert_eq!(detect_status(&text), ClaudeStatus::Background);
+        assert!(!is_safe_to_stop(&text));
+
+        // 今答える判断待ちがあれば、今までどおりこちらの番 (止めないのは同じ)
+        let asked = screen_waiting(
+            "▼ ゆうさんの判断待ち\n・① A か B のどれにするか",
+            QUEUED_AGENT_LIST_FOOTER,
+        );
+        assert_eq!(detect_status(&asked), ClaudeStatus::NeedsAttention);
+        assert!(!is_safe_to_stop(&asked));
     }
 
     // 会話の本文 (入力欄より上) に同じ形の行があっても当たらない
@@ -2636,6 +2689,9 @@ mod tests {
 }
 
 // Version History
+// - ver1.18 (2026-12-23): 担当の行の後ろに ` · <数字> queued` (担当がまだ読んでいない伝言)
+//   が付いていても、動いている担当の行と読む (strip_queued_count)。それまでは 🟨 になり、
+//   保留 (Alt+C) にすると担当ごと Claude を止めていた。
 // - ver1.17 (2026-12-22): 担当 (エージェント・workflow) が裏で動いている間は、返答を
 //   まだ見ていないタブも 🟢 (ゆうさん決定)。has_background_agents / AGENT_NOUNS /
 //   is_agent_pill を足し、displayed_status に agents_running を足した。シェルだけのときは

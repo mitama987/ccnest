@@ -1,0 +1,11 @@
+● 今は Fable が図の HTML を書いているところ。届いたら画像にして目で確かめるね。
+
+  このセッション: まだ閉じないで（Fable が図を作成中）
+
+{RULE}
+❯
+{RULE}
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 21 agents · ↓ to manage             /rc
+
+  ● main
+  ○ general-purpose  globals.cssのクラス値を確認中    3m 23s · ↓ 124.0k tokens · 1 queued
