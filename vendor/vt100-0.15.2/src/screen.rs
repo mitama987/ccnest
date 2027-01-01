@@ -82,6 +82,11 @@ pub struct Screen {
     errors: usize,
 
     reset_generation: u64,
+
+    // ccnest patch: see `Parser::set_merge_repaints`.
+    merge_repaints: bool,
+    // ccnest patch: between `CSI ? 2026 h` and `CSI ? 2026 l`.
+    synchronized: bool,
 }
 
 impl Screen {
@@ -111,13 +116,42 @@ impl Screen {
             errors: 0,
 
             reset_generation: 0,
+
+            merge_repaints: false,
+            synchronized: false,
         }
     }
 
     pub(crate) fn set_size(&mut self, rows: u16, cols: u16) {
-        self.grid.set_size(crate::grid::Size { rows, cols });
+        // ccnest patch: a width change folds the rows of the normal screen
+        // again, so what used to be at a given row number is somewhere else.
+        if cols != self.size().1 {
+            self.reset_generation += 1;
+        }
+        let changed = (rows, cols) != self.size();
+        self.grid.set_size_reflow(crate::grid::Size { rows, cols });
+        if changed
+            && self.merge_repaints
+            && !self.mode(MODE_ALTERNATE_SCREEN)
+        {
+            self.grid.expect_repaint();
+        }
         self.alternate_grid
             .set_size(crate::grid::Size { rows, cols });
+    }
+
+    // ccnest patch: see `Parser::set_merge_repaints`.
+    pub(crate) fn set_merge_repaints(&mut self, on: bool) {
+        self.merge_repaints = on;
+        self.grid.forget_repaint();
+    }
+
+    // ccnest patch: a frame is complete.
+    fn end_frame(&mut self) {
+        // the rows are not where they used to be
+        if self.grid.merge_repaint() {
+            self.reset_generation += 1;
+        }
     }
 
     /// Returns the current size of the terminal.
@@ -143,8 +177,10 @@ impl Screen {
     }
 
     /// Returns the total number of rows ever scrolled off the top of the
-    /// screen into the scrollback buffer (monotonic; unaffected by scrollback
-    /// eviction). Always 0 while the alternate screen is in use.
+    /// screen into the scrollback buffer (unaffected by scrollback eviction;
+    /// only grows, except that a width change or a merged repaint adjusts it to
+    /// the rows which are held then). Always 0 while the alternate screen is in
+    /// use.
     #[must_use]
     pub fn total_scrolled_off(&self) -> u64 {
         self.grid().total_scrolled_off()
@@ -157,7 +193,9 @@ impl Screen {
     }
 
     /// Incremented each time the screen is fully reset (RIS / `ESC c`), which
-    /// rebuilds both grids and restarts `total_scrolled_off` from 0. Callers
+    /// rebuilds both grids and restarts `total_scrolled_off` from 0, and each
+    /// time the width changes, which folds the rows again, or a repaint after
+    /// a resize is merged with the scrollback. Callers
     /// holding buffer-absolute coordinates can compare generations to detect
     /// that their coordinate space is no longer valid.
     #[must_use]
@@ -783,6 +821,7 @@ impl Screen {
     }
 
     fn enter_alternate_grid(&mut self) {
+        self.grid.forget_repaint();
         self.grid_mut().set_scrollback(0);
         self.set_mode(MODE_ALTERNATE_SCREEN);
         self.alternate_grid.allocate_rows();
@@ -851,6 +890,11 @@ impl Screen {
             .try_into()
             // width() can only return 0, 1, or 2
             .unwrap();
+        // ccnest patch: a wide character doesn't fit anywhere on a screen
+        // which is one column wide.
+        if width > size.cols {
+            return;
+        }
 
         // it doesn't make any sense to wrap if the last column in a row
         // didn't already have contents. don't try to handle the case where a
@@ -861,6 +905,10 @@ impl Screen {
         // (xterm handles this by introducing the concept of triple width
         // cells, which i really don't want to do).
         let mut wrap = false;
+        // ccnest patch: true if a wide character moves to the next row because
+        // only the last column is left. the cell there is either still empty,
+        // or has the space which ConPTY writes before moving on.
+        let mut pad = false;
         if pos.col > size.cols - width {
             let last_cell = self
                 .grid()
@@ -875,8 +923,22 @@ impl Screen {
             if last_cell.has_contents() || last_cell.is_wide_continuation() {
                 wrap = true;
             }
+            let prev_filled = size.cols > 1
+                && self
+                    .grid()
+                    .drawing_cell(crate::grid::Pos {
+                        row: pos.row,
+                        col: size.cols - 2,
+                    })
+                    .map_or(false, |cell| {
+                        cell.has_contents() || cell.is_wide_continuation()
+                    });
+            pad = width == 2
+                && prev_filled
+                && (last_cell.is_space()
+                    || (!wrap && pos.col == size.cols - 1));
         }
-        self.grid_mut().col_wrap(width, wrap);
+        self.grid_mut().col_wrap(width, wrap, pad);
         let pos = self.grid().pos();
 
         if width == 0 {
@@ -1003,6 +1065,14 @@ impl Screen {
                     // wide character after it.
                     .unwrap();
                 next_cell.set(' ', attrs);
+                // ccnest patch: see the end of this function
+                if pos.col + 2 == size.cols {
+                    self.grid_mut()
+                        .drawing_row_mut(pos.row)
+                        // we assume self.grid().pos().row is always valid
+                        .unwrap()
+                        .wrap(false);
+                }
             }
 
             let cell = self
@@ -1072,6 +1142,20 @@ impl Screen {
                 next_cell.set_wide_continuation(true);
                 self.grid_mut().col_inc(1);
             }
+
+            // ccnest patch: the last column was written again, so whether
+            // the line goes on is only known once the next character comes.
+            // ConPTY repaints every row after a resize and ends the ones
+            // which fill the width with CR LF: a mark left from before would
+            // join them to the next row.
+            if self.grid().pos().col >= size.cols {
+                let row = self.grid().pos().row;
+                self.grid_mut()
+                    .drawing_row_mut(row)
+                    // we assume self.grid().pos().row is always valid
+                    .unwrap()
+                    .wrap(false);
+            }
         }
     }
 
@@ -1140,8 +1224,14 @@ impl Screen {
         let visual_bell_count = self.visual_bell_count;
         let errors = self.errors;
         let reset_generation = self.reset_generation;
+        let base_cols = self.grid.base_cols();
+        let merge_repaints = self.merge_repaints;
 
         *self = Self::new(self.grid.size(), self.grid.scrollback_len());
+        // ccnest patch: the limit of the scrollback doesn't depend on how
+        // wide the screen was when it was reset.
+        self.grid.set_base_cols(base_cols);
+        self.merge_repaints = merge_repaints;
 
         self.title = title;
         self.icon_name = icon_name;
@@ -1200,6 +1290,7 @@ impl Screen {
 
     // CSI J
     fn ed(&mut self, mode: u16) {
+        self.grid.forget_repaint();
         let attrs = self.attrs;
         match mode {
             0 => self.grid_mut().erase_all_forward(attrs),
@@ -1286,7 +1377,12 @@ impl Screen {
                 &[1] => self.set_mode(MODE_APPLICATION_CURSOR),
                 &[6] => self.grid_mut().set_origin_mode(true),
                 &[9] => self.set_mouse_mode(MouseProtocolMode::Press),
-                &[25] => self.clear_mode(MODE_HIDE_CURSOR),
+                &[25] => {
+                    self.clear_mode(MODE_HIDE_CURSOR);
+                    if !self.synchronized {
+                        self.end_frame();
+                    }
+                }
                 &[47] => self.enter_alternate_grid(),
                 &[1000] => {
                     self.set_mouse_mode(MouseProtocolMode::PressRelease);
@@ -1307,6 +1403,7 @@ impl Screen {
                     self.enter_alternate_grid();
                 }
                 &[2004] => self.set_mode(MODE_BRACKETED_PASTE),
+                &[2026] => self.synchronized = true,
                 ns => {
                     if log::log_enabled!(log::Level::Debug) {
                         let n = if ns.len() == 1 {
@@ -1366,6 +1463,10 @@ impl Screen {
                     self.decrc();
                 }
                 &[2004] => self.clear_mode(MODE_BRACKETED_PASTE),
+                &[2026] => {
+                    self.synchronized = false;
+                    self.end_frame();
+                }
                 ns => {
                     if log::log_enabled!(log::Level::Debug) {
                         let n = if ns.len() == 1 {

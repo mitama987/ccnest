@@ -131,6 +131,9 @@ impl Pane {
             Arc::clone(&parser),
             hooks.clone(),
         )?;
+        if let (true, Ok(mut p)) = (claude_running, parser.lock()) {
+            p.set_merge_repaints(true); // 大きさを変えたあとの書き直しを、履歴と重ねない
+        }
         // claude が起動できなかった (shell フォールバック) ペインは追跡しない。
         // 新規のセッションは、ペインの中の `/resume` も追う (v0.1.79)。`--resume` で
         // 開いたペインの ID は昔の会話の ID なので、昔の `/resume` の行に当たらないよう追わない。
@@ -233,6 +236,11 @@ impl Pane {
     /// [`Pane::resize_if_changed`] の本体。`send` は PTY へ送って成否を返す
     /// (眠っているペインは送り先が無いので true)。テストで失敗を差し込むため
     /// に分けてある。
+    ///
+    /// 送る前に parser のロックを取り、`set_size` が終わるまで離さない。ConPTY は
+    /// 大きさを変えるとすぐ画面を描き直してくるので、先に reader スレッドが動くと、
+    /// 新しい幅の描き直しが古い幅の画面へ流れ込む。ロックの順は parser → PTY の中
+    /// (`PtyHandle` の inner)。reader も inner を持ったまま parser を取ることはない。
     fn apply_size(
         &mut self,
         rows: u16,
@@ -242,14 +250,16 @@ impl Pane {
         let Some((r, c)) = next_size(self.last_size, rows, cols) else {
             return false;
         };
+        let mut parser = self.parser.lock().ok();
         let sent = send(self, r, c);
         let mut parser_changed = false;
-        if let Ok(mut p) = self.parser.lock() {
+        if let Some(p) = &mut parser {
             if p.screen().size() != (r, c) {
                 p.set_size(r, c);
                 parser_changed = true;
             }
         }
+        drop(parser);
         if sent {
             self.last_size = Some((r, c));
         }
@@ -390,6 +400,80 @@ mod tests {
         assert!(!called);
     }
 
+    /// PTY へ送ってから parser の大きさを変え終わるまで、reader スレッドは parser に
+    /// 触れない (ConPTY の描き直しが、古い大きさの画面へ流れ込まない)。
+    #[test]
+    fn the_parser_stays_locked_from_the_send_to_the_resize() {
+        let mut pane = dormant_pane();
+        let parser = std::sync::Arc::clone(&pane.parser);
+        for (rows, sent) in [(30, true), (31, false)] {
+            let mut locked = false;
+            assert!(pane.apply_size(rows, 100, |_, _, _| {
+                locked = parser.try_lock().is_err();
+                sent
+            }));
+            assert!(locked, "sent: {sent}");
+            let p = parser.try_lock().expect("終わったら離す");
+            assert_eq!(p.screen().size(), (rows, 100));
+        }
+    }
+
+    /// 子が出力し続けている間に大きさを何度変えても固まらない。ときどき、送る前に
+    /// ロックを持ったまま待って、出力のパイプが詰まった所へ送る形も作る。
+    #[cfg(windows)]
+    #[test]
+    fn resizing_while_the_child_keeps_writing_does_not_hang() {
+        use std::time::{Duration, Instant};
+
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut pane = dormant_pane();
+            let mut cmd = portable_pty::CommandBuilder::new("cmd.exe");
+            let text = "0123456789".repeat(15);
+            cmd.args(["/c", &format!("for /L %i in (1,0,2) do @echo {text}")]);
+            pane.pty = Some(
+                crate::pane::pty::PtyHandle::spawn(
+                    cmd,
+                    std::sync::Arc::clone(&pane.parser),
+                    Default::default(),
+                )
+                .expect("spawn"),
+            );
+            let scrolled = |pane: &Pane| {
+                let p = pane.parser.lock().unwrap();
+                p.screen().total_scrolled_off()
+            };
+            // 前より後ろへ流れるまで待つ = 出力が届き続けている。
+            let wait_output = |pane: &Pane| {
+                let start = scrolled(pane);
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while scrolled(pane) <= start {
+                    assert!(Instant::now() < deadline, "出力が止まった");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            wait_output(&pane);
+            for i in 0..300u16 {
+                let (rows, cols) = (10 + i % 31, 40 + (i * 7) % 101);
+                pane.apply_size(rows, cols, |me, r, c| {
+                    if i % 30 == 0 {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    let sent = me.pty.as_ref().unwrap().resize(r, c);
+                    assert!(sent, "{i}");
+                    sent
+                });
+                assert_eq!(pane.last_size, Some((rows, cols)));
+            }
+            wait_output(&pane);
+            pane.terminate();
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(Duration::from_secs(90))
+            .expect("固まったか、途中で落ちた");
+    }
+
     #[test]
     fn resend_size_does_nothing_for_a_sleeping_pane() {
         let mut pane = dormant_pane();
@@ -419,6 +503,10 @@ mod tests {
 }
 
 // Version History
+// ver0.12 - 2027-01-01 - v0.1.86: apply_size holds the parser lock while it sends the size to
+//                        the PTY and resizes the parser, so ConPTY's repaint never lands in a
+//                        screen of the old size. Claude panes turn on set_merge_repaints (the
+//                        text Claude prints again after a resize is not kept twice).
 // ver0.11 - 2026-12-22 - v0.1.82: comment only (unseen_turn_end is not shown as yellow while
 //                        agents / workflows run, status::displayed_status).
 // ver0.10 - 2026-12-19 - v0.1.79: a pane started as a new session (SessionStart::New) tracks

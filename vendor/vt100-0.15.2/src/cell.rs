@@ -90,6 +90,24 @@ impl Cell {
         self.len > 0
     }
 
+    // ccnest patch: like `contents`, without allocating.
+    pub(crate) fn chars(&self) -> &[char] {
+        &self.contents[..self.len()]
+    }
+
+    // ccnest patch: nothing visible here apart from attributes. the second
+    // half of a wide character is not blank.
+    pub(crate) fn is_blank(&self) -> bool {
+        !self.is_wide_continuation()
+            && (!self.has_contents() || self.is_space())
+    }
+
+    // ccnest patch: exactly one space (what ConPTY writes to the last column
+    // when a wide character doesn't fit there).
+    pub(crate) fn is_space(&self) -> bool {
+        self.len() == 1 && self.contents[0] == ' '
+    }
+
     /// Returns whether the text data in the cell represents a wide character.
     #[must_use]
     pub fn is_wide(&self) -> bool {
