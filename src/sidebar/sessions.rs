@@ -8,6 +8,7 @@
 //! v0.1.67: 見出しから 🟨 の数を消した (🟨 のタブへは Alt+←→ で飛ぶ)。
 
 use crate::app::TabGroup;
+use crate::claude::group::fold;
 use crate::ui::{ellipsize_left, ellipsize_right, width_of};
 
 /// 単発の用事をまとめるグループ。名前の付いたグループより下に置く。
@@ -23,8 +24,8 @@ pub const PARENT_GROUP: &str = "Orchestrator";
 /// 使わせない (`claude::group`)。
 pub const OLD_PARENT_GROUP: &str = "親";
 
-/// 一覧でタブが入る所 (グループ)。並べる順は Parent → Named (最初に出た順) →
-/// Misc → Ungrouped → Held。
+/// 一覧でタブが入る所 (グループ)。並べる順は Parent → Named (最初に出た順・同じ系列は
+/// 隣どうし) → Misc → Ungrouped → Held ([`family_order`])。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Bucket {
     /// 親タブ (グループ・保留に関係なく一番上・v0.1.71)。
@@ -51,7 +52,7 @@ impl Bucket {
         }
     }
 
-    /// 並べる順の段 (Named は同じ段の中で最初に出た順)。
+    /// 並べる順の段 (Named の中の順は [`family_order`])。
     fn rank(&self) -> u8 {
         match self {
             Bucket::Parent => 0,
@@ -83,7 +84,8 @@ pub fn bucket_of(topic: Option<&str>, held: bool, parent: bool) -> Bucket {
 
 /// 純粋関数: グループごとのタブ (グループを並べる順・グループの中を並べる順)。
 /// `slots[i]` = タブ i の (グループ, 組)。グループは親 → 名前の付いたものが最初に
-/// 出た順 (タブ番号の順で最初に出た所) → 雑務 → 未分類 → 保留。グループの中は
+/// 出た順 (タブ番号の順で最初に出た所。末尾の数字だけ違う名前は隣どうし =
+/// [`family_order`]) → 雑務 → 未分類 → 保留。グループの中は
 /// 🟨 (`TabGroup::Left`) が上、🟢 (`TabGroup::Working`) が下、同じ組の中は
 /// タブ番号の順。タブの無いグループは出さない。
 pub fn grouped(slots: &[(Bucket, TabGroup)]) -> Vec<(Bucket, Vec<usize>)> {
@@ -94,12 +96,57 @@ pub fn grouped(slots: &[(Bucket, TabGroup)]) -> Vec<(Bucket, Vec<usize>)> {
             None => groups.push((bucket.clone(), vec![i])),
         }
     }
-    // sort_by_key は安定 = 名前の付いたグループは最初に出た順のまま。
-    groups.sort_by_key(|(b, _)| b.rank());
+    let mut groups = family_order(groups, |(b, _)| b);
     for (_, tabs) in &mut groups {
         tabs.sort_by_key(|i| slots[*i].1);
     }
     groups
+}
+
+/// 純粋関数: グループ名の (系列, 番号)。末尾の数字を外した残りが系列 (XTP3・XTP6 は
+/// どちらも `xtp`)。大文字小文字・全角半角・空白はならす。数字が無い・全部が数字・
+/// 大きすぎる数字のときは、名前全体が系列で番号なし。
+pub fn family_key(name: &str) -> (String, Option<u64>) {
+    let key = fold(name);
+    let family = key.trim_end_matches(|c: char| c.is_ascii_digit());
+    if family.is_empty() {
+        return (key, None);
+    }
+    match key[family.len()..].parse::<u64>() {
+        Ok(n) => (family.to_string(), Some(n)),
+        Err(_) => (key, None),
+    }
+}
+
+/// 最初に出た順に並んだ `items` を、グループを並べる順にする (v0.1.85): 段
+/// ([`Bucket::rank`]) → 系列 ([`family_key`]) が最初に出た所 → 番号 (なしが先・小さい
+/// 順) → 最初に出た順。XTP3 の次に XTP6 が来る。数字の無い名前だけなら、最初に出た
+/// 順のまま。一覧 ([`grouped`]) と右クリックの「<グループ> へ移す」で共用。
+pub fn family_order<T>(items: Vec<T>, bucket: impl Fn(&T) -> &Bucket) -> Vec<T> {
+    let mut families: Vec<String> = Vec::new();
+    let mut keyed = Vec::with_capacity(items.len());
+    for item in items {
+        let b = bucket(&item);
+        let rank = b.rank();
+        let (family, number) = match b {
+            Bucket::Named(name) => {
+                let (family, number) = family_key(name);
+                let at = families
+                    .iter()
+                    .position(|f| *f == family)
+                    .unwrap_or_else(|| {
+                        families.push(family);
+                        families.len() - 1
+                    });
+                (at, number)
+            }
+            _ => (0, None),
+        };
+        keyed.push(((rank, family, number), item));
+    }
+    // sort_by_key は安定 = 同じ鍵は最初に出た順のまま。None < Some。
+    keyed.sort_by_key(|(key, _)| *key);
+    keyed.into_iter().map(|(_, item)| item).collect()
 }
 
 /// 純粋関数: 見出しを出すか。全部が未分類 (保留も親も無い) なら出さない (P1 と同じ
@@ -460,6 +507,67 @@ mod tests {
         assert_eq!(flatten(&g), vec![1, 5, 3, 0, 6, 2, 4]);
     }
 
+    #[test]
+    fn family_key_splits_the_number_at_the_end() {
+        for (name, family, number) in [
+            ("XTP6", "xtp", Some(6)),
+            ("ｘｔｐ １２", "xtp", Some(12)),
+            ("TTP", "ttp", None),
+            ("TTP2", "ttp", Some(2)),
+            ("メルかり３", "メルかり", Some(3)),
+            ("Spike", "spike", None),
+            ("ダンススクール", "ダンススクール", None),
+            ("1アカウント1プロキシ", "1アカウント1プロキシ", None),
+            ("Yu-2026-CC", "yu-2026-cc", None),
+            ("2026", "2026", None),
+            // u64 に入らない数字は番号にしない
+            ("a99999999999999999999999", "a99999999999999999999999", None),
+        ] {
+            assert_eq!(family_key(name), (family.to_string(), number), "{name}");
+        }
+    }
+
+    /// v0.1.85: 末尾の数字だけ違う名前は隣どうし (番号の小さい順)。系列は、その中で
+    /// 一番先に出たグループの所に集まる。ほかのグループの順は変えない。
+    #[test]
+    fn groups_of_the_same_family_are_next_to_each_other() {
+        for (seen, want) in [
+            (
+                vec!["XTP3", "X本垢・Spike", "XTP6", "クーポン", "Trello"],
+                vec!["XTP3", "XTP6", "X本垢・Spike", "クーポン", "Trello"],
+            ),
+            (
+                vec!["XTP6", "Spike", "XTP3", "XTP5"],
+                vec!["XTP3", "XTP5", "XTP6", "Spike"],
+            ),
+            (vec!["TTP2", "ccnest", "TTP"], vec!["TTP", "TTP2", "ccnest"]),
+            (vec!["a10", "b", "a9"], vec!["a9", "a10", "b"]),
+            (vec!["ダンス", "Spike"], vec!["ダンス", "Spike"]),
+        ] {
+            let slots: Vec<_> = seen.iter().map(|n| (named(n), L)).collect();
+            let g = grouped(&slots);
+            let names: Vec<&str> = g.iter().map(|(b, _)| b.name()).collect();
+            assert_eq!(names, want, "{seen:?}");
+            let flat: Vec<&str> = flatten(&g).into_iter().map(|i| seen[i]).collect();
+            assert_eq!(flat, want, "{seen:?}");
+        }
+    }
+
+    /// 系列で集めても、親・雑務・未分類・保留の段は今までどおり。
+    #[test]
+    fn families_stay_between_the_parent_and_misc() {
+        let slots = vec![
+            (Bucket::Held, H),      // 0
+            (Bucket::Misc, L),      // 1
+            (named("XTP6"), L),     // 2
+            (Bucket::Ungrouped, L), // 3
+            (named("Spike"), L),    // 4
+            (named("XTP3"), L),     // 5
+            (Bucket::Parent, L),    // 6
+        ];
+        assert_eq!(flatten(&grouped(&slots)), vec![6, 5, 2, 4, 1, 3, 0]);
+    }
+
     /// グループの中は 🟨 (Left) が上、🟢 (Working) が下。同じ組はタブ番号の順。
     #[test]
     fn inside_a_group_attention_comes_before_working() {
@@ -816,3 +924,5 @@ mod tests {
 //                       `build_rows` (Row::Tab・「マーカー 番号 名前」・幅で `…`・
 //                       入力中は入力の末尾を見せる) とスクロール位置
 //                       `scroll_for` / `clamp_scroll`。
+// ver0.8 - 2027-01-01 - v0.1.85: 末尾の数字だけ違うグループ (XTP3・XTP6) を隣に並べる
+//                       (family_key / family_order・grouped が使う)。ほかの順は今までどおり。

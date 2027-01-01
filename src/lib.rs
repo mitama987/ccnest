@@ -5,6 +5,7 @@ pub mod claude;
 pub mod cli;
 pub mod cut;
 pub mod event;
+pub mod group_alias;
 pub mod keymap;
 pub mod mouse;
 pub mod pane;

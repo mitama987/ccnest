@@ -13,7 +13,8 @@
 //!   おいて頼み直す (1 セッションにつきこの起動中 [`MAX_ATTEMPTS`] 回まで)。
 //!   1 回の失敗で、窓を閉じるまで未分類のままにしないため
 //! - 返ってきた名前は、今あるグループと大文字小文字・全角半角・空白をならして
-//!   照らし、同じなら今ある綴りに寄せる ([`settle`])
+//!   照らし、同じなら今ある綴りに寄せる ([`settle`])。その前に別名の表
+//!   ([`crate::group_alias`]) で短い綴りにそろえる (XToolsPro6 → XTP6)
 //! - `CCNEST_AUTO_GROUP=off` で無効 (手で分けるだけ)。claude が見つからないときも無効
 //!
 //! 文面を試すときは `scripts/dev/try_group_prompt.py` (この [`SYSTEM_PROMPT`] を読み、
@@ -25,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use crate::claude::haiku::{Haiku, Job};
 use crate::claude::jp_title::clean_title;
+use crate::group_alias::{canon, Aliases};
 use crate::sidebar::sessions::{HELD_GROUP, OLD_PARENT_GROUP, PARENT_GROUP, UNGROUPED};
 
 /// グループを決める文面。改行を入れない (claude が `.cmd` のときも 1 つの引数で
@@ -145,9 +147,9 @@ pub fn fold(name: &str) -> String {
 
 /// 純粋関数: Haiku の返事をグループ名にする。`clean_title` で 1 行目だけ・引用符
 /// なしに整え (長文は捨てる)、「グループ名:」のような前置きを落とす。「未分類」
-/// 「保留」は名前にしない (None = 未分類のまま)。今あるグループとならして同じなら、
-/// 今ある綴りを返す。
-pub fn settle(raw: &str, existing: &[String]) -> Option<String> {
+/// 「保留」は名前にしない (None = 未分類のまま)。別名の表 (`aliases`) で短い綴りに
+/// そろえ、今あるグループとならして同じなら、今ある綴りを返す。
+pub fn settle(raw: &str, existing: &[String], aliases: &Aliases) -> Option<String> {
     let mut name = clean_title(raw)?;
     for label in ["グループ名", "グループ"] {
         if let Some(rest) = name.strip_prefix(label) {
@@ -158,6 +160,7 @@ pub fn settle(raw: &str, existing: &[String]) -> Option<String> {
             break;
         }
     }
+    let name = canon(&name, aliases);
     let key = fold(&name);
     if key.is_empty()
         || key == fold(UNGROUPED)
@@ -167,13 +170,23 @@ pub fn settle(raw: &str, existing: &[String]) -> Option<String> {
     {
         return None;
     }
-    Some(
-        existing
-            .iter()
-            .find(|g| fold(g) == key)
-            .cloned()
-            .unwrap_or(name),
-    )
+    Some(existing_spelling(name, existing))
+}
+
+/// 純粋関数: 手で打った・選んだグループ名を、別名の表と、ほかのタブに今ある綴りに
+/// そろえる (「XToolsPro6」と打っても XTP6 に入る)。
+pub fn settle_typed(name: &str, existing: &[String], aliases: &Aliases) -> String {
+    existing_spelling(canon(name, aliases), existing)
+}
+
+/// ならして同じ名前が `existing` にあれば、その綴り。無ければ `name` のまま。
+fn existing_spelling(name: String, existing: &[String]) -> String {
+    let key = fold(&name);
+    existing
+        .iter()
+        .find(|g| fold(g) == key)
+        .cloned()
+        .unwrap_or(name)
 }
 
 /// グループを頼むか決める材料 (タブ 1 本ぶん)。
@@ -363,6 +376,11 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
+    /// 別名の表が無いときの [`super::settle`]。
+    fn settle(raw: &str, existing: &[String]) -> Option<String> {
+        super::settle(raw, existing, &Aliases::default())
+    }
+
     #[test]
     fn the_prompt_has_no_newline() {
         // claude が .cmd でも 1 つの引数で渡せるように (Rust は改行入りの引数を .cmd に渡せない)。
@@ -448,6 +466,51 @@ mod tests {
             "新しい名前はそのまま"
         );
         assert_eq!(settle("雑務。", &existing).as_deref(), Some("雑務"));
+    }
+
+    /// v0.1.85: 別名の表があれば短い綴りにそろえる (今あるグループが無くても)。
+    #[test]
+    fn settle_uses_the_alias_table() {
+        let t = Aliases::from_pairs([("XToolsPro", "XTP")]);
+        let existing = names(&["XTP3", "XTP6"]);
+        assert_eq!(
+            super::settle("XToolsPro6\n", &existing, &t).as_deref(),
+            Some("XTP6")
+        );
+        assert_eq!(
+            super::settle("XToolsPro6", &[], &t).as_deref(),
+            Some("XTP6")
+        );
+        assert_eq!(
+            super::settle("グループ: XToolsPro3", &[], &t).as_deref(),
+            Some("XTP3")
+        );
+        assert_eq!(
+            super::settle("Spike", &existing, &t).as_deref(),
+            Some("Spike")
+        );
+        // 表が無ければ今までどおり
+        assert_eq!(
+            settle("XToolsPro6", &existing).as_deref(),
+            Some("XToolsPro6")
+        );
+        // 予約の名前に化ける別名は使わない
+        let bad = Aliases::from_pairs([("foo", "保留")]);
+        assert_eq!(super::settle("foo", &[], &bad), None);
+    }
+
+    #[test]
+    fn settle_typed_uses_the_table_and_the_existing_spelling() {
+        let t = Aliases::from_pairs([("XToolsPro", "XTP")]);
+        let existing = names(&["XTP6", "雑務"]);
+        for (typed, want) in [
+            ("XToolsPro6", "XTP6"),
+            ("xtp6", "XTP6"),
+            ("雑務", "雑務"),
+            ("新しい案件", "新しい案件"),
+        ] {
+            assert_eq!(settle_typed(typed, &existing, &t), want);
+        }
     }
 
     #[test]
@@ -682,3 +745,6 @@ mod tests {
 //                       (the parent header) like 「未分類」/「保留」.
 // ver0.4 - 2026-12-13 - v0.1.72: settle refuses PARENT_GROUP (now 「Orchestrator」, folded so
 //                       case / full-width also match) and still the old 「親」 (OLD_PARENT_GROUP).
+// ver0.5 - 2027-01-01 - v0.1.85: settle takes the alias table (group_alias::canon before the
+//                       reserved names and the existing spelling: XToolsPro6 -> XTP6);
+//                       settle_typed for a name typed or picked by hand. Prompt unchanged (g3).

@@ -5,6 +5,57 @@
 
 ---
 
+## 2027-01-01 — グループ名の表記そろえ（別名の表）・同じ系列を隣に並べる（v0.1.85）
+
+ブランチ: `feature/group-alias-family-order`（main `3ff6183`＝v0.1.83 から）・計画 Fable／実装 Opus
+
+### 背景
+ゆうさん「これは XTP3、XTP6 とかの表記にして（XToolsPro6 などと表記ゆれになってるので）あと、なるべく種類ごとに連続であった方が私が見やすいかな XTP3 の次は XTP6 みたいな」。
+
+### 原因
+- グループ名を付ける Haiku が「XToolsPro6」と返すことがあり、`settle` の `fold` は大小・全角半角・空白しかならさないので「XTP6」と別のグループになった
+- 名前の付いたグループは最初に出た順なので、XTP3 と XTP6 の間に別のグループが挟まった
+
+### 変更
+- `src/group_alias.rs`（新規）: 別名の表 `%APPDATA%\ccnest\group-aliases.json`（`CCNEST_GROUP_ALIASES`）。名前が長い綴り、または長い綴り + 数字なら短い綴りに。略し方は人によって違うので本体に書かず、表が無ければ何も変えない
+- `src/claude/group.rs`: `settle` が表を受ける・手入力用の `settle_typed`。文面は g3 のまま
+- `src/app.rs`: 保存済みのグループは読むときにそろえる（`tab-groups.json` は書き戻さない）・AI の返事・手で移したとき・`group_names` の順
+- `src/sidebar/sessions.rs`: `family_key`／`family_order`。系列（末尾の数字を外した残り）が最初に出た所に集まり、番号の小さい順。数字の無い名前の順は今までどおり
+- `scripts/e2e/auto-group.ps1` に場面 N と `-Only`・`session-groups-wt.ps1` に `-Family`
+
+### 確かめたこと
+- 先にテストを足し、別名 5 本・並び 3 本が落ちるのを見てから実装。`cargo fmt --all`・`cargo clippy --all-targets -- -D warnings`・`cargo test --all` は緑
+- E2E `auto-group.ps1`（窓なし・偽の Haiku・全場面）45 項目 PASS。N: 保存済みの XToolsPro3 → 見出し XTP3、返事の XToolsPro6 → 見出しも保存も XTP6、並びは XTP3・XTP6・Spike。表が無ければ長い綴りのまま
+- E2E `session-groups-wt.ps1 -Family`: 見出しが XTP3・XTP6・X本垢・Spike・クーポン・雑務
+
+### 残る制約
+- 表は起動時に 1 回読む。開いている窓は開き直すまで前の見出しのまま
+- AI の返事が前置きつきで 16 文字を超えると、前からある切り詰め（`clean_title`）が別名より先に効く
+
+---
+
+## 2027-01-01 — 下の行のモデル名の後ろに effort（v0.1.84）
+
+ブランチ: `feature/status-effort`（main `3ff6183`＝v0.1.83 から）・計画 Fable／実装 Opus
+
+### 背景
+ゆうさん「ccnestにeffortも表示して」。下の行にはモデル名しか出ておらず、high か xhigh かは動いている間のスピナー行でしか分からなかった。
+
+### 変更
+- `src/claude/session.rs`: assistant 行の最上位の `effort` を、モデル名と同じ行から読む（`SessionInfo.effort`・`effort_label`）。その行に無ければ None に戻す（前の行の値と違うモデルの組み合わせを出さない）。文字列以外の値でも行ごと読み捨てないよう `serde_json::Value` で受ける
+- `src/app.rs`: `focused_effort_label`
+- `src/ui/mod.rs`・`theme.rs`: モデル名の後ろに空白 1 つと effort（明るいオレンジ `status_effort`）。幅が足りないときは、使用量の残り時間の次・使用量の前に丸ごと落とす
+- `scripts/e2e/status-effort.ps1`（新規）・README・`Cargo.toml`／`Cargo.lock` を 0.1.84
+
+### 確かめたこと
+- 先にテストを足し、`effort` と `status_effort` が無いことで落ちるのを見てから実装。`cargo fmt --all`・`cargo clippy --all-targets -- -D warnings`・`cargo test --all`（lib 882 passed・2 ignored、結合 2／5／2 passed）
+- E2E（窓なし・本物の claude に偽の会話ログ・何も送らない）: 新しい exe で `Opus 5.6 high`・`Fable 5.2 xhigh`・`Haiku 4.5`（effort なし）の 3 場面 PASS。v0.1.83 の exe では前の 2 場面が FAIL
+
+### 残る制約
+- 出るのは最後の返答の effort。`/effort`・`/model` の直後と開き直した直後は、次の返答まで前の値のまま（モデル名と同じ）
+
+---
+
 ## 2026-12-23 — 担当に送った伝言が未読の間も 🟢（v0.1.83）
 
 ブランチ: `fix/agent-row-queued`（main `40cb615`＝v0.1.82 から）・計画と実装 Opus

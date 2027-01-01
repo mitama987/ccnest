@@ -660,7 +660,7 @@ The first status-bar row ends with your claude.ai plan usage, the same
 numbers `/usage` shows:
 
 ```
-cwd: C:\work\…\my-app │ Fable 5.1 │ ⎇ main │ 5h 42% ⏳2h10m · wk 18% · Fable 7% ⏳2d9h
+cwd: C:\work\…\my-app │ Fable 5.1 high │ ⎇ main │ 5h 42% ⏳2h10m · wk 18% · Fable 7% ⏳2d9h
 ```
 
 - `5h` = current session (5-hour window), `wk` = current week (all models),
@@ -673,8 +673,13 @@ cwd: C:\work\…\my-app │ Fable 5.1 │ ⎇ main │ 5h 42% ⏳2h10m · wk 18%
   usually do) share one countdown at the end of the group. A limit whose
   reset time has passed shows `0%` with no countdown until the next poll.
 - When the row is too narrow, the cwd and then the branch shrink first;
-  then the countdowns are dropped (the %-only text stays), and finally the
-  usage part is dropped whole before the model name.
+  then the countdowns are dropped (the %-only text stays), then the effort,
+  and finally the usage part is dropped whole before the model name.
+- The word after the model name (`high`, `xhigh`, …) is the effort of the
+  focused session's last reply, read from the same line of its transcript as
+  the model. After `/effort` or `/model`, and right after a session is
+  reopened, both keep showing the last reply's values until the next one. A
+  reply recorded without an effort shows the model name alone.
 - ccnest asks `https://api.anthropic.com/api/oauth/usage` every 5 minutes
   on a background thread, using the access token Claude Code saved in
   `~/.claude/.credentials.json` (or `$CLAUDE_CONFIG_DIR`). It only reads
@@ -742,7 +747,9 @@ moves the file. The list still closes in a window narrower than 90 cells.
   ```
 
   The orchestrator tab (v0.1.71, see "Mark the orchestrator tab") comes first under
-  `Orchestrator`. Groups come in the order they first appear, then `雑務`, then
+  `Orchestrator`. Groups come in the order they first appear — groups whose names
+  differ only in the number at the end stay together, lowest first (`XTP3`, then
+  `XTP6`, at the place of whichever appeared first; since v0.1.85) — then `雑務`, then
   `未分類` (tabs without a group), then `保留` (every held tab, whatever
   its group; a held orchestrator stays under `Orchestrator`). Inside a group 🟨 tabs are above 🟢 ones (a tab moves down
   after it has been green for 4 s, as in the tab bar); `Alt+↑/↓`,
@@ -763,6 +770,21 @@ moves the file. The list still closes in a window narrower than 90 cells.
   of its group is remembered as an empty group), so they come back after
   `Ctrl+Shift+T`, `--resume`, `--add` and `--restore` (they follow a
   session whose id changed). `CCNEST_TAB_GROUPS=<path>` moves the file.
+
+  **Group name aliases** (since v0.1.85, optional). When one product gets two
+  spellings (`XToolsPro6` and `XTP6`), put the long and the short one in
+  `%APPDATA%\ccnest\group-aliases.json`:
+
+  ```json
+  { "XToolsPro": "XTP" }
+  ```
+
+  A group named exactly like the long spelling, or the long spelling followed by
+  digits, is then shown and saved as the short one (`XToolsPro6` → `XTP6`; case,
+  full/half width and spaces are ignored). It applies to the AI's answer, to a name
+  typed by hand and to groups already saved (they are read in the short spelling;
+  the file is not rewritten). Read once at start, so reopen the window after a
+  change. Without the file nothing changes. `CCNEST_GROUP_ALIASES=<path>` moves it.
 
   **Automatic groups** (since v0.1.65). Once a Claude tab's name is
   settled (a name given by hand or with `/rename`, or the Japanese name of
@@ -910,3 +932,5 @@ ver0.1.80 - 2026-12-21 - Opt-in: a window opens the orchestrator tab by itself. 
 ver0.1.81 - 2026-12-22 - The orchestrator tab can not be closed by mistake: middle-click (sessions list and tab bar), `Ctrl+W` on its last pane and `ccnest --close` leave it open and show `Orchestrator は閉じません (…)` on the status line; `--close` exits with code 1 and closes nothing, and a `--close` scheduled before the tab became the orchestrator does not close it either. `Ctrl+W` on one pane of a split orchestrator tab still closes that pane. Take the mark off first (right-click `Orchestrator を外す` or `ccnest --parent --off`), then it closes as before. The tab is not reopened by itself. Windows started before v0.1.81 still close it until they are reopened. Check: `scripts/e2e/orchestrator-no-close.ps1`.
 ver0.1.82 - 2026-12-22 - A tab whose reply ended while you were on another tab stays 🟢 as long as background agents or workflows are running (since v0.1.53 it was 🟨 until you opened it). With only a shell or monitor left it is still 🟨 until opened, also when the agents finish and a shell stays behind. A "waiting for your decision" section with an item to answer is 🟨 as before. Windows started before v0.1.82 keep the old colours until they are reopened. Check: `scripts/e2e/unseen-agents-green.ps1`.
 ver0.1.83 - 2026-12-23 - Fix: a tab was 🟨 although a background agent was running, while that agent had a message it had not read yet. Claude Code then ends the agent's row below the footer with `· 1 queued` (`3m 23s · ↓ 124.0k tokens · 1 queued`), which was not recognised as a running agent; with no other sign on the screen the tab looked as if it was waiting for you, and putting it on hold (`Alt+C`) stopped Claude together with the agent. Both are fixed. Windows started before v0.1.83 keep the old behaviour until they are reopened. Check: `scripts/e2e/agent-list-waiting.ps1 -Queued` (v0.1.82 fails it).
+ver0.1.84 - 2027-01-01 - The status bar shows the effort of the focused session's last reply right after the model name (`Opus 5.6 high`), in a lighter orange. It is read from the same transcript line as the model (top-level `effort`), so a reply recorded without one shows the model name alone, and after `/effort` the old value stays until the next reply. On a narrow window the effort is dropped whole after the countdowns and before the usage part. E2E `scripts/e2e/status-effort.ps1` (throw-away window, fake transcript, nothing sent to claude).
+ver0.1.85 - 2027-01-01 - Groups in the sessions list: groups whose names differ only in the number at the end are next to each other, lowest first (`XTP3`, `XTP6`, then the rest; before, groups came strictly in the order they first appeared). New optional alias table `%APPDATA%\ccnest\group-aliases.json` (`{ "XToolsPro": "XTP" }`, `CCNEST_GROUP_ALIASES=<path>`): the same product no longer ends up in two groups because of two spellings (`XToolsPro6` / `XTP6`). Windows started before v0.1.85 keep the old names and order until they are reopened. Check: `scripts/e2e/auto-group.ps1` N, `scripts/e2e/session-groups-wt.ps1 -Family`.
