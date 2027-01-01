@@ -149,3 +149,5 @@ pub fn default_theme() -> Theme {
 //                       in dark grey (marker dot and number).
 // ver0.10 - 2026-12-12 - Added session_header (bold white) for the group headers
 //                        of the sessions list (v0.1.64).
+// ver0.11 - 2027-01-01 - Added status_effort (light orange) for the effort after
+//                        the model name (v0.1.84).

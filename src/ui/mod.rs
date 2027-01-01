@@ -3004,3 +3004,6 @@ mod tests {
 //                        (bucket_of(topic, held, parent)) = the 「親」 header on top.
 // ver0.33 - 2026-12-16 - v0.1.74: comment only — group_rects still holds the whole header
 //                        row; only its mark (event::on_fold_mark) folds the group.
+// ver0.34 - 2027-01-01 - v0.1.84: the status bar shows the effort after the model name
+//                        (StatusLayout.effort / model_block); dropped whole after the
+//                        countdowns and before the usage part.

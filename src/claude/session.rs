@@ -2316,3 +2316,5 @@ mod tests {
 //                        was searched and which files are the pane's) and reads that file from
 //                        the start. SessionTailer::new never switches. path() / follow_now().
 //                        find_live_log_cost (ignored) measures one search on a real folder.
+// ver0.13 - 2027-01-01 - v0.1.84: SessionInfo.effort, from the top-level "effort" of the same
+//                        assistant line as the model (effort_label; cleared when that line has none).
