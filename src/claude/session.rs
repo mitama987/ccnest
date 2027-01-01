@@ -61,6 +61,9 @@ pub struct SessionInfo {
     pub usage: Option<ContextUsage>,
     /// 最後の非 synthetic な assistant 行の `message.model` (生の ID)。
     pub model: Option<String>,
+    /// [`SessionInfo::model`] と同じ行の `effort` (`high` / `xhigh` …)。その行に
+    /// 無ければ None (前の行の値は残さない)。
+    pub effort: Option<String>,
     /// このセッションが「今なにをしているか」の表示用文字列。
     /// 最後の実ユーザー発話 (または summary 行) の先頭行。OSC タイトルが
     /// 取れないときのフォールバック表示に使う。
@@ -93,6 +96,10 @@ struct Entry {
     kind: Option<String>,
     #[serde(default)]
     message: Option<Message>,
+    /// assistant 行の effort。`message` の中ではなく行の最上位にある。文字列以外が
+    /// 来ても行ごと読み捨てないよう、型を決めずに受ける ([`effort_label`])。
+    #[serde(default)]
+    effort: Option<serde_json::Value>,
     /// `type:"summary"` 行の要約文字列。
     #[serde(default)]
     summary: Option<String>,
@@ -290,6 +297,7 @@ fn apply_line(line: &str, info: &mut SessionInfo) {
             }
             if let Some(m) = msg.model {
                 info.model = Some(m);
+                info.effort = effort_label(entry.effort.as_ref());
             }
             if let Some(u) = msg.usage {
                 let used = u.total();
@@ -327,6 +335,18 @@ fn apply_line(line: &str, info: &mut SessionInfo) {
         }
         _ => {}
     }
+}
+
+/// 表示してよい effort の最大文字数。
+const EFFORT_MAX_CHARS: usize = 12;
+
+/// 純粋関数: 行の `effort` を表示用の小文字にする。英字だけの短い文字列でなければ None。
+/// 値の一覧は持たない (新しい段が増えてもそのまま出る)。
+fn effort_label(v: Option<&serde_json::Value>) -> Option<String> {
+    let s = v?.as_str()?.trim();
+    let ok =
+        !s.is_empty() && s.len() <= EFFORT_MAX_CHARS && s.chars().all(|c| c.is_ascii_alphabetic());
+    ok.then(|| s.to_ascii_lowercase())
 }
 
 fn non_empty(s: Option<String>) -> Option<String> {
@@ -1829,6 +1849,81 @@ mod tests {
         assert_eq!(t.info().task.as_deref(), Some("次の依頼"));
     }
 
+    // ---- effort ------------------------------------------------------------
+
+    /// `message` の外 (行の最上位) に `"effort"` を持つ assistant 行。`effort` は JSON のまま。
+    fn effort_line(model: &str, effort: &str) -> String {
+        format!(
+            "{{\"type\":\"assistant\",\"effort\":{effort},\"message\":{{\"model\":\"{model}\",\"usage\":{{\"input_tokens\":5}}}}}}\n"
+        )
+    }
+
+    #[test]
+    fn effort_comes_from_the_top_level_of_the_last_assistant_line() {
+        let one = effort_line("claude-opus-5-6", "\"high\"");
+        assert_eq!(session_info_from_str(&one).effort.as_deref(), Some("high"));
+        let two = effort_line("claude-opus-5-6", "\"medium\"")
+            + &effort_line("claude-opus-5-6", "\"xhigh\"");
+        assert_eq!(session_info_from_str(&two).effort.as_deref(), Some("xhigh"));
+    }
+
+    #[test]
+    fn effort_is_cleared_by_a_model_line_without_effort() {
+        // 前の行の effort を残すと「Haiku 4.5 high」という無い組み合わせが出る。
+        let jsonl = effort_line("claude-opus-5-6", "\"high\"")
+            + "{\"type\":\"assistant\",\"message\":{\"model\":\"claude-haiku-4-5-20251001\"}}\n";
+        let info = session_info_from_str(&jsonl);
+        assert_eq!(info.model.as_deref(), Some("claude-haiku-4-5-20251001"));
+        assert_eq!(info.effort, None);
+    }
+
+    #[test]
+    fn effort_survives_synthetic_and_modelless_lines() {
+        let jsonl = effort_line("claude-opus-5-6", "\"high\"")
+            + &effort_line("<synthetic>", "\"low\"")
+            + "{\"type\":\"assistant\",\"effort\":\"low\",\"message\":{\"usage\":{\"input_tokens\":9}}}\n"
+            + "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n";
+        let info = session_info_from_str(&jsonl);
+        assert_eq!(info.model.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(info.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn odd_effort_values_do_not_lose_the_model_or_usage() {
+        for odd in [
+            "3",
+            "null",
+            "{\"level\":\"high\"}",
+            "\"\"",
+            "\"very high\"",
+            "\"abcdefghijklm\"",
+        ] {
+            let info = session_info_from_str(&effort_line("claude-opus-5-6", odd));
+            assert_eq!(info.model.as_deref(), Some("claude-opus-5-6"), "{odd}");
+            assert_eq!(info.usage.unwrap().used, 5, "{odd}");
+            assert_eq!(info.effort, None, "{odd}");
+        }
+        let info = session_info_from_str(&effort_line("claude-opus-5-6", "\" HIGH \""));
+        assert_eq!(info.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn tailer_follows_an_effort_change() {
+        let (_d, path) = write_tmp("e.jsonl", &effort_line("claude-opus-5-6", "\"high\""));
+        let mut t = SessionTailer::new(Some(path.clone()));
+        t.refresh();
+        assert_eq!(t.info().effort.as_deref(), Some("high"));
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(effort_line("claude-opus-5-6", "\"xhigh\"").as_bytes())
+            .unwrap();
+        drop(f);
+        t.refresh();
+        assert_eq!(t.info().effort.as_deref(), Some("xhigh"));
+    }
+
     // ---- pretty_model ------------------------------------------------------
 
     #[test]
@@ -2221,3 +2316,5 @@ mod tests {
 //                        was searched and which files are the pane's) and reads that file from
 //                        the start. SessionTailer::new never switches. path() / follow_now().
 //                        find_live_log_cost (ignored) measures one search on a real folder.
+// ver0.13 - 2027-01-01 - v0.1.84: SessionInfo.effort, from the top-level "effort" of the same
+//                        assistant line as the model (effort_label; cleared when that line has none).
