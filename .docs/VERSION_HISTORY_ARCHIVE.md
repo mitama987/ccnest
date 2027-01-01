@@ -5,6 +5,29 @@
 
 ---
 
+## 2027-01-01 — グループ名の表記そろえ（別名の表）・同じ系列を隣に並べる（v0.1.85）
+
+ブランチ: `feature/group-alias-family-order`（main `3ff6183`＝v0.1.83 から）・計画 Fable／実装 Opus
+
+### 背景
+ゆうさん「これは XTP3、XTP6 とかの表記にして（XToolsPro6 などと表記ゆれになってるので）あと、なるべく種類ごとに連続であった方が私が見やすいかな XTP3 の次は XTP6 みたいな」。
+
+### 原因
+- グループ名を付ける Haiku が「XToolsPro6」と返すことがあり、`settle` の `fold` は大小・全角半角・空白しかならさないので「XTP6」と別のグループになった
+- 名前の付いたグループは最初に出た順なので、XTP3 と XTP6 の間に別のグループが挟まった
+
+### 変更
+- `src/group_alias.rs`（新規）: 別名の表 `%APPDATA%\ccnest\group-aliases.json`（`CCNEST_GROUP_ALIASES`）。名前が長い綴り、または長い綴り + 数字なら短い綴りに。略し方は人によって違うので本体に書かず、表が無ければ何も変えない
+- `src/claude/group.rs`: `settle` が表を受ける・手入力用の `settle_typed`。文面は g3 のまま
+- `src/app.rs`: 保存済みのグループは読むときにそろえる（`tab-groups.json` は書き戻さない）・AI の返事・手で移したとき・`group_names` の順
+- `src/sidebar/sessions.rs`: `family_key`／`family_order`。系列（末尾の数字を外した残り）が最初に出た所に集まり、番号の小さい順。数字の無い名前の順は今までどおり
+- `scripts/e2e/auto-group.ps1` に場面 N と `-Only`・`session-groups-wt.ps1` に `-Family`
+
+### 確かめたこと
+@@VERIFY@@
+
+---
+
 ## 2026-12-23 — 担当に送った伝言が未読の間も 🟢（v0.1.83）
 
 ブランチ: `fix/agent-row-queued`（main `40cb615`＝v0.1.82 から）・計画と実装 Opus
