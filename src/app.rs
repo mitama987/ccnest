@@ -1721,6 +1721,16 @@ impl App {
         )
     }
 
+    /// フォーカス中ペインの最後の返答の effort (`high` / `xhigh` …)。claude が
+    /// 走っていない・ログに無いときは None。
+    pub fn focused_effort_label(&self) -> Option<String> {
+        let pane = self.panes.get(&self.current_tab().focused)?;
+        if !pane.claude_running {
+            return None;
+        }
+        pane.session.info().effort.clone()
+    }
+
     /// フォーカス中ペインの cwd のブランチ名。
     pub fn focused_branch(&self) -> Option<&str> {
         let cwd = self
@@ -4401,3 +4411,5 @@ mod tests {
 //                        displayed_status, so a tab whose reply ended unseen stays green while
 //                        agents / workflows run (a shell alone is still yellow until opened).
 //                        CCNEST_STATUS_TRACE headers end with agents=.
+// ver0.41 - 2027-01-01 - v0.1.84: focused_effort_label (the effort of the focused pane's last
+//                        reply; None for a shell pane).

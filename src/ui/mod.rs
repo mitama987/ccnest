@@ -444,6 +444,8 @@ const MIN_BRANCH_WIDTH: usize = 8;
 struct StatusLayout {
     cwd: String,
     model: String,
+    /// モデル名の後ろに空白 1 つで付ける effort (`high` など)。途中で切らない。
+    effort: String,
     branch: String,
     /// 利用制限 (`5h 42% ⏳2h10m · wk 18% · Fable 7% ⏳2d9h`)。途中で切らない:
     /// 入らなければまず % だけ (`5h 42% · wk 18% · Fable 7%`) に差し替え、
@@ -452,6 +454,15 @@ struct StatusLayout {
 }
 
 impl StatusLayout {
+    /// モデル名と effort をつないだ 1 かたまり (幅の計算用)。
+    fn model_block(&self) -> String {
+        if self.effort.is_empty() {
+            self.model.clone()
+        } else {
+            format!("{} {}", self.model, self.effort)
+        }
+    }
+
     fn segments(&self) -> impl Iterator<Item = (&str, u8)> {
         [
             (self.cwd.as_str(), 0u8),
@@ -533,11 +544,12 @@ fn joined_width(parts: &[&str]) -> usize {
 ///
 /// **モデル名を最後まで守る**（cwd は既にタブタイトルにも出ているため）。
 /// 削る順は cwd → ブランチ → 利用制限の残り時間 (`usage_full` → `usage_bare`)
-/// → 利用制限を丸ごと → モデル。利用制限は途中で切ると読み違えるので、
-/// 詰めずに段階ごと差し替える。
+/// → effort → 利用制限を丸ごと → モデル。利用制限と effort は途中で切ると
+/// 読み違えるので、詰めずに段階ごと差し替える。
 fn layout_status(
     cwd: &str,
     model: &str,
+    effort: &str,
     branch: &str,
     usage_full: &str,
     usage_bare: &str,
@@ -546,10 +558,12 @@ fn layout_status(
     let mut l = StatusLayout {
         cwd: cwd.to_string(),
         model: model.to_string(),
+        effort: effort.to_string(),
         branch: branch.to_string(),
         usage: usage_full.to_string(),
     };
-    let fits = |l: &StatusLayout| joined_width(&[&l.cwd, &l.model, &l.branch, &l.usage]) <= width;
+    let fits =
+        |l: &StatusLayout| joined_width(&[&l.cwd, &l.model_block(), &l.branch, &l.usage]) <= width;
 
     if fits(&l) {
         return l;
@@ -557,7 +571,7 @@ fn layout_status(
 
     // 1) cwd を左から詰める。確保できる幅が足りなければ丸ごと落とす。
     if !l.cwd.is_empty() {
-        let others = joined_width(&[&l.model, &l.branch, &l.usage]);
+        let others = joined_width(&[&l.model_block(), &l.branch, &l.usage]);
         let sep = if others > 0 { STATUS_SEP_W } else { 0 };
         let avail = width.saturating_sub(others + sep);
         l.cwd = if avail >= MIN_CWD_WIDTH {
@@ -572,7 +586,7 @@ fn layout_status(
 
     // 2) ブランチを右から詰める。
     if !l.branch.is_empty() {
-        let others = joined_width(&[&l.cwd, &l.model, &l.usage]);
+        let others = joined_width(&[&l.cwd, &l.model_block(), &l.usage]);
         let sep = if others > 0 { STATUS_SEP_W } else { 0 };
         let avail = width.saturating_sub(others + sep);
         l.branch = if avail >= MIN_BRANCH_WIDTH {
@@ -594,7 +608,15 @@ fn layout_status(
         }
     }
 
-    // 4) 利用制限を丸ごと落とす。
+    // 4) effort を丸ごと落とす。
+    if !l.effort.is_empty() {
+        l.effort = String::new();
+        if fits(&l) {
+            return l;
+        }
+    }
+
+    // 5) 利用制限を丸ごと落とす。
     if !l.usage.is_empty() {
         l.usage = String::new();
         if fits(&l) {
@@ -602,7 +624,7 @@ fn layout_status(
         }
     }
 
-    // 5) 最後の砦。モデル名だけを幅に押し込む。
+    // 6) 最後の砦。モデル名だけを幅に押し込む。
     StatusLayout {
         model: ellipsize_right(&l.model, width),
         ..StatusLayout::default()
@@ -614,12 +636,13 @@ fn layout_status(
 fn status_line<'a>(
     cwd: &str,
     model: &str,
+    effort: &str,
     branch: &str,
     usage: &UsageLabel,
     width: usize,
     theme: &theme::Theme,
 ) -> Line<'a> {
-    let layout = layout_status(cwd, model, branch, &usage.full, &usage.bare, width);
+    let layout = layout_status(cwd, model, effort, branch, &usage.full, &usage.bare, width);
     let usage_level = usage.level;
     let mut spans: Vec<Span> = Vec::new();
     for (text, kind) in layout.segments() {
@@ -637,6 +660,10 @@ fn status_line<'a>(
             _ => theme.hint,
         };
         spans.push(Span::styled(text.to_string(), style));
+        if kind == 1 && !layout.effort.is_empty() {
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(layout.effort.clone(), theme.status_effort));
+        }
     }
     Line::from(spans)
 }
@@ -873,6 +900,7 @@ fn draw_statusbar(app: &App, frame: &mut Frame<'_>, area: Rect, theme: &theme::T
     let model = app
         .focused_model_label()
         .unwrap_or_else(|| "shell".to_string());
+    let effort = app.focused_effort_label().unwrap_or_default();
     let branch = app
         .focused_branch()
         .map(|b| format!("⎇ {b}"))
@@ -880,7 +908,7 @@ fn draw_statusbar(app: &App, frame: &mut Frame<'_>, area: Rect, theme: &theme::T
     // 利用制限はアカウント全体の値なので、どのペインにフォーカスしても同じ。
     let usage = app.usage_label().unwrap_or_default();
 
-    // 上段: cwd / status + モデル + ブランチ + 利用制限、下段: ショートカットヒント。
+    // 上段: cwd / status + モデル (+ effort) + ブランチ + 利用制限、下段: ショートカットヒント。
     // 一時的なお知らせ (保留でメモリを空けた等) があるあいだは、下段をお知らせに
     // 替える。上段の cwd の枠は幅が足りないと真っ先に落ちるので、そこには出さない。
     let bottom = match &app.notice {
@@ -888,7 +916,15 @@ fn draw_statusbar(app: &App, frame: &mut Frame<'_>, area: Rect, theme: &theme::T
         None => Line::from(Span::styled(hint_text, theme.hint)),
     };
     let lines = vec![
-        status_line(&cwd, &model, &branch, &usage, area.width as usize, theme),
+        status_line(
+            &cwd,
+            &model,
+            &effort,
+            &branch,
+            &usage,
+            area.width as usize,
+            theme,
+        ),
         bottom,
     ];
     frame.render_widget(Paragraph::new(lines), area);
@@ -1714,7 +1750,13 @@ mod tests {
         if parts.is_empty() {
             return 0;
         }
-        parts.iter().map(|s| width_of(s)).sum::<usize>() + STATUS_SEP_W * (parts.len() - 1)
+        // effort はモデル名の後ろに空白 1 つで付く (セグメントは増えない)。
+        let effort = if l.effort.is_empty() {
+            0
+        } else {
+            1 + width_of(&l.effort)
+        };
+        parts.iter().map(|s| width_of(s)).sum::<usize>() + effort + STATUS_SEP_W * (parts.len() - 1)
     }
 
     const CWD: &str = "cwd: C:\\Users\\mitam\\Desktop\\work\\1_own\\80_tools\\80_ccnest";
@@ -1723,7 +1765,7 @@ mod tests {
 
     #[test]
     fn statusbar_keeps_everything_when_wide() {
-        let l = layout_status(CWD, MODEL, BRANCH, "", "", 140);
+        let l = layout_status(CWD, MODEL, "", BRANCH, "", "", 140);
         assert_eq!(l.cwd, CWD);
         assert_eq!(l.model, MODEL);
         assert_eq!(l.branch, BRANCH);
@@ -1731,7 +1773,7 @@ mod tests {
 
     #[test]
     fn statusbar_truncates_cwd_before_model_and_branch() {
-        let l = layout_status(CWD, MODEL, BRANCH, "", "", 80);
+        let l = layout_status(CWD, MODEL, "", BRANCH, "", "", 80);
         // 追加した情報は無傷、cwd だけが削られる。
         assert_eq!(l.model, MODEL);
         assert_eq!(l.branch, BRANCH);
@@ -1743,7 +1785,7 @@ mod tests {
 
     #[test]
     fn statusbar_drops_cwd_then_truncates_branch() {
-        let l = layout_status(CWD, MODEL, BRANCH, "", "", 40);
+        let l = layout_status(CWD, MODEL, "", BRANCH, "", "", 40);
         assert_eq!(l.model, MODEL, "モデル名は最後まで守る");
         assert!(l.cwd.is_empty(), "cwd が先に落ちる: {:?}", l.cwd);
         assert!(
@@ -1756,7 +1798,7 @@ mod tests {
 
     #[test]
     fn statusbar_model_survives_at_minimum_width() {
-        let l = layout_status(CWD, MODEL, BRANCH, "", "", 12);
+        let l = layout_status(CWD, MODEL, "", BRANCH, "", "", 12);
         assert!(l.cwd.is_empty());
         assert!(l.branch.is_empty());
         assert!(!l.model.is_empty(), "モデル名が最後の砦");
@@ -1766,7 +1808,7 @@ mod tests {
     #[test]
     fn statusbar_never_exceeds_width_across_the_whole_range() {
         for w in 0..=160usize {
-            let l = layout_status(CWD, MODEL, BRANCH, "", "", w);
+            let l = layout_status(CWD, MODEL, "", BRANCH, "", "", w);
             assert!(
                 rendered_width(&l) <= w,
                 "width {w} overflowed: {l:?} -> {}",
@@ -1780,14 +1822,14 @@ mod tests {
         // 全角は 1 文字 2 桁。バイト長で測っていると必ずはみ出す。
         let cwd = "cwd: C:\\Users\\mitam\\Desktop\\work\\50_ブログ\\記事";
         for w in 0..=120usize {
-            let l = layout_status(cwd, MODEL, "⎇ main", "", "", w);
+            let l = layout_status(cwd, MODEL, "", "⎇ main", "", "", w);
             assert!(rendered_width(&l) <= w, "width {w}: {l:?}");
         }
     }
 
     #[test]
     fn statusbar_without_branch_outside_repo() {
-        let l = layout_status(CWD, MODEL, "", "", "", 140);
+        let l = layout_status(CWD, MODEL, "", "", "", "", 140);
         assert!(l.branch.is_empty());
         assert_eq!(l.cwd, CWD);
         assert_eq!(l.model, MODEL);
@@ -1797,6 +1839,7 @@ mod tests {
     fn render_status_buffer(
         cwd: &str,
         model: &str,
+        effort: &str,
         branch: &str,
         usage: &UsageLabel,
         width: u16,
@@ -1806,7 +1849,7 @@ mod tests {
         let theme = theme::default_theme();
         let mut term = Terminal::new(TestBackend::new(width, 1)).unwrap();
         term.draw(|f| {
-            let line = status_line(cwd, model, branch, usage, width as usize, &theme);
+            let line = status_line(cwd, model, effort, branch, usage, width as usize, &theme);
             f.render_widget(Paragraph::new(vec![line]), f.area());
         })
         .unwrap();
@@ -1831,7 +1874,7 @@ mod tests {
 
     /// 実際に端末バッファへ描いた 1 行目の文字列を取り出す (利用制限 % なし)。
     fn render_status_row(cwd: &str, model: &str, branch: &str, width: u16) -> String {
-        let buf = render_status_buffer(cwd, model, branch, &UsageLabel::default(), width);
+        let buf = render_status_buffer(cwd, model, "", branch, &UsageLabel::default(), width);
         row_text(&buf, width)
     }
 
@@ -1843,7 +1886,7 @@ mod tests {
 
     #[test]
     fn statusbar_appends_usage_after_branch() {
-        let l = layout_status(CWD, MODEL, BRANCH, USAGE_FULL, USAGE, 160);
+        let l = layout_status(CWD, MODEL, "", BRANCH, USAGE_FULL, USAGE, 160);
         assert_eq!(l.usage, USAGE_FULL);
         assert_eq!(l.cwd, CWD);
         let order: Vec<u8> = l.segments().map(|(_, k)| k).collect();
@@ -1857,7 +1900,7 @@ mod tests {
     #[test]
     fn statusbar_trims_cwd_and_branch_before_usage() {
         // cwd → ブランチの順に削り、利用制限は残り時間ごと残す。
-        let l = layout_status(CWD, MODEL, BRANCH, USAGE_FULL, USAGE, 70);
+        let l = layout_status(CWD, MODEL, "", BRANCH, USAGE_FULL, USAGE, 70);
         assert_eq!(l.usage, USAGE_FULL);
         assert_eq!(l.model, MODEL);
         assert!(l.cwd.is_empty(), "{l:?}");
@@ -1868,7 +1911,7 @@ mod tests {
     fn statusbar_drops_countdown_before_usage() {
         // 残り時間つきが入らなければ % だけに差し替える (途中で切らない)。
         let w = width_of(MODEL) + STATUS_SEP_W + width_of(USAGE_FULL) - 1;
-        let l = layout_status(CWD, MODEL, BRANCH, USAGE_FULL, USAGE, w);
+        let l = layout_status(CWD, MODEL, "", BRANCH, USAGE_FULL, USAGE, w);
         assert_eq!(l.usage, USAGE, "{l:?}");
         assert_eq!(l.model, MODEL);
         assert!(rendered_width(&l) <= w);
@@ -1878,7 +1921,7 @@ mod tests {
     fn statusbar_drops_usage_whole_before_model() {
         // % だけでも入らなければ丸ごと落としてモデル名を残す。
         let w = width_of(MODEL) + STATUS_SEP_W + width_of(USAGE) - 1;
-        let l = layout_status(CWD, MODEL, BRANCH, USAGE_FULL, USAGE, w);
+        let l = layout_status(CWD, MODEL, "", BRANCH, USAGE_FULL, USAGE, w);
         assert!(l.usage.is_empty(), "{l:?}");
         assert_eq!(l.model, MODEL);
         assert!(rendered_width(&l) <= w);
@@ -1887,7 +1930,7 @@ mod tests {
     #[test]
     fn statusbar_with_usage_never_exceeds_width() {
         for w in 0..=160usize {
-            let l = layout_status(CWD, MODEL, BRANCH, USAGE_FULL, USAGE, w);
+            let l = layout_status(CWD, MODEL, "", BRANCH, USAGE_FULL, USAGE, w);
             assert!(
                 rendered_width(&l) <= w,
                 "width {w} overflowed: {l:?} -> {}",
@@ -1907,6 +1950,7 @@ mod tests {
             render_status_buffer(
                 "cwd: C:\\tmp",
                 "Fable 5.1",
+                "",
                 "⎇ main",
                 &label(USAGE_FULL, USAGE, level),
                 100,
@@ -1935,6 +1979,7 @@ mod tests {
         let buf = render_status_buffer(
             "cwd: C:\\tmp",
             "Fable 5.1",
+            "",
             "⎇ main",
             &label(USAGE_FULL, USAGE, UsageLevel::Normal),
             45,
@@ -1968,6 +2013,64 @@ mod tests {
         for w in [20u16, 40, 60, 80, 100, 120] {
             let row = render_status_row(CWD, MODEL, BRANCH, w);
             assert!(width_of(&row) <= w as usize, "w={w}: {row:?}");
+        }
+    }
+
+    // ---- status bar: effort ----------------------------------------------------
+
+    #[test]
+    fn statusbar_renders_effort_right_after_model() {
+        let theme = theme::default_theme();
+        let buf = render_status_buffer(
+            "cwd: C:\\tmp",
+            "Opus 5.6",
+            "high",
+            "⎇ main",
+            &label(USAGE_FULL, USAGE, UsageLevel::Normal),
+            100,
+        );
+        assert_eq!(
+            row_text(&buf, 100),
+            "cwd: C:\\tmp │ Opus 5.6 high │ ⎇ main │ 5h 42% ⏳ 2h10m · wk 18% · Fable 7% ⏳ 2d9h"
+        );
+        let x = width_of("cwd: C:\\tmp │ ") as u16;
+        assert_eq!(buf[(x, 0)].symbol(), "O");
+        assert_eq!(buf[(x, 0)].fg, theme.status_model.fg.unwrap());
+        let x = x + width_of("Opus 5.6 ") as u16;
+        assert_eq!(buf[(x, 0)].symbol(), "h");
+        assert_eq!(buf[(x, 0)].fg, theme.status_effort.fg.unwrap());
+        assert_ne!(theme.status_effort.fg, theme.status_model.fg);
+    }
+
+    #[test]
+    fn statusbar_drops_countdown_then_effort_then_usage() {
+        let model_w = width_of(MODEL) + 1 + width_of("high");
+        // 残り時間つきが入らない → % だけになり、effort は残る。
+        let w = model_w + STATUS_SEP_W + width_of(USAGE);
+        let l = layout_status(CWD, MODEL, "high", BRANCH, USAGE_FULL, USAGE, w);
+        assert_eq!(
+            (l.effort.as_str(), l.usage.as_str()),
+            ("high", USAGE),
+            "{l:?}"
+        );
+        // さらに 1 桁狭い → effort だけが落ちる。
+        let l = layout_status(CWD, MODEL, "high", BRANCH, USAGE_FULL, USAGE, w - 1);
+        assert_eq!((l.effort.as_str(), l.usage.as_str()), ("", USAGE), "{l:?}");
+        assert_eq!(l.model, MODEL);
+    }
+
+    #[test]
+    fn statusbar_with_effort_never_exceeds_width() {
+        for usage in [("", ""), (USAGE_FULL, USAGE)] {
+            for w in 0..=160usize {
+                let l = layout_status(CWD, MODEL, "xhigh", BRANCH, usage.0, usage.1, w);
+                assert!(rendered_width(&l) <= w, "width {w} overflowed: {l:?}");
+                assert!(l.effort.is_empty() || l.effort == "xhigh", "{w}: {l:?}");
+                assert!(
+                    l.effort.is_empty() || l.model == MODEL,
+                    "effort が出ている間、モデル名は詰めない: {w}: {l:?}"
+                );
+            }
         }
     }
 
@@ -2901,3 +3004,6 @@ mod tests {
 //                        (bucket_of(topic, held, parent)) = the 「親」 header on top.
 // ver0.33 - 2026-12-16 - v0.1.74: comment only — group_rects still holds the whole header
 //                        row; only its mark (event::on_fold_mark) folds the group.
+// ver0.34 - 2027-01-01 - v0.1.84: the status bar shows the effort after the model name
+//                        (StatusLayout.effort / model_block); dropped whole after the
+//                        countdowns and before the usage part.

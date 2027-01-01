@@ -660,7 +660,7 @@ The first status-bar row ends with your claude.ai plan usage, the same
 numbers `/usage` shows:
 
 ```
-cwd: C:\work\…\my-app │ Fable 5.1 │ ⎇ main │ 5h 42% ⏳2h10m · wk 18% · Fable 7% ⏳2d9h
+cwd: C:\work\…\my-app │ Fable 5.1 high │ ⎇ main │ 5h 42% ⏳2h10m · wk 18% · Fable 7% ⏳2d9h
 ```
 
 - `5h` = current session (5-hour window), `wk` = current week (all models),
@@ -673,8 +673,13 @@ cwd: C:\work\…\my-app │ Fable 5.1 │ ⎇ main │ 5h 42% ⏳2h10m · wk 18%
   usually do) share one countdown at the end of the group. A limit whose
   reset time has passed shows `0%` with no countdown until the next poll.
 - When the row is too narrow, the cwd and then the branch shrink first;
-  then the countdowns are dropped (the %-only text stays), and finally the
-  usage part is dropped whole before the model name.
+  then the countdowns are dropped (the %-only text stays), then the effort,
+  and finally the usage part is dropped whole before the model name.
+- The word after the model name (`high`, `xhigh`, …) is the effort of the
+  focused session's last reply, read from the same line of its transcript as
+  the model. After `/effort` or `/model`, and right after a session is
+  reopened, both keep showing the last reply's values until the next one. A
+  reply recorded without an effort shows the model name alone.
 - ccnest asks `https://api.anthropic.com/api/oauth/usage` every 5 minutes
   on a background thread, using the access token Claude Code saved in
   `~/.claude/.credentials.json` (or `$CLAUDE_CONFIG_DIR`). It only reads
@@ -910,3 +915,4 @@ ver0.1.80 - 2026-12-21 - Opt-in: a window opens the orchestrator tab by itself. 
 ver0.1.81 - 2026-12-22 - The orchestrator tab can not be closed by mistake: middle-click (sessions list and tab bar), `Ctrl+W` on its last pane and `ccnest --close` leave it open and show `Orchestrator は閉じません (…)` on the status line; `--close` exits with code 1 and closes nothing, and a `--close` scheduled before the tab became the orchestrator does not close it either. `Ctrl+W` on one pane of a split orchestrator tab still closes that pane. Take the mark off first (right-click `Orchestrator を外す` or `ccnest --parent --off`), then it closes as before. The tab is not reopened by itself. Windows started before v0.1.81 still close it until they are reopened. Check: `scripts/e2e/orchestrator-no-close.ps1`.
 ver0.1.82 - 2026-12-22 - A tab whose reply ended while you were on another tab stays 🟢 as long as background agents or workflows are running (since v0.1.53 it was 🟨 until you opened it). With only a shell or monitor left it is still 🟨 until opened, also when the agents finish and a shell stays behind. A "waiting for your decision" section with an item to answer is 🟨 as before. Windows started before v0.1.82 keep the old colours until they are reopened. Check: `scripts/e2e/unseen-agents-green.ps1`.
 ver0.1.83 - 2026-12-23 - Fix: a tab was 🟨 although a background agent was running, while that agent had a message it had not read yet. Claude Code then ends the agent's row below the footer with `· 1 queued` (`3m 23s · ↓ 124.0k tokens · 1 queued`), which was not recognised as a running agent; with no other sign on the screen the tab looked as if it was waiting for you, and putting it on hold (`Alt+C`) stopped Claude together with the agent. Both are fixed. Windows started before v0.1.83 keep the old behaviour until they are reopened. Check: `scripts/e2e/agent-list-waiting.ps1 -Queued` (v0.1.82 fails it).
+ver0.1.84 - 2027-01-01 - The status bar shows the effort of the focused session's last reply right after the model name (`Opus 5.6 high`), in a lighter orange. It is read from the same transcript line as the model (top-level `effort`), so a reply recorded without one shows the model name alone, and after `/effort` the old value stays until the next reply. On a narrow window the effort is dropped whole after the countdowns and before the usage part. E2E `scripts/e2e/status-effort.ps1` (throw-away window, fake transcript, nothing sent to claude).
