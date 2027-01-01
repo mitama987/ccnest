@@ -82,6 +82,11 @@ pub struct Screen {
     errors: usize,
 
     reset_generation: u64,
+
+    // ccnest patch: see `Parser::set_merge_repaints`.
+    merge_repaints: bool,
+    // ccnest patch: between `CSI ? 2026 h` and `CSI ? 2026 l`.
+    synchronized: bool,
 }
 
 impl Screen {
@@ -111,6 +116,9 @@ impl Screen {
             errors: 0,
 
             reset_generation: 0,
+
+            merge_repaints: false,
+            synchronized: false,
         }
     }
 
@@ -120,9 +128,30 @@ impl Screen {
         if cols != self.size().1 {
             self.reset_generation += 1;
         }
+        let changed = (rows, cols) != self.size();
         self.grid.set_size_reflow(crate::grid::Size { rows, cols });
+        if changed
+            && self.merge_repaints
+            && !self.mode(MODE_ALTERNATE_SCREEN)
+        {
+            self.grid.expect_repaint();
+        }
         self.alternate_grid
             .set_size(crate::grid::Size { rows, cols });
+    }
+
+    // ccnest patch: see `Parser::set_merge_repaints`.
+    pub(crate) fn set_merge_repaints(&mut self, on: bool) {
+        self.merge_repaints = on;
+        self.grid.forget_repaint();
+    }
+
+    // ccnest patch: a frame is complete.
+    fn end_frame(&mut self) {
+        // the rows are not where they used to be
+        if self.grid.merge_repaint() {
+            self.reset_generation += 1;
+        }
     }
 
     /// Returns the current size of the terminal.
@@ -149,8 +178,9 @@ impl Screen {
 
     /// Returns the total number of rows ever scrolled off the top of the
     /// screen into the scrollback buffer (unaffected by scrollback eviction;
-    /// only grows, except that a width change adjusts it to the rows being
-    /// folded again). Always 0 while the alternate screen is in use.
+    /// only grows, except that a width change or a merged repaint adjusts it to
+    /// the rows which are held then). Always 0 while the alternate screen is in
+    /// use.
     #[must_use]
     pub fn total_scrolled_off(&self) -> u64 {
         self.grid().total_scrolled_off()
@@ -164,7 +194,8 @@ impl Screen {
 
     /// Incremented each time the screen is fully reset (RIS / `ESC c`), which
     /// rebuilds both grids and restarts `total_scrolled_off` from 0, and each
-    /// time the width changes, which folds the rows again. Callers
+    /// time the width changes, which folds the rows again, or a repaint after
+    /// a resize is merged with the scrollback. Callers
     /// holding buffer-absolute coordinates can compare generations to detect
     /// that their coordinate space is no longer valid.
     #[must_use]
@@ -790,6 +821,7 @@ impl Screen {
     }
 
     fn enter_alternate_grid(&mut self) {
+        self.grid.forget_repaint();
         self.grid_mut().set_scrollback(0);
         self.set_mode(MODE_ALTERNATE_SCREEN);
         self.alternate_grid.allocate_rows();
@@ -1193,11 +1225,13 @@ impl Screen {
         let errors = self.errors;
         let reset_generation = self.reset_generation;
         let base_cols = self.grid.base_cols();
+        let merge_repaints = self.merge_repaints;
 
         *self = Self::new(self.grid.size(), self.grid.scrollback_len());
         // ccnest patch: the limit of the scrollback doesn't depend on how
         // wide the screen was when it was reset.
         self.grid.set_base_cols(base_cols);
+        self.merge_repaints = merge_repaints;
 
         self.title = title;
         self.icon_name = icon_name;
@@ -1256,6 +1290,7 @@ impl Screen {
 
     // CSI J
     fn ed(&mut self, mode: u16) {
+        self.grid.forget_repaint();
         let attrs = self.attrs;
         match mode {
             0 => self.grid_mut().erase_all_forward(attrs),
@@ -1342,7 +1377,12 @@ impl Screen {
                 &[1] => self.set_mode(MODE_APPLICATION_CURSOR),
                 &[6] => self.grid_mut().set_origin_mode(true),
                 &[9] => self.set_mouse_mode(MouseProtocolMode::Press),
-                &[25] => self.clear_mode(MODE_HIDE_CURSOR),
+                &[25] => {
+                    self.clear_mode(MODE_HIDE_CURSOR);
+                    if !self.synchronized {
+                        self.end_frame();
+                    }
+                }
                 &[47] => self.enter_alternate_grid(),
                 &[1000] => {
                     self.set_mouse_mode(MouseProtocolMode::PressRelease);
@@ -1363,6 +1403,7 @@ impl Screen {
                     self.enter_alternate_grid();
                 }
                 &[2004] => self.set_mode(MODE_BRACKETED_PASTE),
+                &[2026] => self.synchronized = true,
                 ns => {
                     if log::log_enabled!(log::Level::Debug) {
                         let n = if ns.len() == 1 {
@@ -1422,6 +1463,10 @@ impl Screen {
                     self.decrc();
                 }
                 &[2004] => self.clear_mode(MODE_BRACKETED_PASTE),
+                &[2026] => {
+                    self.synchronized = false;
+                    self.end_frame();
+                }
                 ns => {
                     if log::log_enabled!(log::Level::Debug) {
                         let n = if ns.len() == 1 {

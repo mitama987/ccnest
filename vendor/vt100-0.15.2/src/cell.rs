@@ -90,6 +90,11 @@ impl Cell {
         self.len > 0
     }
 
+    // ccnest patch: like `contents`, without allocating.
+    pub(crate) fn chars(&self) -> &[char] {
+        &self.contents[..self.len()]
+    }
+
     // ccnest patch: nothing visible here apart from attributes. the second
     // half of a wide character is not blank.
     pub(crate) fn is_blank(&self) -> bool {

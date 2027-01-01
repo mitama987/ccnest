@@ -1,5 +1,78 @@
 use crate::term::BufWrite as _;
 
+// ccnest patch: for `merge_repaint`. how many characters have to be the same
+// to find a place again, how many rows of the scrollback are searched, and
+// how many frames after a resize are looked at.
+const REPAINT_KEY: usize = 24;
+const REPAINT_ROWS: usize = 400;
+const REPAINT_CHECKS: u8 = 8;
+
+// ccnest patch: what was there when the size changed, see `merge_repaint`.
+#[derive(Clone, Debug)]
+struct Repaint {
+    // `total_scrolled_off` at that time: where the scrollback ended
+    mark: u64,
+    // the rows of the screen, already folded to the new size
+    screen: Vec<crate::row::Row>,
+    checks: u8,
+}
+
+// ccnest patch: the characters of some rows, without the spaces.
+#[derive(Default)]
+struct Text {
+    chars: Vec<char>,
+    // where each of the rows starts in `chars`
+    starts: Vec<usize>,
+}
+
+impl Text {
+    fn push(&mut self, row: &crate::row::Row) {
+        self.starts.push(self.chars.len());
+        row.push_chars(&mut self.chars);
+    }
+
+    // the place at or after `from` where `new` starts: where more of its
+    // characters follow than anywhere else, and at least `REPAINT_KEY`.
+    fn place_of(&self, new: &[char], from: usize) -> Option<usize> {
+        // the Z algorithm: `same[i]` is how many characters from `i` on are
+        // the same as at the start
+        let all: Vec<char> =
+            new.iter().chain(&self.chars[from..]).copied().collect();
+        let mut same = vec![0; all.len()];
+        let (mut start, mut end) = (0, 0);
+        let mut best = (REPAINT_KEY - 1, None);
+        for i in 1..all.len() {
+            let mut n = 0;
+            if i < end {
+                n = same[i - start].min(end - i);
+            }
+            while i + n < all.len() && all[n] == all[i + n] {
+                n += 1;
+            }
+            same[i] = n;
+            if i + n > end {
+                start = i;
+                end = i + n;
+            }
+            if i >= new.len() {
+                let n = n.min(new.len());
+                if n > best.0 {
+                    best = (n, Some(from + i - new.len()));
+                } else if n == best.0 {
+                    best.1 = None;
+                }
+            }
+        }
+        best.1
+    }
+
+    // which row the character `i` is in, and how many of that row come first
+    fn find(&self, i: usize) -> (usize, usize) {
+        let row = self.starts.partition_point(|start| *start <= i) - 1;
+        (row, i - self.starts[row])
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Grid {
     size: Size,
@@ -17,6 +90,8 @@ pub struct Grid {
     // ccnest patch: the width this grid was created with, which is what
     // `scrollback_len` is meant for. see `scrollback_limit`.
     base_cols: u16,
+    // ccnest patch: see `merge_repaint`.
+    repaint: Option<Repaint>,
 }
 
 impl Grid {
@@ -35,6 +110,7 @@ impl Grid {
             scrollback_offset: 0,
             total_scrolled_off: 0,
             base_cols: size.cols,
+            repaint: None,
         }
     }
 
@@ -254,6 +330,159 @@ impl Grid {
         }
     }
 
+    // ccnest patch: call this right after the size changed, if the program is
+    // expected to write the end of its output again. see `merge_repaint`.
+    pub fn expect_repaint(&mut self) {
+        if self.scrollback_len > 0 {
+            self.repaint = Some(Repaint {
+                mark: self.total_scrolled_off,
+                screen: self.rows.clone(),
+                checks: REPAINT_CHECKS,
+            });
+        }
+    }
+
+    // ccnest patch: whatever is written from now on is not a repaint.
+    pub fn forget_repaint(&mut self) {
+        self.repaint = None;
+    }
+
+    // ccnest patch: call this at the end of each frame. after a resize, Claude
+    // Code writes the end of the conversation again from the top left corner,
+    // folded to the new width. that starts either with rows which are in the
+    // scrollback already, so that they are there twice, or somewhere below
+    // the old top of the screen, so that the rows above are overwritten and
+    // lost. this finds the place where the new text starts in the old one,
+    // and takes the rows from there on out of the scrollback, or adds the
+    // rows before it. returns whether anything changed.
+    pub fn merge_repaint(&mut self) -> bool {
+        let Some(mut repaint) = self.repaint.take() else {
+            return false;
+        };
+        let held = self.scrollback.len();
+        let Some(after) = self
+            .total_scrolled_off
+            .checked_sub(repaint.mark)
+            .and_then(|n| usize::try_from(n).ok())
+        else {
+            return false;
+        };
+        if repaint.checks == 0
+            || after > held
+            || after > 4 * usize::from(self.size.rows)
+        {
+            return false;
+        }
+        repaint.checks -= 1;
+
+        let edge = held - after;
+        let mut new = Text::default();
+        for row in self.scrollback.range(edge..).chain(&self.rows) {
+            new.push(row);
+        }
+        let first = edge.saturating_sub(REPAINT_ROWS);
+        let mut old = Text::default();
+        for row in self.scrollback.range(first..edge) {
+            old.push(row);
+        }
+        let old_edge = old.chars.len();
+        for row in &repaint.screen {
+            old.push(row);
+        }
+
+        if new.chars.len() < REPAINT_KEY {
+            self.repaint = Some(repaint);
+            return false;
+        }
+        // while the screen still starts the way it did, it is most likely not
+        // written again yet. only rows below are looked at then: when the same
+        // row is printed again and again, the end of the scrollback looks
+        // like a repaint, and taking rows out of it would lose them.
+        let screen = &old.chars[old_edge..];
+        let same = screen.len().min(REPAINT_KEY);
+        let from = if new.chars.starts_with(&screen[..same]) {
+            old_edge
+        } else {
+            0
+        };
+        let changed = match old.place_of(&new.chars, from) {
+            Some(at) if at == old_edge => false,
+            // it starts below the old top: keep the rows above
+            Some(at) if at > old_edge => {
+                let (row, n) = old.find(at);
+                let mut rows = repaint.screen.clone();
+                rows.truncate(row - (edge - first) + 1);
+                if let Some(row) = rows.last_mut() {
+                    row.cut(n);
+                }
+                self.insert_scrollback(edge, rows);
+                true
+            }
+            // it starts in the scrollback, and all of the rest is there again
+            Some(at)
+                if new.chars.starts_with(&old.chars[at..old_edge]) =>
+            {
+                let (row, n) = old.find(at);
+                self.cut_scrollback(first + row, n, edge);
+                true
+            }
+            // not found, found more than once, or only a part of it is written
+            // again: too little is known to change anything.
+            _ => false,
+        };
+        if changed {
+            repaint.mark = self.total_scrolled_off;
+            repaint.screen = self.rows.clone();
+        }
+        self.repaint = Some(repaint);
+        changed
+    }
+
+    // ccnest patch: adds rows to the middle of the scrollback. the view stays
+    // on the same rows if it is scrolled back.
+    fn insert_scrollback(&mut self, at: usize, mut rows: Vec<crate::row::Row>) {
+        while rows.last().map_or(false, crate::row::Row::is_blank) {
+            rows.pop();
+        }
+        let rest = self.scrollback.split_off(at);
+        if self.scrollback_offset > rest.len() {
+            self.scrollback_offset += rows.len();
+        }
+        self.total_scrolled_off += rows.len() as u64;
+        self.scrollback.extend(rows);
+        if let Some(row) = self.scrollback.back_mut() {
+            row.wrap(false);
+        }
+        self.scrollback.extend(rest);
+        let limit = self.scrollback_limit();
+        while self.scrollback.len() > limit {
+            self.scrollback.pop_front();
+        }
+        self.scrollback_offset =
+            self.scrollback_offset.min(self.scrollback.len());
+    }
+
+    // ccnest patch: removes the rows from `from` up to `to` from the
+    // scrollback, except for the first `keep` characters of the first one.
+    fn cut_scrollback(&mut self, mut from: usize, keep: usize, to: usize) {
+        if keep > 0 {
+            self.scrollback[from].cut(keep);
+            from += 1;
+        } else if from > 0 {
+            self.scrollback[from - 1].wrap(false);
+        }
+        let held = self.scrollback.len();
+        if self.scrollback_offset > held - from {
+            self.scrollback_offset -= to - from;
+        } else {
+            // a view which starts in the removed rows moves down to the rows
+            // which replace them
+            self.scrollback_offset = self.scrollback_offset.min(held - to);
+        }
+        self.scrollback.drain(from..to);
+        self.total_scrolled_off -= (to - from) as u64;
+    }
+
     // ccnest patch: how many rows the scrollback can hold. a row of the width
     // this grid was created with takes several rows on a narrower screen, so
     // more of them are allowed there: about as much text, and memory, as
@@ -376,9 +605,9 @@ impl Grid {
 
     /// Total number of rows ever pushed from the live grid into scrollback.
     /// Unaffected by scrollback eviction at the capacity cap. Only grows,
-    /// except when the width changes: then it moves by as many rows as the
-    /// scrollback gained or lost by being folded again, so it is never less
-    /// than the number of rows held.
+    /// except when the width changes or a repaint is merged: then it moves by
+    /// as many rows as the scrollback gained or lost by being folded again or
+    /// merged, so it is never less than the number of rows held.
     /// Always 0 for grids created with `scrollback_len == 0` (alternate grid).
     pub fn total_scrolled_off(&self) -> u64 {
         self.total_scrolled_off
