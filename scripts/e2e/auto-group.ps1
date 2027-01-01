@@ -39,7 +39,13 @@
 #      must read kilo's log: the row is named kilo (its custom-title) and goes under
 #      'Resumed' (by ai, keyed by the pane's id). Run with -Exe <v0.1.78> to see the bug:
 #      there is no kilo row and no call for kilo.
+#  N.  (v0.1.85) group-aliases.json (CCNEST_GROUP_ALIASES, { "XToolsPro": "XTP" }). mike is saved as
+#      'XToolsPro3' (by ai) and november as 'Spike'; the fake answers 'XToolsPro6' for lima ->
+#      headers XTP3, XTP6, Spike in this order, no XToolsPro header, json lima = XTP6 by ai and
+#      mike's entry is not rewritten. Without the table: the long names stay.
+#      Run only this scene with -Only N.
 param(
+  [string]$Only = '',
   [string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\ccnest.exe')
 )
 $ErrorActionPreference = 'Stop'
@@ -68,12 +74,12 @@ Set-Content $fakePs @(
   '[Console]::InputEncoding = [Text.Encoding]::UTF8',
   '$in = [Console]::In.ReadToEnd()',
   '$tab = "?"',
-  'foreach ($t in @("alpha", "bravo", "cc", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo")) { if ($in -match "(?m): $t\r?$") { $tab = $t } }',
+  'foreach ($t in @("alpha", "bravo", "cc", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november")) { if ($in -match "(?m): $t\r?$") { $tab = $t } }',
   "`$seen = if (Test-Path '$callsFile') { @(Get-Content '$callsFile' -Encoding UTF8 | Where-Object { `$_ -eq `$tab }).Count } else { 0 }",
   "Add-Content -Path '$callsFile' -Value `$tab -Encoding UTF8",
   "Add-Content -Path '$inputsFile' -Value ('=== ' + `$tab + [Environment]::NewLine + `$in) -Encoding UTF8",
   "if (`$tab -in @('india', 'juliet')) { Add-Content -Path '$envFile' -Value (`$tab + ' vertex=' + `$env:CLAUDE_CODE_USE_VERTEX + ' other=' + `$env:E2E_NOT_A_PROVIDER_KEY) -Encoding UTF8; if (`$env:CLAUDE_CODE_USE_VERTEX -ne '1') { 'Not logged in - Please run /login'; exit 1 }; 'Vertex'; exit 0 }",
-  'switch ($tab) { "alpha" { "Spike" } "bravo" { "SPIKE" } "cc" { "" } "delta" { "spike" } "hotel" { if ($seen -eq 0) { "" } else { "Retry" } } "kilo" { "Resumed" } default { "WRONG-$tab" } }'
+  'switch ($tab) { "alpha" { "Spike" } "bravo" { "SPIKE" } "cc" { "" } "delta" { "spike" } "hotel" { if ($seen -eq 0) { "" } else { "Retry" } } "kilo" { "Resumed" } "lima" { "XToolsPro6" } default { "WRONG-$tab" } }'
 ) -Encoding ASCII
 Set-Content (Join-Path $binDir 'claude.cmd') @('@echo off', "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$fakePs`"") -Encoding ASCII
 
@@ -99,12 +105,12 @@ foreach ($n in @('alpha', 'bravo', 'cc', 'delta', 'echo')) { $ids[$n] = New-Sess
 $seed = '{"' + $ids.delta + '":{"group":"dance","by":"user","at":1},"' + $ids.echo + '":{"group":"","by":"user","at":1}}'
 [IO.File]::WriteAllText($groupsFile, $seed, $utf8)
 
-function Write-Run($file, $names, $autoOff, $retrySec = 600, $configDir = $null, $bin = $shim) {
+function Write-Run($file, $names, $autoOff, $retrySec = 600, $configDir = $null, $bin = $shim, $aliases = (Join-Path $work 'no-aliases.json')) {
   $lines = @('@echo off', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_UI_PREFS=%TEMP%\ccnest-e2e-ui-%RANDOM%.json', 'set CCNEST_TAB_PARENT=%TEMP%\ccnest-e2e-parent-%RANDOM%.json', 'set CCNEST_USAGE=off', "set CCNEST_AUTO_GROUP_RETRY_SEC=$retrySec")
   if ($autoOff) { $lines += 'set CCNEST_AUTO_GROUP=off' }
   if ($configDir) { $lines += "set CLAUDE_CONFIG_DIR=$configDir" }
   $resume = ($names | ForEach-Object { "--resume $($ids[$_])" }) -join ' '
-  $lines += @("set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$(Join-Path $work 'tab-holds.json')", "set CCNEST_TAB_GROUPS=$groupsFile", "set CCNEST_CLAUDE_BIN=$bin", "set `"PATH=$binDir;%PATH%`"", "`"$exe`" `"$work`" $resume")
+  $lines += @("set CCNEST_TAB_NAMES=$(Join-Path $work 'tab-names.json')", "set CCNEST_TAB_HOLDS=$(Join-Path $work 'tab-holds.json')", "set CCNEST_TAB_GROUPS=$groupsFile", "set CCNEST_GROUP_ALIASES=$aliases", "set CCNEST_CLAUDE_BIN=$bin", "set `"PATH=$binDir;%PATH%`"", "`"$exe`" `"$work`" $resume")
   Set-Content $file $lines -Encoding ASCII
 }
 
@@ -197,6 +203,7 @@ $h = $null
 $fails = 0
 function Check($ok, $msg) { if ($ok) { "  ok   $msg" } else { "  FAIL $msg"; $script:fails++ } }
 try {
+  if (-not $Only) {
   "A1. right after the start (before the 10 s wait): no AI group yet"
   $run = Join-Path $work 'run.cmd'; Write-Run $run @('alpha', 'bravo', 'cc', 'delta', 'echo') $false
   $h = Start-Cc $run
@@ -356,6 +363,40 @@ try {
   Check ($ep.group -ceq 'Resumed' -and $ep.by -eq 'ai') "the pane's id: Resumed by ai ($($ep.group) / $($ep.by))"
   Check (@(Calls | Where-Object { $_ -eq 'kilo' }).Count -eq 1) "asked once for kilo"
   Stop-Cc $h; $h = $null
+  }
+
+  if (-not $Only -or $Only -eq 'N') {
+  foreach ($n in @('november', 'mike', 'lima')) { $ids[$n] = New-Session $n }
+  $aliasFile = Join-Path $work 'group-aliases.json'
+  [IO.File]::WriteAllText($aliasFile, '{"XToolsPro":"XTP"}', $utf8)
+  function Seed-N { [IO.File]::WriteAllText($groupsFile, ('{"' + $ids.mike + '":{"group":"XToolsPro3","by":"ai","at":1},"' + $ids.november + '":{"group":"Spike","by":"ai","at":1}}'), $utf8) }
+
+  "N1. with the table: XToolsPro3 (saved) -> XTP3, XToolsPro6 (the answer) -> XTP6, next to each other"
+  Seed-N
+  $runN = Join-Path $work 'runAlias.cmd'; Write-Run $runN @('mike', 'november', 'lima') $false 600 $null $shim $aliasFile
+  $h = Start-Cc $runN
+  $s = Wait-For $h.Cc 50 { param($x) (GroupOf $x 'lima') -eq 'XTP6' }
+  DumpSide $s
+  Check ((GroupOf $s 'mike') -ceq 'XTP3') "mike (saved as XToolsPro3) is under 'XTP3'"
+  Check ((GroupOf $s 'lima') -ceq 'XTP6') "lima (answer XToolsPro6) is under 'XTP6'"
+  $r3 = HeaderOf $s 'XTP3'; $r6 = HeaderOf $s 'XTP6'; $rs = HeaderOf $s 'Spike'
+  Check ($r3 -ge 0 -and $r3 -lt $r6 -and $r6 -lt $rs) "the order is XTP3, XTP6, Spike (rows $r3, $r6, $rs)"
+  Check (@($s | Where-Object { $_.Side -like '*XToolsPro*' }).Count -eq 0) "no XToolsPro header"
+  Start-Sleep -Seconds 1
+  $el = Entry $ids.lima; $em = Entry $ids.mike
+  Check ($el.group -ceq 'XTP6' -and $el.by -eq 'ai') "lima: XTP6 by ai ($($el.group) / $($el.by))"
+  Check ($em.group -ceq 'XToolsPro3') "mike's entry is not rewritten ($($em.group))"
+  Stop-Cc $h; $h = $null
+
+  "N2. without the table: the long names stay as they are (still next to each other)"
+  Seed-N
+  $runN2 = Join-Path $work 'runNoAlias.cmd'; Write-Run $runN2 @('mike', 'november', 'lima') $false
+  $h = Start-Cc $runN2
+  $s = Wait-For $h.Cc 50 { param($x) (GroupOf $x 'lima') -eq 'XToolsPro6' }
+  DumpSide $s
+  Check ((GroupOf $s 'mike') -ceq 'XToolsPro3' -and (GroupOf $s 'lima') -ceq 'XToolsPro6') "mike under XToolsPro3, lima under XToolsPro6"
+  Stop-Cc $h; $h = $null
+  }
 
   if ($fails -eq 0) { "PASS" } else { "FAIL ($fails)" }
 } finally {
@@ -390,3 +431,7 @@ try {
 #                       under 'Resumed' (by ai, keyed by the pane's id). Write-Run takes an
 #                       optional pane claude (CCNEST_CLAUDE_BIN). The other scenes are
 #                       unchanged.
+# ver0.5 - 2027-01-01 - Scene N (v0.1.85): the alias table and the order of a family of groups.
+#                       -Only N runs just that scene. The other scenes point
+#                       CCNEST_GROUP_ALIASES at a file that does not exist, so the real table
+#                       is never read.

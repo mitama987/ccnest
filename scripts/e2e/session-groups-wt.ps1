@@ -8,7 +8,12 @@
 # 雑務の見出しを押してたたみ (WriteConsoleInputW・dblclick-rename-tab.ps1 の内側・窓なし)、
 # 画面の行を読んで確かめてから撮る。起動フォルダはリポ配下 target\ (gitignore)。
 # ゆうさんの ccnest と %APPDATA%\ccnest には触らない。
+# -Family (v0.1.85): 別名の表 (-Aliases。無指定なら XToolsPro → XTP の一時の表) を渡し、
+#   XTP3 → X本垢・Spike → XToolsPro6 → クーポン → 雑務 の順に開いて、見出しが
+#   XTP3・XTP6・X本垢・Spike・クーポン・雑務 になることを確かめて撮る。
 param(
+  [switch]$Family,
+  [string]$Aliases = '',
   [string]$Exe = (Join-Path $PSScriptRoot '..\..\target\release\ccnest.exe'),
   [int]$Cols = 120, [int]$Lines = 24,
   [string]$Shot = (Join-Path $env:TEMP 'ccnest-session-groups.png')
@@ -55,6 +60,15 @@ $tabs = @(
   @{ Name = 'ココナラ出品案'; Group = $null },
   @{ Name = '再出品 お試し配布'; Group = 'Spike'; Held = $true }
 )
+if ($Family) {
+  $tabs = @(
+    @{ Name = 'インスタント投稿失敗'; Group = 'XTP3' },
+    @{ Name = 'X本垢の予約とSpike'; Group = 'X本垢・Spike' },
+    @{ Name = 'XTP6買収告知'; Group = 'XToolsPro6' },
+    @{ Name = 'クーポンの朝の確認'; Group = 'クーポン' },
+    @{ Name = '公式LINEの返信案'; Group = '雑務' }
+  )
+}
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 $namesJ = [ordered]@{}; $groupsJ = [ordered]@{}; $holdsJ = [ordered]@{}; $ids = @()
 foreach ($t in $tabs) {
@@ -70,10 +84,15 @@ $namesFile = Join-Path $work 'tab-names.json'; $groupsFile = Join-Path $work 'ta
 [IO.File]::WriteAllText($groupsFile, ($groupsJ | ConvertTo-Json -Compress), $utf8)
 [IO.File]::WriteAllText($holdsFile, ($holdsJ | ConvertTo-Json -Compress), $utf8)
 
+$aliasFile = Join-Path $work 'group-aliases.json'   # -Family でなければ無いまま (表なし)
+if ($Family) {
+  if ($Aliases) { $aliasFile = (Resolve-Path $Aliases).Path }
+  else { [IO.File]::WriteAllText($aliasFile, '{"XToolsPro":"XTP"}', $utf8) }
+}
 $run = Join-Path $work 'run.cmd'
 Set-Content $run @(
   '@echo off', 'chcp 65001 >nul', 'set CCNEST_PID=', 'set CCNEST_JP_TITLE=off', 'set CCNEST_AUTO_GROUP=off', 'set CCNEST_WINDOW_STATE=off', 'set CCNEST_UI_PREFS=%TEMP%\ccnest-e2e-ui-%RANDOM%.json', 'set CCNEST_TAB_PARENT=%TEMP%\ccnest-e2e-parent-%RANDOM%.json', 'set CCNEST_USAGE=off',
-  "set CCNEST_TAB_NAMES=$namesFile", "set CCNEST_TAB_HOLDS=$holdsFile", "set CCNEST_TAB_GROUPS=$groupsFile",
+  "set CCNEST_TAB_NAMES=$namesFile", "set CCNEST_TAB_HOLDS=$holdsFile", "set CCNEST_TAB_GROUPS=$groupsFile", "set CCNEST_GROUP_ALIASES=$aliasFile",
   "set CCNEST_CLAUDE_BIN=$shim",
   "`"$exe`" `"$work`" $(($ids | ForEach-Object { "--resume $_" }) -join ' ')"
 ) -Encoding ASCII
@@ -158,9 +177,18 @@ try {
   if ($hwnd -eq [IntPtr]::Zero) { throw "window '$tag' not found" }
   if ($prevFg -ne [IntPtr]::Zero) { [void][W]::SetForegroundWindow($prevFg) }
   # --resume の 10 本は 2 秒ごとに開く。開き切って 🟢 が下へ寄るまで待つ (4 秒 + tick)。
-  Start-Sleep -Seconds 30
+  Start-Sleep -Seconds $(if ($Family) { 18 } else { 30 })
   $side = Send $cc 'sleep:300'
   for ($r = 0; $r -lt $NROWS; $r++) { if ($side[$r]) { "   [$r] " + $side[$r] } }
+  if ($Family) {
+    $heads = @($side | Where-Object { $_ -match "^[$([char]0x25BE)$FOLD] " } | ForEach-Object { $_.Substring(2) })
+    $want = @('XTP3', 'XTP6', 'X本垢・Spike', 'クーポン', '雑務')
+    "headers: $($heads -join ' / ')"
+    if (($heads -join '|') -cne ($want -join '|')) { throw "the headers are not $($want -join ' / ')" }
+    Take-Shot $hwnd $Shot
+    'PASS'
+    return
+  }
   $h = -1
   for ($r = 2; $r -lt $NROWS; $r++) { if ($side[$r] -match "^. $MISC( |$)") { $h = $r; break } }
   if ($h -lt 0) { throw "no '$MISC' header" }
@@ -186,3 +214,5 @@ try {
 #                       未分類 + 保留, two working (green) tabs.
 # ver0.2 - 2026-12-16 - v0.1.74: fold 雑務 by clicking the header's mark (col 1) instead of
 #                       its name (only the mark and the space after it fold a group now).
+# ver0.3 - 2027-01-01 - v0.1.85: -Family (the alias table and the order of a family of groups);
+#                       -Aliases <path> uses a given table. Without -Family no table is read.

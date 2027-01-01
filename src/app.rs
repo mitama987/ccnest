@@ -11,6 +11,7 @@ use crate::claude::jp_title::{pick_task, JpTitler};
 use crate::claude::launcher::{ResumeExtras, SessionStart};
 use crate::claude::usage::{UsageCell, UsageLabel, UsageSnapshot};
 use crate::cli::ResumeSpec;
+use crate::group_alias::Aliases;
 use crate::pane::grid::{Direction, Layout};
 use crate::pane::status::{
     aggregate_status, at_empty_prompt, detect_status, displayed_status, has_background_agents,
@@ -566,6 +567,8 @@ pub struct App {
     pub jp_titler: JpTitler,
     /// 左の一覧のグループを AI で付ける係 (`claude::group`)。タブ名と同じ列で頼む。
     pub auto_grouper: AutoGrouper,
+    /// グループ名の別名の表 (`group_alias`)。起動時に 1 回読む。
+    pub group_aliases: Aliases,
     /// `--resume` で渡され、まだタブを開いていないセッション。
     pub pending_resumes: VecDeque<ResumeSpec>,
     /// 起動の段取りが済んだら Orchestrator を自動で開く設定 (v0.1.80・
@@ -824,9 +827,16 @@ fn saved_tab_name(session_id: &Uuid) -> Option<String> {
 }
 
 /// セッション `id` のグループ (`tab_groups`)。無い・手で外した = None。
-fn saved_tab_topic(session_id: &Uuid) -> Option<String> {
+fn saved_tab_topic(session_id: &Uuid, aliases: &Aliases) -> Option<String> {
     let path = crate::tab_groups::store_path()?;
-    crate::tab_groups::topic_of(&path, &session_id.to_string())
+    saved_tab_topic_at(&path, session_id, aliases)
+}
+
+/// [`saved_tab_topic`] の置き場を渡す版。別名の表で短い綴りにそろえて返す
+/// (ファイルは書き戻さない)。
+fn saved_tab_topic_at(path: &Path, session_id: &Uuid, aliases: &Aliases) -> Option<String> {
+    crate::tab_groups::topic_of(path, &session_id.to_string())
+        .map(|name| crate::group_alias::canon(&name, aliases))
 }
 
 /// セッション `id` が保留として保存してあるか (`tab_holds`)。
@@ -887,6 +897,7 @@ impl App {
         panes.insert(first_id, first);
 
         let tab_parent_path = crate::tab_parent::store_path();
+        let group_aliases = crate::group_alias::load_default();
         let tab = Tab {
             title: title.unwrap_or_else(|| folder_title(&cwd)),
             user_title: saved_tab_name(&session_id),
@@ -894,7 +905,7 @@ impl App {
             working_since: None,
             held,
             parent: saved_tab_parent(tab_parent_path.as_deref(), &session_id),
-            topic: saved_tab_topic(&session_id),
+            topic: saved_tab_topic(&session_id, &group_aliases),
             layout: Layout::Leaf(first_id),
             focused: first_id,
             slide: None,
@@ -950,6 +961,7 @@ impl App {
             usage: None,
             jp_titler: JpTitler::from_env(&haiku),
             auto_grouper: AutoGrouper::from_env(&haiku),
+            group_aliases,
             pending_resumes,
             auto_orchestrator,
             closed_tabs: Vec::new(),
@@ -1030,6 +1042,7 @@ impl App {
             usage: None,
             jp_titler: JpTitler::disabled(),
             auto_grouper: AutoGrouper::disabled(),
+            group_aliases: Aliases::default(),
             pending_resumes: VecDeque::new(),
             auto_orchestrator: None,
             closed_tabs: Vec::new(),
@@ -1097,7 +1110,7 @@ impl App {
             working_since: None,
             held,
             parent,
-            topic: saved_tab_topic(&spec.session_id),
+            topic: saved_tab_topic(&spec.session_id, &self.group_aliases),
             layout: Layout::Leaf(new_id),
             focused: new_id,
             slide: None,
@@ -2079,7 +2092,20 @@ impl App {
     /// 保存する。外したときも「外した」ことを保存する (自動で付け直さないため)。
     /// 移した先のグループがたたんであれば開く (どこへ行ったか見えるように)。
     pub fn set_tab_topic(&mut self, idx: usize, topic: Option<&str>) {
-        let topic = topic.map(str::trim).filter(|t| !t.is_empty());
+        // 打った名前は、別名の表と、ほかのタブに今ある綴りにそろえる。このタブ自身の
+        // 今の名前には寄せない (1 本だけのグループの綴りを打ち直せるように)。
+        let others: Vec<String> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != idx)
+            .filter_map(|(_, t)| t.topic.clone())
+            .collect();
+        let topic = topic
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| auto_group::settle_typed(t, &others, &self.group_aliases));
+        let topic = topic.as_deref();
         let Some(tab) = self.tabs.get_mut(idx) else {
             return;
         };
@@ -2202,7 +2228,7 @@ impl App {
         let Some(group) = reply
             .raw
             .as_deref()
-            .and_then(|raw| auto_group::settle(raw, &self.group_names()))
+            .and_then(|raw| auto_group::settle(raw, &self.group_names(), &self.group_aliases))
         else {
             crate::event::trace_append_line(&format!(
                 "group_retry_later sid={} (no usable name)",
@@ -2472,7 +2498,7 @@ impl App {
     /// 保留は含めない)。右クリックの「<グループ名> へ移す」に使う。保留・親のタブの
     /// グループも含める (保留・親の印を外せば戻る所)。
     pub fn group_names(&self) -> Vec<String> {
-        use crate::sidebar::sessions::{bucket_of, Bucket};
+        use crate::sidebar::sessions::{bucket_of, family_order, Bucket};
         let mut seen: Vec<Bucket> = Vec::new();
         for t in &self.tabs {
             let b = bucket_of(t.topic.as_deref(), false, false);
@@ -2480,9 +2506,11 @@ impl App {
                 seen.push(b);
             }
         }
-        // 一覧と同じ順 (名前の付いたものは最初に出た順 → 雑務)。
-        seen.sort_by_key(|b| matches!(b, Bucket::Misc));
-        seen.iter().map(|b| b.name().to_string()).collect()
+        // 一覧と同じ順 (名前の付いたものは最初に出た順・同じ系列は隣 → 雑務)。
+        family_order(seen, |b| b)
+            .iter()
+            .map(|b| b.name().to_string())
+            .collect()
     }
 
     /// 各タブの組 (タブ番号の順)。
@@ -3812,6 +3840,43 @@ mod tests {
         });
     }
 
+    /// v0.1.85: 保存済みの長い綴りは、読むときに短い綴りにそろえる。ファイルは変えない。
+    #[test]
+    fn a_saved_group_is_read_in_the_short_spelling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("tab-groups.json");
+        crate::tab_groups::set(
+            &path,
+            &[sid(1).to_string()],
+            "XToolsPro6",
+            crate::tab_groups::By::Ai,
+            1,
+        );
+        let before = std::fs::read(&path).unwrap();
+        let t = Aliases::from_pairs([("XToolsPro", "XTP")]);
+        assert_eq!(
+            saved_tab_topic_at(&path, &sid(1), &t).as_deref(),
+            Some("XTP6")
+        );
+        assert_eq!(
+            saved_tab_topic_at(&path, &sid(1), &Aliases::default()).as_deref(),
+            Some("XToolsPro6"),
+            "表が無ければ今までどおり"
+        );
+        assert_eq!(saved_tab_topic_at(&path, &sid(2), &t), None);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    /// 右クリックの「<グループ> へ移す」も一覧と同じ順 (同じ系列は隣)。
+    #[test]
+    fn group_names_keep_a_family_together() {
+        let (mut app, _tmp) = test_app();
+        for (n, g) in [(2, "XTP6"), (3, "雑務"), (4, "Spike"), (5, "XTP3")] {
+            push_tab(&mut app, sid(n), "t", Some(g));
+        }
+        assert_eq!(app.group_names(), ["XTP3", "XTP6", "Spike", "雑務"]);
+    }
+
     fn sid(n: u128) -> Uuid {
         Uuid::from_u128(n)
     }
@@ -4413,3 +4478,8 @@ mod tests {
 //                        CCNEST_STATUS_TRACE headers end with agents=.
 // ver0.41 - 2027-01-01 - v0.1.84: focused_effort_label (the effort of the focused pane's last
 //                        reply; None for a shell pane).
+// ver0.42 - 2027-01-01 - v0.1.85: App.group_aliases (group_alias::load_default once at start; empty in
+//                        for_test). saved_tab_topic reads the group in the short spelling
+//                        (saved_tab_topic_at; the file is not rewritten), apply_group_reply and
+//                        set_tab_topic settle the name with the table. group_names in
+//                        sessions::family_order (the order of the list).
