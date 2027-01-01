@@ -77,16 +77,120 @@ impl Grid {
             }
         }
 
-        if self.scroll_bottom == self.size.rows - 1 {
-            self.scroll_bottom = size.rows - 1;
-        }
-
+        let old_rows = self.size.rows;
         self.size = size;
         for row in &mut self.rows {
             row.resize(size.cols, crate::cell::Cell::default());
         }
         self.rows.resize(usize::from(size.rows), self.new_row());
+        self.clamp_rows(old_rows);
+        self.col_clamp();
+    }
 
+    // ccnest patch: like `set_size`, but when the width changes, rows
+    // (including the ones in the scrollback) are folded again to fit instead
+    // of being cut off on the right. only for the normal screen: programs
+    // redraw the alternate screen themselves.
+    pub fn set_size_reflow(&mut self, size: Size) {
+        if size.cols == self.size.cols || size.cols < 2 {
+            self.set_size(size);
+            return;
+        }
+
+        let old_size = self.size;
+        let old_scrollback = self.scrollback.len();
+        self.size = size;
+
+        // a line which starts in the scrollback and ends on the screen is
+        // always split between the two: ConPTY folds only what is on its
+        // screen and repaints from there, so joining them would show the
+        // rest of the line twice.
+        if let Some(row) = self.scrollback.back_mut() {
+            row.wrap(false);
+        }
+
+        let mut view_top = [crate::row::Mark {
+            row: old_scrollback - self.scrollback_offset,
+            col: 0,
+        }];
+        let mut scrollback = crate::row::reflow(
+            std::mem::take(&mut self.scrollback),
+            size.cols,
+            &mut view_top,
+            None,
+        );
+
+        let old_pos = [self.pos, self.saved_pos];
+        let mut marks = old_pos.map(|pos| crate::row::Mark {
+            row: usize::from(pos.row),
+            col: usize::from(pos.col),
+        });
+        let mut rows = crate::row::reflow(
+            std::mem::take(&mut self.rows),
+            size.cols,
+            &mut marks,
+            Some(0),
+        );
+
+        // make it fit: blank rows below the cursor go first, then rows from
+        // the top move to the scrollback.
+        let height = usize::from(size.rows);
+        while rows.len() > height
+            && rows.len() - 1 > marks[0].row
+            && rows.last().map_or(false, crate::row::Row::is_blank)
+        {
+            rows.pop();
+        }
+        let extra = rows.len().saturating_sub(height);
+        let above = rows.drain(..extra);
+        if self.scrollback_len > 0 {
+            scrollback.extend(above);
+        } else {
+            drop(above);
+        }
+        rows.resize(height, self.new_row());
+        self.rows = rows;
+
+        let new_pos = |mark: crate::row::Mark, old: Pos| {
+            // one past the last column is only valid right after a character
+            // was written there
+            let past_end = old.col >= old_size.cols;
+            let max_col = size.cols - u16::from(!past_end);
+            let row = mark.row.saturating_sub(extra).min(height - 1);
+            let col = mark.col.min(usize::from(max_col));
+            Pos {
+                // both are limited by a u16 from `size`
+                row: row.try_into().unwrap(),
+                col: col.try_into().unwrap(),
+            }
+        };
+        self.pos = new_pos(marks[0], old_pos[0]);
+        self.saved_pos = new_pos(marks[1], old_pos[1]);
+
+        // rows which were evicted before stay counted
+        self.total_scrolled_off = self.total_scrolled_off
+            - old_scrollback as u64
+            + scrollback.len() as u64;
+        if self.scrollback_offset > 0 {
+            self.scrollback_offset = scrollback.len() - view_top[0].row;
+        }
+        self.scrollback = scrollback.into();
+        while self.scrollback.len() > self.scrollback_len {
+            self.scrollback.pop_front();
+        }
+        self.scrollback_offset =
+            self.scrollback_offset.min(self.scrollback.len());
+
+        self.clamp_rows(old_size.rows);
+    }
+
+    // ccnest patch: the part of `set_size` which fits the scroll region and
+    // the cursor to the new number of rows, shared with `set_size_reflow`.
+    fn clamp_rows(&mut self, old_rows: u16) {
+        let size = self.size;
+        if self.scroll_bottom == old_rows - 1 {
+            self.scroll_bottom = size.rows - 1;
+        }
         if self.scroll_bottom >= size.rows {
             self.scroll_bottom = size.rows - 1;
         }
@@ -96,7 +200,6 @@ impl Grid {
 
         self.row_clamp_top(false);
         self.row_clamp_bottom(false);
-        self.col_clamp();
     }
 
     pub fn pos(&self) -> Pos {
@@ -192,7 +295,10 @@ impl Grid {
     }
 
     /// Total number of rows ever pushed from the live grid into scrollback.
-    /// Monotonic: unaffected by scrollback eviction at the capacity cap.
+    /// Unaffected by scrollback eviction at the capacity cap. Only grows,
+    /// except when the width changes: then it moves by as many rows as the
+    /// scrollback gained or lost by being folded again, so it is never less
+    /// than the number of rows held.
     /// Always 0 for grids created with `scrollback_len == 0` (alternate grid).
     pub fn total_scrolled_off(&self) -> u64 {
         self.total_scrolled_off
@@ -688,19 +794,26 @@ impl Grid {
         self.col_clamp();
     }
 
-    pub fn col_wrap(&mut self, width: u16, wrap: bool) {
+    // ccnest patch: `pad` marks the row as ending in a padding cell, see
+    // `Row::set_wrap_pad`.
+    pub fn col_wrap(&mut self, width: u16, wrap: bool, pad: bool) {
         if self.pos.col > self.size.cols - width {
             let mut prev_pos = self.pos;
             self.pos.col = 0;
             let scrolled = self.row_inc_scroll(1);
             prev_pos.row -= scrolled;
             let new_pos = self.pos;
-            self.drawing_row_mut(prev_pos.row)
+            let next = prev_pos.row + 1 == new_pos.row;
+            let row = self
+                .drawing_row_mut(prev_pos.row)
                 // we assume self.pos.row is always valid, and so prev_pos.row
                 // must be valid because it is always less than or equal to
                 // self.pos.row
-                .unwrap()
-                .wrap(wrap && prev_pos.row + 1 == new_pos.row);
+                .unwrap();
+            row.wrap(wrap && next);
+            if pad && next {
+                row.set_wrap_pad();
+            }
         }
     }
 

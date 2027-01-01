@@ -4,6 +4,11 @@ use crate::term::BufWrite as _;
 pub struct Row {
     cells: Vec<crate::cell::Cell>,
     wrapped: bool,
+    // ccnest patch: the next row starts with a wide character which didn't
+    // fit in the last column of this one, so the last cell is just padding
+    // (empty, or the single space ConPTY writes there). used to put the line
+    // back together when the width changes.
+    wrap_pad: bool,
 }
 
 impl Row {
@@ -11,6 +16,7 @@ impl Row {
         Self {
             cells: vec![crate::cell::Cell::default(); usize::from(cols)],
             wrapped: false,
+            wrap_pad: false,
         }
     }
 
@@ -26,7 +32,7 @@ impl Row {
         for cell in &mut self.cells {
             cell.clear(attrs);
         }
-        self.wrapped = false;
+        self.wrap(false);
     }
 
     fn cells(&self) -> impl Iterator<Item = &crate::cell::Cell> {
@@ -43,13 +49,13 @@ impl Row {
 
     pub fn insert(&mut self, i: u16, cell: crate::cell::Cell) {
         self.cells.insert(usize::from(i), cell);
-        self.wrapped = false;
+        self.wrap(false);
     }
 
     pub fn remove(&mut self, i: u16) {
         self.clear_wide(i);
         self.cells.remove(usize::from(i));
-        self.wrapped = false;
+        self.wrap(false);
     }
 
     pub fn erase(&mut self, i: u16, attrs: crate::attrs::Attrs) {
@@ -57,13 +63,13 @@ impl Row {
         self.clear_wide(i);
         self.cells[usize::from(i)].clear(attrs);
         if i == self.cols() - if wide { 2 } else { 1 } {
-            self.wrapped = false;
+            self.wrap(false);
         }
     }
 
     pub fn truncate(&mut self, len: u16) {
         self.cells.truncate(usize::from(len));
-        self.wrapped = false;
+        self.wrap(false);
         let last_cell = &mut self.cells[usize::from(len) - 1];
         if last_cell.is_wide() {
             last_cell.clear(*last_cell.attrs());
@@ -73,7 +79,7 @@ impl Row {
     pub fn resize(&mut self, len: u16, cell: crate::cell::Cell) {
         let was_longer = self.cells.len() > usize::from(len);
         self.cells.resize(usize::from(len), cell);
-        self.wrapped = false;
+        self.wrap(false);
         // When shrinking, the cell that becomes the new last column may have
         // been the first half of a wide character whose continuation just
         // got truncated. Leaving it as-is causes Screen::text() to follow the
@@ -89,10 +95,45 @@ impl Row {
 
     pub fn wrap(&mut self, wrap: bool) {
         self.wrapped = wrap;
+        self.wrap_pad = false;
     }
 
     pub fn wrapped(&self) -> bool {
         self.wrapped
+    }
+
+    // ccnest patch: see the `wrap_pad` field. call this after `wrap`, which
+    // clears it.
+    pub fn set_wrap_pad(&mut self) {
+        self.wrap_pad = true;
+    }
+
+    // ccnest patch: the number of cells up to the last visible character.
+    fn text_len(&self) -> usize {
+        self.cells
+            .iter()
+            .rposition(|cell| !cell.is_blank())
+            .map_or(0, |i| i + 1)
+    }
+
+    // ccnest patch: whether there is no visible character in this row.
+    pub fn is_blank(&self) -> bool {
+        self.text_len() == 0
+    }
+
+    // ccnest patch: how many cells of this row belong to the line which
+    // continues on `next`, or `None` if the line ends here. the padding cell
+    // is left out.
+    fn continues_on(&self, next: &Self) -> Option<usize> {
+        if self.wrap_pad
+            && next.cells.first().map_or(false, crate::cell::Cell::is_wide)
+        {
+            Some(self.cells.len() - 1)
+        } else if self.wrapped {
+            Some(self.cells.len())
+        } else {
+            None
+        }
     }
 
     pub fn clear_wide(&mut self, col: u16) {
@@ -485,4 +526,111 @@ impl Row {
 
         (prev_pos, prev_attrs)
     }
+}
+
+// ccnest patch: a position which has to stay on the same character while the
+// rows around it are folded again. `col` can be one past the last column (the
+// cursor after a character was written there).
+#[derive(Copy, Clone, Debug)]
+pub struct Mark {
+    pub row: usize,
+    pub col: usize,
+}
+
+// ccnest patch: folds `rows` again so that they fit in `cols` columns (at
+// least 2), and moves `marks` along. rows which were only split by the width
+// are joined first. if `cursor` is given, it is the index in `marks` of the
+// cursor: its line is never cut short before it, because ConPTY doesn't do
+// that either.
+pub fn reflow(
+    rows: impl IntoIterator<Item = Row>,
+    cols: u16,
+    marks: &mut [Mark],
+    cursor: Option<usize>,
+) -> Vec<Row> {
+    let width = usize::from(cols);
+    let mut out: Vec<Row> = vec![];
+    let old_marks = marks.to_vec();
+    let mut rows = rows.into_iter().enumerate().peekable();
+    while let Some((first, mut row)) = rows.next() {
+        // where the cells of each of the old rows start in `line`
+        let mut starts = vec![0];
+        let mut line: Vec<crate::cell::Cell> = vec![];
+        while let Some(used) =
+            rows.peek().and_then(|(_, next)| row.continues_on(next))
+        {
+            row.cells.truncate(used);
+            line.append(&mut row.cells);
+            starts.push(line.len());
+            // we just checked that there is a next row
+            row = rows.next().unwrap().1;
+        }
+        let last = first + starts.len() - 1;
+        let last_start = line.len();
+
+        let mut len = last_start + row.text_len();
+        if let Some(cursor) = cursor.map(|i| old_marks[i]) {
+            if cursor.row == last {
+                let col = (cursor.col + 1).min(row.cells.len());
+                len = len.max(last_start + col);
+            }
+        }
+
+        // the start of each of the new rows in `line`
+        let mut new_starts = vec![0];
+        let new_first = out.len();
+        if first == last && len <= width {
+            row.resize(cols, crate::cell::Cell::default());
+            out.push(row);
+        } else {
+            line.append(&mut row.cells);
+            let mut start = 0;
+            while len - start > width {
+                let mut end = start + width;
+                let pad = line[end - 1].is_wide();
+                if pad {
+                    end -= 1;
+                }
+                let mut cells = line[start..end].to_vec();
+                if pad {
+                    let mut cell = crate::cell::Cell::default();
+                    cell.clear(crate::attrs::Attrs {
+                        bgcolor: line[end].bgcolor(),
+                        ..crate::attrs::Attrs::default()
+                    });
+                    cells.push(cell);
+                }
+                out.push(Row {
+                    cells,
+                    wrapped: !pad,
+                    wrap_pad: pad,
+                });
+                start = end;
+                new_starts.push(start);
+            }
+            let mut row = Row {
+                cells: line.split_off(start),
+                wrapped: false,
+                wrap_pad: false,
+            };
+            row.resize(cols, crate::cell::Cell::default());
+            out.push(row);
+        }
+
+        for (mark, old) in marks.iter_mut().zip(&old_marks) {
+            if old.row < first || old.row > last {
+                continue;
+            }
+            let i = old.row - first;
+            let mut at = starts[i] + old.col;
+            if let Some(next) = starts.get(i + 1) {
+                at = at.min(*next);
+            }
+            // new_starts[0] is 0, so there is always at least one
+            let i = new_starts.iter().rposition(|s| *s <= at).unwrap();
+            mark.row = new_first + i;
+            mark.col = at - new_starts[i];
+        }
+    }
+    out
 }
