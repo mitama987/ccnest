@@ -1038,3 +1038,743 @@ fn fixture_reflow_agrees_with_the_conpty_repaint() {
         assert_eq!(compared, load(name).1.len() - 1, "{name}");
     }
 }
+
+// -- 書き直しの重なりを消す (`set_merge_repaints`) --
+//
+// 大きさが変わると、Claude Code は会話の末尾を左上から書き直す。書き直しの頭は、
+// 履歴へ流れた行 (同じ文が 2 回出る) か、前の画面の途中 (その前の行が消える)。
+
+/// Ctrl+O を押す直前までのバイト数。そのあとは別の画面 (全文の表示) になる。
+fn before_ctrl_o(name: &str) -> usize {
+    match name {
+        "real" => 77243,
+        "direct" => 82797,
+        _ => usize::MAX,
+    }
+}
+
+/// [`replay`] の、スイッチを選べる版。Ctrl+O の手前で止める。
+fn replay_merging(name: &str, upto: usize, merge: bool) -> vt100::Parser {
+    let (mut bytes, events) = load(name);
+    bytes.truncate(before_ctrl_o(name));
+    let mut p = vt100::Parser::new(INITIAL.0, INITIAL.1, 2000);
+    p.set_merge_repaints(merge);
+    p.process(&bytes[..events[0].0]);
+    for (i, &(at, rows, cols)) in events.iter().enumerate().take(upto) {
+        let end = events.get(i + 1).map_or(bytes.len(), |e| e.0);
+        p.set_size(rows, cols);
+        p.process(&bytes[at..end]);
+    }
+    p
+}
+
+fn merging(rows: u16, cols: u16) -> vt100::Parser {
+    let mut p = vt100::Parser::new(rows, cols, 2000);
+    p.set_merge_repaints(true);
+    p
+}
+
+/// 番号つきの、頭の 24 字だけで見分けられる 32 字の行。
+fn long_row(i: usize) -> String {
+    format!("row{i:02}-abcdefghijklmnopqrstuvwxyz")
+}
+
+fn long_rows(range: std::ops::RangeInclusive<usize>) -> Vec<String> {
+    range.map(long_row).collect()
+}
+
+/// Claude Code と同じ書き直し: 見えている行を 1 行ずつ消して、左上から書く。
+fn rewrite(p: &mut vt100::Parser, rows: &[String]) {
+    let height = usize::from(p.screen().size().0);
+    p.process(b"\x1b[?2026h\x1b[H");
+    p.process("\x1b[2K\x1b[1B".repeat(height).as_bytes());
+    p.process(format!("\x1b[H{}\x1b[?2026l", rows.join("\r\n")).as_bytes());
+}
+
+/// ConPTY の描き直し: 今の画面をそのまま、カーソルを隠して書く。
+fn conpty_repaint(p: &mut vt100::Parser) {
+    let saved = p.screen().scrollback();
+    p.set_scrollback(0);
+    let rows: Vec<String> = (0..p.screen().size().0)
+        .map(|y| format!("{}\x1b[K", row_text(p.screen(), y)))
+        .collect();
+    p.set_scrollback(saved);
+    p.process(format!("\x1b[?25l\x1b[H{}\x1b[?25h", rows.join("\r\n")).as_bytes());
+}
+
+fn count(text: &str, part: &str) -> usize {
+    text.match_indices(part).count()
+}
+
+/// あとにもう 1 回、同じ文が出る行の数 (日本語の行だけ。罫線や入力欄は数えない)。
+fn repeated_rows(p: &mut vt100::Parser) -> usize {
+    let all = squeezed(p);
+    let mut at = 0;
+    let mut repeated = 0;
+    for row in texts(p) {
+        let row = row.replace(' ', "");
+        at += row.len();
+        let japanese = row.chars().filter(|c| *c > '\u{3000}').count();
+        repeated += usize::from(japanese >= 10 && all[at..].contains(&row));
+    }
+    repeated
+}
+
+/// 本物の返答の【02】〜【39】が、resize のたびに 1 回ずつ、全文で残る。
+/// (【01】と【40】は入力した文にも出る)
+#[test]
+fn merging_keeps_every_item_of_a_real_reply_once() {
+    for name in ["real", "direct"] {
+        let (bytes, events) = load(name);
+        // real の 1 回目は起動した直後の大きさ合わせ。返答はまだ無い。
+        let first = usize::from(name == "real");
+        let mut p = vt100::Parser::new(INITIAL.0, INITIAL.1, 2000);
+        if name == "real" {
+            p.set_size(events[0].1, events[0].2);
+        }
+        p.process(&bytes[..events[first].0]);
+        let whole = squeezed(&mut p);
+        let at = |i: usize| whole.rfind(&format!("【{i:02}】")).unwrap();
+        let items: Vec<&str> = (2..=39).map(|i| &whole[at(i)..at(i + 1)]).collect();
+        for upto in first + 1..=events.len() {
+            let off = repeated_rows(&mut replay_merging(name, upto, false));
+            let mut p = replay_merging(name, upto, true);
+            let on = repeated_rows(&mut p);
+            let (_, rows, cols) = events[upto - 1];
+            println!("{name} {upto} -> {rows}x{cols}: repeated rows {off} -> {on}");
+            let all = squeezed(&mut p);
+            for (i, item) in (2..).zip(&items) {
+                let mark = format!("【{i:02}】");
+                assert_eq!(count(&all, &mark), 1, "{name} upto {upto} {mark}");
+                assert!(all.contains(item), "{name} upto {upto} {mark}");
+            }
+            assert_eq!(on, 0, "{name} upto {upto}");
+            assert_no_wide_in_last_column(&mut p);
+            let s = p.screen();
+            assert!(s.total_scrolled_off() >= s.scrollback_rows() as u64);
+        }
+    }
+}
+
+/// [`fixture_real_reply_has_no_missing_item`] の例外 2 つが要らない。
+#[test]
+fn merging_leaves_no_item_overwritten() {
+    for name in ["real", "direct"] {
+        for upto in 1..=load(name).1.len() {
+            let all = squeezed(&mut replay_merging(name, upto, true));
+            for i in 1..=40 {
+                let item = format!("【{i:02}】");
+                assert!(all.contains(&item), "{name} upto {upto} {item}");
+            }
+        }
+    }
+}
+
+/// 偽 claude は書き直さない。ConPTY の描き直しだけでは何も変わらない。
+#[test]
+fn merging_changes_nothing_when_only_conpty_repaints() {
+    for name in ALL.into_iter().filter(|n| n.starts_with("fake")) {
+        for upto in 1..=load(name).1.len() {
+            let mut off = replay_merging(name, upto, false);
+            let mut on = replay_merging(name, upto, true);
+            assert_eq!(state(&mut on), state(&mut off), "{name} upto {upto}");
+        }
+    }
+}
+
+type State = (Vec<(String, bool)>, (u16, u16), u64, u64);
+
+fn state(p: &mut vt100::Parser) -> State {
+    let s = p.screen();
+    let (pos, total, generation) = (
+        s.cursor_position(),
+        s.total_scrolled_off(),
+        s.reset_generation(),
+    );
+    (all_rows(p), pos, total, generation)
+}
+
+/// スイッチを入れなければ、記録の全部で、この機能が入る前と同じ結果になる。
+#[test]
+fn without_the_switch_nothing_changes() {
+    let hash = |p: &mut vt100::Parser| {
+        format!("{:?}", state(p))
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            })
+    };
+    let now: Vec<u64> = ALL
+        .iter()
+        .map(|name| hash(&mut replay(name, usize::MAX, |_, _, _| {})))
+        .collect();
+    assert_eq!(now, BEFORE_MERGING);
+}
+
+/// 縮めると、書き直しが履歴の行から始まる。履歴の側を落とす。
+#[test]
+fn merging_drops_rows_which_are_written_again() {
+    let mut p = merging(6, 40);
+    p.process(long_rows(1..=10).join("\r\n").as_bytes());
+    p.set_size(4, 40);
+    let generation = p.screen().reset_generation();
+    conpty_repaint(&mut p);
+    assert_eq!(p.screen().reset_generation(), generation, "まだ何もしない");
+    assert_eq!(p.screen().scrollback_rows(), 6);
+    rewrite(&mut p, &long_rows(5..=10));
+    assert_eq!(texts(&mut p), long_rows(1..=10));
+    assert_eq!(p.screen().scrollback_rows(), 6);
+    assert_eq!(p.screen().total_scrolled_off(), 6);
+    assert_eq!(p.screen().reset_generation(), generation + 1);
+}
+
+/// 広げると、書き直しが前の画面の途中から始まる。その前の行を履歴へ入れる。
+#[test]
+fn merging_keeps_rows_which_are_about_to_be_overwritten() {
+    let mut p = merging(6, 40);
+    p.process(long_rows(1..=10).join("\r\n").as_bytes());
+    p.set_size(8, 40);
+    let generation = p.screen().reset_generation();
+    rewrite(&mut p, &long_rows(8..=10));
+    assert_eq!(texts(&mut p), long_rows(1..=10));
+    assert_eq!(p.screen().scrollback_rows(), 7);
+    assert_eq!(p.screen().total_scrolled_off(), 7);
+    assert_eq!(p.screen().reset_generation(), generation + 1);
+
+    // 書き直しの続きが画面からあふれても、差し込むのは大きさを変えた所。
+    let mut p = merging(6, 40);
+    p.process(long_rows(1..=10).join("\r\n").as_bytes());
+    p.set_size(7, 40);
+    rewrite(&mut p, &long_rows(8..=20));
+    assert_eq!(texts(&mut p), long_rows(1..=20));
+}
+
+/// 書き直しの頭が行の途中 (折り返しの 2 行目など) から始まる。
+#[test]
+fn merging_cuts_in_the_middle_of_a_row() {
+    let whole = long_rows(1..=10).concat();
+    // 履歴の側: row05 の 6 字目から書き直す。
+    let mut p = merging(6, 40);
+    p.process(long_rows(1..=10).join("\r\n").as_bytes());
+    p.set_size(4, 40);
+    let mut again = long_rows(5..=10);
+    again[0] = again[0].split_off(6);
+    rewrite(&mut p, &again);
+    assert_eq!(squeezed(&mut p), whole);
+    let rows = all_rows(&mut p);
+    assert_eq!(rows[4], ("row05-".into(), false));
+    assert_eq!(rows[5].0, "abcdefghijklmnopqrstuvwxyz");
+
+    // 画面の側: row07 の途中から。全角の途中では切れない。
+    let mut p = merging(6, 40);
+    let mut lines = long_rows(1..=10);
+    lines[6] = "日本語の文字0123456789abcdefghijklmn".into();
+    p.process(lines.join("\r\n").as_bytes());
+    p.set_size(7, 40);
+    let mut again = lines[6..].to_vec();
+    again[0] = again[0].chars().skip(2).collect();
+    rewrite(&mut p, &again);
+    assert_eq!(squeezed(&mut p), lines.concat());
+    assert_eq!(all_rows(&mut p)[6], ("日本".into(), false));
+    assert_no_wide_in_last_column(&mut p);
+
+    // 折り返しの 2 行目から。前の行の「続く」の印は下りる。
+    let mut p = merging(6, 40);
+    let wrapped = format!("{}0123456789ABCDEFGHIJKLMNOP", "x".repeat(40));
+    p.process(format!("{}\r\n{wrapped}\r\n", long_rows(1..=5).join("\r\n")).as_bytes());
+    p.process(long_rows(6..=8).join("\r\n").as_bytes());
+    p.set_size(4, 40);
+    let mut again = vec![wrapped[40..].to_string()];
+    again.extend(long_rows(6..=8));
+    p.set_size(3, 40);
+    rewrite(&mut p, &again);
+    assert_eq!(count(&squeezed(&mut p), &wrapped), 1);
+    assert_eq!(all_rows(&mut p)[5], ("x".repeat(40), false));
+}
+
+/// 同じ行が続く出力は、減りも増えもしない。
+#[test]
+fn merging_leaves_repeated_output_alone() {
+    let same = "the same line of output, again and again";
+    for (from, to) in [
+        ((10, 60), (10, 45)),
+        ((10, 60), (6, 60)),
+        ((6, 60), (12, 80)),
+    ] {
+        for before in [0, 5, 50] {
+            let mut p = merging(from.0, from.1);
+            p.process(format!("{same}\r\n").repeat(before).as_bytes());
+            p.set_size(to.0, to.1);
+            for _ in 0..50 {
+                p.process(format!("\x1b[?2026h{same}\r\n\x1b[?2026l").as_bytes());
+            }
+            let n = count(&squeezed(&mut p), &same.replace(' ', ""));
+            assert_eq!(n, before + 50, "{from:?} -> {to:?}");
+        }
+    }
+}
+
+/// ふつうの続きの出力・入力で画面の頭が変わっても、書き直しと取り違えない。
+#[test]
+fn merging_leaves_normal_output_alone() {
+    for size in [(6, 40), (12, 40), (8, 33), (8, 70)] {
+        let mut p = merging(8, 40);
+        p.process(long_rows(1..=20).join("\r\n").as_bytes());
+        p.set_size(size.0, size.1);
+        conpty_repaint(&mut p);
+        let generation = p.screen().reset_generation();
+        for i in 21..=27 {
+            p.process(format!("\x1b[?2026h\r\n{}\x1b[?2026l", long_row(i)).as_bytes());
+        }
+        p.process(b"\x1b[?25l\r\n> typed\x1b[?25h");
+        let expected = format!("{}>typed", long_rows(1..=27).concat());
+        assert_eq!(squeezed(&mut p), expected, "{size:?}");
+        assert_eq!(p.screen().reset_generation(), generation, "{size:?}");
+    }
+}
+
+/// 履歴の途中と頭だけ同じで、そのあとが違うときは、落とさない。
+#[test]
+fn merging_drops_nothing_unless_all_of_it_is_written_again() {
+    let mut p = merging(6, 40);
+    p.process(long_rows(1..=10).join("\r\n").as_bytes());
+    p.set_size(4, 40);
+    let mut again = long_rows(5..=10);
+    again[1] = "something else, not in the scrollback".into();
+    rewrite(&mut p, &again);
+    let all = squeezed(&mut p);
+    for i in 1..=6 {
+        assert!(all.contains(&long_row(i)), "{i}");
+    }
+}
+
+/// `?2026h` 〜 `?2026l` の途中 (消し終わって、まだ書いていない) では判定しない。
+#[test]
+fn merging_waits_for_the_end_of_the_frame() {
+    let mut p = merging(6, 40);
+    p.process(long_rows(1..=10).join("\r\n").as_bytes());
+    p.set_size(7, 40);
+    let before = p.screen().scrollback_rows();
+    p.process(b"\x1b[?2026h\x1b[H\x1b[2K");
+    p.process(format!("\x1b[H{}\x1b[K", long_row(8)).as_bytes());
+    p.process(b"\x1b[?25h");
+    assert_eq!(p.screen().scrollback_rows(), before);
+    p.process(format!("\r\n{}\x1b[K\r\n{}\x1b[K", long_row(9), long_row(10)).as_bytes());
+    p.process("\r\n\x1b[K".repeat(4).as_bytes());
+    p.process(b"\x1b[?2026l");
+    assert_eq!(texts(&mut p), long_rows(1..=10));
+    assert_eq!(p.screen().scrollback_rows(), 7);
+
+    // カーソルを隠して描く形 (Windows 付属の conhost) は ?25h が終わり。
+    let mut p = merging(6, 40);
+    p.process(long_rows(1..=10).join("\r\n").as_bytes());
+    p.set_size(4, 40);
+    p.process(b"\x1b[?2026h\x1b[?2026l\x1b[?25l\x1b[H");
+    p.process(long_rows(5..=10).join("\x1b[K\r\n").as_bytes());
+    assert_eq!(p.screen().scrollback_rows(), 8);
+    p.process(b"\x1b[?25h");
+    assert_eq!(texts(&mut p), long_rows(1..=10));
+}
+
+/// 書き直しでない合図が来たら、そこでやめる。
+#[test]
+fn merging_stops_after_a_clear_or_a_switch() {
+    for stop in [
+        "\x1b[2J",
+        "\x1b[3J",
+        "\x1b[J",
+        "\x1b[?1049h\x1b[?1049l",
+        "\x1b[?47h\x1b[?47l",
+    ] {
+        let mut p = merging(6, 40);
+        p.process(long_rows(1..=10).join("\r\n").as_bytes());
+        p.set_size(4, 40);
+        p.process(stop.as_bytes());
+        rewrite(&mut p, &long_rows(5..=10));
+        assert_eq!(p.screen().scrollback_rows(), 8, "{stop:?}");
+    }
+    // ESC c のあとも、次の大きさの変更からはまた効く。
+    let mut p = merging(6, 40);
+    p.process(long_rows(1..=10).join("\r\n").as_bytes());
+    p.set_size(4, 40);
+    p.process(b"\x1bc");
+    p.process(long_rows(1..=10).join("\r\n").as_bytes());
+    p.process(b"\x1b[?25h");
+    assert_eq!(texts(&mut p), long_rows(1..=10));
+    p.set_size(3, 40);
+    rewrite(&mut p, &long_rows(5..=10));
+    assert_eq!(texts(&mut p), long_rows(1..=10));
+}
+
+/// 判定は大きさを変えたあとの 8 回まで。
+#[test]
+fn merging_gives_up_after_eight_frames() {
+    for (frames, merged) in [(7, true), (8, false)] {
+        let mut p = merging(6, 40);
+        p.process(long_rows(1..=10).join("\r\n").as_bytes());
+        p.set_size(4, 40);
+        for _ in 0..frames {
+            p.process(b"\x1b[?2026h\x1b[?2026l");
+        }
+        rewrite(&mut p, &long_rows(5..=10));
+        assert_eq!(texts(&mut p) == long_rows(1..=10), merged, "{frames}");
+    }
+}
+
+/// 印のあとに流れた行が画面の 4 倍を超えたら、もう書き直しではない。
+#[test]
+fn merging_gives_up_after_four_screens_of_output() {
+    let mut p = merging(6, 40);
+    p.process(long_rows(1..=10).join("\r\n").as_bytes());
+    p.set_size(7, 40);
+    // row05〜row07 が上書きで消えるが、1 つのフレームで 4 画面より多く流れた。
+    rewrite(&mut p, &long_rows(8..=45));
+    assert!(!squeezed(&mut p).contains(&long_row(7)));
+    assert_eq!(p.screen().scrollback_rows(), 4 + 31);
+}
+
+/// さかのぼって見ている間は、一番上の行が動かない。
+#[test]
+fn merging_keeps_the_top_row_of_a_scrolled_view() {
+    for (rows, again) in [(4, 5..=10), (7, 8..=10), (7, 8..=18)] {
+        for back in 1..=8 {
+            let mut p = merging(6, 40);
+            p.process(long_rows(1..=10).join("\r\n").as_bytes());
+            p.set_size(rows, 40);
+            p.set_scrollback(back);
+            if p.screen().scrollback() < back {
+                continue;
+            }
+            let top = row_text(p.screen(), 0);
+            rewrite(&mut p, &long_rows(again.clone()));
+            let last = *again.end();
+            let now = row_text(p.screen(), 0);
+            if rows == 4 && top > long_row(4) {
+                // 落とした範囲の中を見ていたら、書き直しの頭へ寄せる。
+                assert_eq!(now, long_row(5), "{rows} {back}");
+            } else {
+                assert_eq!(now, top, "{rows} {back}");
+            }
+            assert_eq!(texts(&mut p), long_rows(1..=last), "{rows} {back}");
+            let s = p.screen();
+            assert!(s.scrollback() <= s.scrollback_rows());
+            assert!(s.total_scrolled_off() >= s.scrollback_rows() as u64);
+        }
+    }
+}
+
+/// 履歴が上限まで埋まっていても数は崩れず、印より前まで押し出されたらやめる。
+#[test]
+fn merging_with_a_full_scrollback() {
+    for limit in [1, 3, 5, 6, 8] {
+        for (rows, again) in [(4, 15..=20), (8, 18..=20), (8, 18..=29)] {
+            let mut p = vt100::Parser::new(6, 40, limit);
+            p.set_merge_repaints(true);
+            p.process(long_rows(1..=20).join("\r\n").as_bytes());
+            p.set_size(rows, 40);
+            p.set_scrollback(2);
+            rewrite(&mut p, &long_rows(again.clone()));
+            let s = p.screen();
+            assert!(s.scrollback_rows() <= limit, "{limit} {again:?}");
+            assert!(s.scrollback() <= s.scrollback_rows());
+            assert!(s.total_scrolled_off() >= s.scrollback_rows() as u64);
+            // 残っている分は、新しいほうから順に抜けなく並ぶ。
+            // (row15 がもう押し出されていると、頭が見つからず重なりが残る)
+            if limit < 5 && *again.start() == 15 {
+                continue;
+            }
+            let rows = texts(&mut p);
+            let last = *again.end();
+            let expected = long_rows(last + 1 - rows.len()..=last);
+            assert_eq!(rows, expected, "{limit} {again:?}");
+        }
+    }
+}
+
+/// 大きさの変更が続けて来て、書き直しが最後の 1 回だけでも、途中で来ても、消えない。
+#[test]
+fn merging_survives_resizes_in_a_row() {
+    let wrap = |i: usize, cols: u16| -> Vec<String> {
+        let cells: Vec<char> = long_row(i).chars().collect();
+        cells
+            .chunks(usize::from(cols))
+            .map(|c| c.iter().collect())
+            .collect()
+    };
+    for late in [false, true] {
+        let mut p = merging(8, 40);
+        p.process(long_rows(1..=20).join("\r\n").as_bytes());
+        for (rows, cols) in [(8, 30), (5, 25), (9, 40), (12, 40), (4, 28)] {
+            p.set_size(rows, cols);
+            if late {
+                // 前の大きさで書いた物が、次の大きさになってから届く。
+                let rows: Vec<String> = (15..=20).flat_map(|i| wrap(i, cols)).collect();
+                rewrite(&mut p, &rows);
+            }
+        }
+        let rows: Vec<String> = (17..=20).flat_map(|i| wrap(i, 28)).collect();
+        rewrite(&mut p, &rows);
+        let all = squeezed(&mut p);
+        for i in 1..=20 {
+            assert!(all.contains(&long_row(i)), "late {late} {i}");
+        }
+    }
+}
+
+/// Claude Code のまね。出した行を全部覚えていて、大きさが変わると末尾だけ書き直す。
+struct Chat {
+    lines: Vec<Line>,
+}
+
+enum Line {
+    /// 番号つきの、長さのばらばらな行。
+    Text(String),
+    /// 番号と、幅いっぱいの罫線。書き直すと長さが変わる。
+    Rule(String),
+    /// どれも同じ行。
+    Same,
+}
+
+const SAME: &str = "the same line of output, again and again";
+
+impl Chat {
+    fn rows(line: &Line, cols: u16) -> Vec<String> {
+        match line {
+            Line::Text(text) => fold(text, cols),
+            Line::Rule(no) => fold(&format!("{no:─<0$}", usize::from(cols)), cols * 2),
+            Line::Same => fold(SAME, cols),
+        }
+    }
+
+    /// 行を 1 本足して、入力欄の上に出す。
+    fn say(&mut self, p: &mut vt100::Parser, line: Line) {
+        let rows = Self::rows(&line, p.screen().size().1).join("\r\n");
+        p.process(format!("\x1b[?2026h\r\x1b[K{rows}\r\n> \x1b[?2026l").as_bytes());
+        self.lines.push(line);
+    }
+
+    /// 今の幅で折り直した末尾。画面の高さより `extra` 行多い (負なら少ない)。
+    fn tail(&self, size: (u16, u16), extra: i64) -> Vec<String> {
+        let mut rows: Vec<String> = self
+            .lines
+            .iter()
+            .flat_map(|l| Self::rows(l, size.1))
+            .chain(["> ".into()])
+            .collect();
+        let want = (i64::from(size.0) + extra).max(2) as usize;
+        rows.split_off(rows.len().saturating_sub(want))
+    }
+
+    /// (消えた行の数, 余分に出た行の数)
+    fn check(&self, p: &mut vt100::Parser) -> (usize, usize) {
+        let all = squeezed(p);
+        let same = self.lines.iter().filter(|l| matches!(l, Line::Same));
+        let mut found = vec![(count(&all, &SAME.replace(' ', "")), same.count())];
+        for (i, line) in self.lines.iter().enumerate() {
+            if !matches!(line, Line::Same) {
+                found.push((count(&all, &format!("<{i:04}>")), 1));
+            }
+        }
+        found.iter().fold((0, 0), |(lost, twice), (n, want)| {
+            (
+                lost + want.saturating_sub(*n),
+                twice + n.saturating_sub(*want),
+            )
+        })
+    }
+}
+
+/// `line` を `cols` 桁で折る (全角は 2 桁。最終列に半分だけは置かない)。
+fn fold(line: &str, cols: u16) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    let mut used = 0;
+    for c in line.chars() {
+        let width = if c > '\u{ff}' { 2 } else { 1 };
+        if used + width > cols {
+            rows.push(String::new());
+            used = 0;
+        }
+        rows.last_mut().unwrap().push(c);
+        used += width;
+    }
+    rows
+}
+
+/// 行を出す → 大きさを変える → 末尾を書き直す、を繰り返す。(消えた行, 余分に出た行)
+/// の、書き直しのたびに数えた合計を返す。`line(番号, 乱数)` が次に出す行を決める。
+fn random_chats(merge: bool, line: impl Fn(usize, &mut Rng) -> Line) -> (usize, usize) {
+    let mut rng = Rng(0x1234_5678_9abc_def1);
+    let mut total = (0, 0);
+    for _ in 0..60 {
+        let mut p = vt100::Parser::new(12, 60, 100_000);
+        p.set_merge_repaints(merge);
+        let mut chat = Chat { lines: vec![] };
+        for _ in 0..12 {
+            for _ in 0..rng.below(12) {
+                let line = line(chat.lines.len(), &mut rng);
+                chat.say(&mut p, line);
+            }
+            let size = (8 + rng.below(25) as u16, 30 + rng.below(70) as u16);
+            if size == p.screen().size() {
+                continue; // 大きさが同じなら Claude Code も書き直さない
+            }
+            p.set_scrollback(rng.below(3) as usize * 4);
+            p.set_size(size.0, size.1);
+            if rng.below(2) == 0 {
+                conpty_repaint(&mut p);
+            }
+            let extra = match rng.below(4) {
+                0 => rng.below(40) as i64,
+                _ => rng.below(5) as i64 - 4,
+            };
+            let rows = chat.tail(size, extra);
+            if rng.below(2) == 0 {
+                rewrite(&mut p, &rows);
+            } else {
+                // Windows 付属の conhost: 合図は空で先に届き、中身はあとから。
+                p.process(b"\x1b[?2026h\x1b[?2026l\x1b[?25l\x1b[H");
+                p.process(format!("{}\x1b[K", rows.join("\x1b[K\r\n")).as_bytes());
+                let (y, _) = p.screen().cursor_position();
+                for y in y + 1..size.0 {
+                    p.process(format!("\x1b[{};1H\x1b[K", y + 1).as_bytes());
+                }
+                p.process(format!("\x1b[{};3H\x1b[?25h", y + 1).as_bytes());
+            }
+            let (lost, twice) = chat.check(&mut p);
+            total = (total.0 + lost, total.1 + twice);
+            if merge && lost + twice == 0 && !chat.lines.iter().any(|l| matches!(l, Line::Rule(_)))
+            {
+                // 数だけでなく、順番も中身もそろう。
+                let all = chat.tail(size, i64::from(u16::MAX)).concat();
+                assert_eq!(squeezed(&mut p), all.replace(' ', ""));
+            }
+            let s = p.screen();
+            assert!(s.total_scrolled_off() >= s.scrollback_rows() as u64);
+            assert!(s.scrollback() <= s.scrollback_rows());
+        }
+    }
+    total
+}
+
+/// 何も消えず、2 回出る行も無い。
+#[test]
+fn merging_loses_nothing_in_random_chats() {
+    let line = |i: usize, rng: &mut Rng| Line::Text(format!("<{i:04}>{}", rng.line(120)));
+    let (off, on) = (random_chats(false, line), random_chats(true, line));
+    println!("text: (lost, twice) {off:?} -> {on:?}");
+    assert!(
+        off.0 > 0 && off.1 > 0,
+        "前提: スイッチなしでは消えるし重なる"
+    );
+    assert_eq!(on, (0, 0));
+}
+
+/// 同じ行が混ざっていたり、罫線の長さが変わったりすると、重なりは残ることがある。
+/// それでも何も消えず、重なりはスイッチなしより少ない。
+#[test]
+fn merging_loses_nothing_when_rows_repeat_or_change() {
+    let same = |i: usize, rng: &mut Rng| match rng.below(2) {
+        0 => Line::Same,
+        _ => Line::Text(format!("<{i:04}>{}", rng.line(120))),
+    };
+    let rules = |i: usize, rng: &mut Rng| match rng.below(4) {
+        0 => Line::Rule(format!("<{i:04}>")),
+        _ => Line::Text(format!("<{i:04}>{}", rng.line(120))),
+    };
+    for (what, off, on) in [
+        ("same", random_chats(false, same), random_chats(true, same)),
+        (
+            "rules",
+            random_chats(false, rules),
+            random_chats(true, rules),
+        ),
+    ] {
+        println!("{what}: (lost, twice) {off:?} -> {on:?}");
+        assert_eq!(on.0, 0, "{what}");
+        assert!(on.1 < off.1, "{what}");
+    }
+}
+
+/// 画面の一番上と同じ行が下にもあって、書き直しがそこから始まる。
+#[test]
+fn merging_keeps_rows_between_two_equal_rows() {
+    let mut lines = long_rows(1..=10);
+    lines[4] = SAME.into();
+    lines[7] = SAME.into();
+    let mut p = merging(6, 40);
+    p.process(lines.join("\r\n").as_bytes());
+    p.set_size(8, 40);
+    assert_eq!(row_text(p.screen(), 0), SAME);
+    rewrite(&mut p, &lines[7..]);
+    assert_eq!(texts(&mut p), lines);
+}
+
+/// 書き直しの頭がどこにも無い・2 か所にあるときは、何も変えない (今までと同じ結果)。
+/// 前の画面を丸ごと履歴へ入れる案は、乱数で比べて採らなかった: 頭が分からないときの
+/// 重なりが 2 倍になり、起動時の枠だけの短い会話でも 1 画面ぶん増える。
+#[test]
+fn merging_changes_nothing_when_the_place_is_unknown() {
+    let banner = |cols: usize| {
+        vec![
+            format!("╭{}╮", "─".repeat(cols - 2)),
+            format!("│ hello{}│", " ".repeat(cols - 8)),
+            format!("╰{}╯", "─".repeat(cols - 2)),
+        ]
+    };
+    for first in [
+        vec!["not seen before, nowhere at all".to_string()],
+        banner(38),
+    ] {
+        let run = |merge: bool| {
+            let mut p = vt100::Parser::new(12, 50, 100);
+            p.set_merge_repaints(merge);
+            p.process(banner(50).join("\r\n").as_bytes());
+            p.process(format!("\r\n{}", long_rows(1..=5).join("\r\n")).as_bytes());
+            p.set_size(12, 38);
+            let mut again = first.clone();
+            again.extend(long_rows(1..=5));
+            rewrite(&mut p, &again);
+            state(&mut p)
+        };
+        assert_eq!(run(true), run(false));
+    }
+}
+
+/// 1 回の判定にかかる時間。
+/// `cargo test --release --test vt100_reflow -- --ignored merge_perf --nocapture`
+#[test]
+#[ignore = "時間を測るだけ (release で動かす)"]
+fn merge_perf() {
+    let text = "日本語の文字と ascii の混ざった行。".repeat(4);
+    let lines: Vec<String> = (0..2100).map(|i| format!("{i:04}{text}")).collect();
+    for start in [2040, 2062, 2080] {
+        let mut times = vec![];
+        for _ in 0..50 {
+            let mut p = merging(40, 140);
+            p.process(lines.join("\r\n").as_bytes());
+            p.set_size(39, 139);
+            p.process(b"\x1b[?2026h\x1b[H");
+            p.process(lines[start..].join("\x1b[K\r\n").as_bytes());
+            p.process(b"\x1b[K");
+            let t = std::time::Instant::now();
+            p.process(b"\x1b[?2026l");
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "from {start}: median {:.3} ms, max {:.3} ms",
+            times[25], times[49]
+        );
+    }
+}
+
+/// [`without_the_switch_nothing_changes`] の値。`set_merge_repaints` が入る前の版で取った。
+const BEFORE_MERGING: [u64; 7] = [
+    10254372585478161961,
+    8562217644307464002,
+    12246025635667857350,
+    9848760821893922926,
+    171067108425624694,
+    12474614998461249867,
+    4579907276389253614,
+];

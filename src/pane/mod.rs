@@ -131,6 +131,9 @@ impl Pane {
             Arc::clone(&parser),
             hooks.clone(),
         )?;
+        if let (true, Ok(mut p)) = (claude_running, parser.lock()) {
+            p.set_merge_repaints(true); // 大きさを変えたあとの書き直しを、履歴と重ねない
+        }
         // claude が起動できなかった (shell フォールバック) ペインは追跡しない。
         // 新規のセッションは、ペインの中の `/resume` も追う (v0.1.79)。`--resume` で
         // 開いたペインの ID は昔の会話の ID なので、昔の `/resume` の行に当たらないよう追わない。

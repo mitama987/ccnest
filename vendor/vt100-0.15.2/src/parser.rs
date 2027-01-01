@@ -32,6 +32,16 @@ impl Parser {
         self.screen.set_size(rows, cols);
     }
 
+    /// Whether to put the screen back together with the scrollback when the
+    /// program rewrites the end of its output after a resize: rows which are
+    /// written again are taken out of the scrollback, and rows which are
+    /// about to be overwritten are added to it. Only for programs which print
+    /// to the normal screen and redraw the end of it themselves (Claude
+    /// Code). Off by default.
+    pub fn set_merge_repaints(&mut self, on: bool) {
+        self.screen.set_merge_repaints(on);
+    }
+
     /// Scrolls to the given position in the scrollback.
     ///
     /// This position indicates the offset from the top of the screen, and

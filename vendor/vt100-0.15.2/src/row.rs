@@ -125,6 +125,41 @@ impl Row {
         self.text_len() == 0
     }
 
+    // ccnest patch: the cells with a visible character, and their columns.
+    fn visible_cells(
+        &self,
+    ) -> impl Iterator<Item = (usize, &crate::cell::Cell)> {
+        self.cells.iter().enumerate().filter(|(_, cell)| {
+            !cell.is_blank() && !cell.is_wide_continuation()
+        })
+    }
+
+    // ccnest patch: appends the characters of this row, without the spaces.
+    pub fn push_chars(&self, chars: &mut Vec<char>) {
+        for (_, cell) in self.visible_cells() {
+            chars.extend(cell.chars());
+        }
+    }
+
+    // ccnest patch: removes everything from the `n`th of the characters which
+    // `push_chars` appends.
+    pub fn cut(&mut self, mut n: usize) {
+        let mut start = None;
+        for (col, cell) in self.visible_cells() {
+            if n == 0 {
+                start = Some(col);
+                break;
+            }
+            n = n.saturating_sub(cell.chars().len());
+        }
+        if let Some(start) = start {
+            for cell in &mut self.cells[start..] {
+                cell.clear(crate::attrs::Attrs::default());
+            }
+        }
+        self.wrap(false);
+    }
+
     // ccnest patch: how many cells of this row belong to the line which
     // continues on `next`, or `None` if the line ends here. the padding cell
     // is left out.
