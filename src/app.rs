@@ -1721,6 +1721,16 @@ impl App {
         )
     }
 
+    /// フォーカス中ペインの最後の返答の effort (`high` / `xhigh` …)。claude が
+    /// 走っていない・ログに無いときは None。
+    pub fn focused_effort_label(&self) -> Option<String> {
+        let pane = self.panes.get(&self.current_tab().focused)?;
+        if !pane.claude_running {
+            return None;
+        }
+        pane.session.info().effort.clone()
+    }
+
     /// フォーカス中ペインの cwd のブランチ名。
     pub fn focused_branch(&self) -> Option<&str> {
         let cwd = self

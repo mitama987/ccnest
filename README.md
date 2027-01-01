@@ -660,7 +660,7 @@ The first status-bar row ends with your claude.ai plan usage, the same
 numbers `/usage` shows:
 
 ```
-cwd: C:\work\…\my-app │ Fable 5.1 │ ⎇ main │ 5h 42% ⏳2h10m · wk 18% · Fable 7% ⏳2d9h
+cwd: C:\work\…\my-app │ Fable 5.1 high │ ⎇ main │ 5h 42% ⏳2h10m · wk 18% · Fable 7% ⏳2d9h
 ```
 
 - `5h` = current session (5-hour window), `wk` = current week (all models),
@@ -673,8 +673,13 @@ cwd: C:\work\…\my-app │ Fable 5.1 │ ⎇ main │ 5h 42% ⏳2h10m · wk 18%
   usually do) share one countdown at the end of the group. A limit whose
   reset time has passed shows `0%` with no countdown until the next poll.
 - When the row is too narrow, the cwd and then the branch shrink first;
-  then the countdowns are dropped (the %-only text stays), and finally the
-  usage part is dropped whole before the model name.
+  then the countdowns are dropped (the %-only text stays), then the effort,
+  and finally the usage part is dropped whole before the model name.
+- The word after the model name (`high`, `xhigh`, …) is the effort of the
+  focused session's last reply, read from the same line of its transcript as
+  the model. After `/effort` or `/model`, and right after a session is
+  reopened, both keep showing the last reply's values until the next one. A
+  reply recorded without an effort shows the model name alone.
 - ccnest asks `https://api.anthropic.com/api/oauth/usage` every 5 minutes
   on a background thread, using the access token Claude Code saved in
   `~/.claude/.credentials.json` (or `$CLAUDE_CONFIG_DIR`). It only reads

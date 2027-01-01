@@ -25,6 +25,8 @@ pub struct Theme {
     pub hint: Style,
     /// ステータスバーのモデル名 (border_claude と同系のオレンジ)。
     pub status_model: Style,
+    /// モデル名のすぐ後ろの effort (`high` など)。モデル名より明るいオレンジ。
+    pub status_effort: Style,
     /// ステータスバーの git ブランチ。
     pub status_branch: Style,
     /// ステータスバーの利用制限 % (最大の枠が 70% 未満)。
@@ -86,6 +88,7 @@ pub fn default_theme() -> Theme {
             .add_modifier(Modifier::BOLD),
         hint: Style::default().fg(Color::DarkGray),
         status_model: Style::default().fg(Color::Rgb(255, 140, 0)),
+        status_effort: Style::default().fg(Color::Rgb(253, 186, 116)),
         status_branch: Style::default().fg(Color::Rgb(148, 163, 184)),
         status_usage: Style::default().fg(Color::Rgb(125, 211, 252)),
         status_usage_warn: Style::default().fg(Color::Rgb(250, 204, 21)),
