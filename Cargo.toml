@@ -1,6 +1,6 @@
 [package]
 name = "ccnest"
-version = "0.1.85"
+version = "0.1.86"
 edition = "2021"
 description = "Claude Code-aware terminal multiplexer (Windows first)"
 license = "MIT"
@@ -66,7 +66,9 @@ strip = true
 # triggered when Ctrl+D split a pane while a wide character (e.g. the
 # Claude Code spinner glyph) was at the right edge. See
 # vendor/vt100-0.15.2/src/row.rs `Row::resize` and tests/
-# vt100_shrink_orphan_wide.rs.
+# vt100_shrink_orphan_wide.rs. Since v0.1.86 it also folds long rows again when
+# the width changes (scrollback included) and merges the repaint Claude Code
+# sends after a resize with the scrollback (tests/vt100_reflow.rs).
 vt100 = { path = "vendor/vt100-0.15.2" }
 # Local fork of crossterm-0.28.1 with the upstream fix 753a62d5 (#1073, not in
 # a release yet): on Windows a character outside the BMP (most emoji) typed

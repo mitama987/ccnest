@@ -719,6 +719,9 @@ mod tests {
 }
 
 // Version History
+// ver0.6 - 2027-01-01 - v0.1.86: with CCNEST_PTY_DUMP=<path> every resize is noted in
+//                       <path>.events (`<bytes so far> resize <rows>x<cols>`), so a dump can
+//                       be replayed with its size changes.
 // ver0.5 - 2026-12-13 - v0.1.70: the starting size is INITIAL_ROWS x INITIAL_COLS (40 x 140),
 //                       shared with the pane's vt100 parser so a tab that was never drawn reads
 //                       the same screen ConPTY renders.

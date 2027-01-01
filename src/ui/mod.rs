@@ -3046,3 +3046,5 @@ mod tests {
 // ver0.34 - 2027-01-01 - v0.1.84: the status bar shows the effort after the model name
 //                        (StatusLayout.effort / model_block); dropped whole after the
 //                        countdowns and before the usage part.
+// ver0.35 - 2027-01-01 - v0.1.86: PaneCells draws a blank instead of a wide character whose
+//                        second half would be outside the pane (it broke the right border).

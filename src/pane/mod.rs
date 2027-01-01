@@ -503,6 +503,10 @@ mod tests {
 }
 
 // Version History
+// ver0.12 - 2027-01-01 - v0.1.86: apply_size holds the parser lock while it sends the size to
+//                        the PTY and resizes the parser, so ConPTY's repaint never lands in a
+//                        screen of the old size. Claude panes turn on set_merge_repaints (the
+//                        text Claude prints again after a resize is not kept twice).
 // ver0.11 - 2026-12-22 - v0.1.82: comment only (unseen_turn_end is not shown as yellow while
 //                        agents / workflows run, status::displayed_status).
 // ver0.10 - 2026-12-19 - v0.1.79: a pane started as a new session (SessionStart::New) tracks
