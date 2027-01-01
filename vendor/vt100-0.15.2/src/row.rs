@@ -78,6 +78,10 @@ impl Row {
 
     pub fn resize(&mut self, len: u16, cell: crate::cell::Cell) {
         let was_longer = self.cells.len() > usize::from(len);
+        // ccnest patch: `Vec::resize` alone would make room for twice as many
+        // cells, for every row of the scrollback.
+        self.cells
+            .reserve_exact(usize::from(len).saturating_sub(self.cells.len()));
         self.cells.resize(usize::from(len), cell);
         self.wrap(false);
         // When shrinking, the cell that becomes the new last column may have
@@ -541,15 +545,16 @@ pub struct Mark {
 // least 2), and moves `marks` along. rows which were only split by the width
 // are joined first. if `cursor` is given, it is the index in `marks` of the
 // cursor: its line is never cut short before it, because ConPTY doesn't do
-// that either.
+// that either. the new rows go to `push` one by one; returns how many.
 pub fn reflow(
     rows: impl IntoIterator<Item = Row>,
     cols: u16,
     marks: &mut [Mark],
     cursor: Option<usize>,
-) -> Vec<Row> {
+    mut push: impl FnMut(Row),
+) -> usize {
     let width = usize::from(cols);
-    let mut out: Vec<Row> = vec![];
+    let mut count = 0;
     let old_marks = marks.to_vec();
     let mut rows = rows.into_iter().enumerate().peekable();
     while let Some((first, mut row)) = rows.next() {
@@ -578,10 +583,10 @@ pub fn reflow(
 
         // the start of each of the new rows in `line`
         let mut new_starts = vec![0];
-        let new_first = out.len();
+        let new_first = count;
         if first == last && len <= width {
             row.resize(cols, crate::cell::Cell::default());
-            out.push(row);
+            push(row);
         } else {
             line.append(&mut row.cells);
             let mut start = 0;
@@ -600,7 +605,7 @@ pub fn reflow(
                     });
                     cells.push(cell);
                 }
-                out.push(Row {
+                push(Row {
                     cells,
                     wrapped: !pad,
                     wrap_pad: pad,
@@ -614,8 +619,9 @@ pub fn reflow(
                 wrap_pad: false,
             };
             row.resize(cols, crate::cell::Cell::default());
-            out.push(row);
+            push(row);
         }
+        count += new_starts.len();
 
         for (mark, old) in marks.iter_mut().zip(&old_marks) {
             if old.row < first || old.row > last {
@@ -632,5 +638,5 @@ pub fn reflow(
             mark.col = at - new_starts[i];
         }
     }
-    out
+    count
 }

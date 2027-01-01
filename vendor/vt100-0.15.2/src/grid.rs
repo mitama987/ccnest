@@ -14,6 +14,9 @@ pub struct Grid {
     scrollback_len: usize,
     scrollback_offset: usize,
     total_scrolled_off: u64,
+    // ccnest patch: the width this grid was created with, which is what
+    // `scrollback_len` is meant for. see `scrollback_limit`.
+    base_cols: u16,
 }
 
 impl Grid {
@@ -31,7 +34,18 @@ impl Grid {
             scrollback_len,
             scrollback_offset: 0,
             total_scrolled_off: 0,
+            base_cols: size.cols,
         }
+    }
+
+    // ccnest patch: see the `base_cols` field.
+    pub fn base_cols(&self) -> u16 {
+        self.base_cols
+    }
+
+    // ccnest patch: for a grid which takes the place of an earlier one.
+    pub fn set_base_cols(&mut self, cols: u16) {
+        self.base_cols = cols;
     }
 
     pub fn allocate_rows(&mut self) {
@@ -85,14 +99,22 @@ impl Grid {
         self.rows.resize(usize::from(size.rows), self.new_row());
         self.clamp_rows(old_rows);
         self.col_clamp();
+        // ccnest patch: the saved cursor has to stay on the screen too, or
+        // the first character after restoring it panics.
+        self.saved_pos.row = self.saved_pos.row.min(size.rows - 1);
+        self.saved_pos.col = self.saved_pos.col.min(size.cols - 1);
     }
 
     // ccnest patch: like `set_size`, but when the width changes, rows
     // (including the ones in the scrollback) are folded again to fit instead
-    // of being cut off on the right. only for the normal screen: programs
-    // redraw the alternate screen themselves.
+    // of being cut off on the right, and rows which don't fit anymore move to
+    // the scrollback instead of being cut off at the bottom. only for the
+    // normal screen: programs redraw the alternate screen themselves.
     pub fn set_size_reflow(&mut self, size: Size) {
         if size.cols == self.size.cols || size.cols < 2 {
+            if self.scrollback_len > 0 && size.rows != self.size.rows {
+                self.set_rows(size.rows);
+            }
             self.set_size(size);
             return;
         }
@@ -113,50 +135,56 @@ impl Grid {
             row: old_scrollback - self.scrollback_offset,
             col: 0,
         }];
-        let mut scrollback = crate::row::reflow(
+        // the oldest rows are dropped along the way: a narrow screen can hold
+        // many times more rows than fit in the limit for a wide one.
+        let limit = self.scrollback_limit();
+        let mut scrollback = std::collections::VecDeque::new();
+        let folded = crate::row::reflow(
             std::mem::take(&mut self.scrollback),
             size.cols,
             &mut view_top,
             None,
+            |row| {
+                if scrollback.len() == limit {
+                    scrollback.pop_front();
+                }
+                scrollback.push_back(row);
+            },
         );
+        self.scrollback = scrollback;
+        // rows which were evicted before stay counted
+        self.total_scrolled_off =
+            self.total_scrolled_off - old_scrollback as u64 + folded as u64;
+        if self.scrollback_offset > 0 {
+            self.scrollback_offset =
+                (folded - view_top[0].row).min(self.scrollback.len());
+        }
 
         let old_pos = [self.pos, self.saved_pos];
         let mut marks = old_pos.map(|pos| crate::row::Mark {
             row: usize::from(pos.row),
             col: usize::from(pos.col),
         });
-        let mut rows = crate::row::reflow(
+        let mut rows = vec![];
+        crate::row::reflow(
             std::mem::take(&mut self.rows),
             size.cols,
             &mut marks,
             Some(0),
+            |row| rows.push(row),
         );
-
-        // make it fit: blank rows below the cursor go first, then rows from
-        // the top move to the scrollback.
-        let height = usize::from(size.rows);
-        while rows.len() > height
-            && rows.len() - 1 > marks[0].row
-            && rows.last().map_or(false, crate::row::Row::is_blank)
-        {
-            rows.pop();
-        }
-        let extra = rows.len().saturating_sub(height);
-        let above = rows.drain(..extra);
-        if self.scrollback_len > 0 {
-            scrollback.extend(above);
-        } else {
-            drop(above);
-        }
-        rows.resize(height, self.new_row());
         self.rows = rows;
+        let moved = self.fit_rows(size.rows, marks[0].row);
 
         let new_pos = |mark: crate::row::Mark, old: Pos| {
             // one past the last column is only valid right after a character
             // was written there
             let past_end = old.col >= old_size.cols;
             let max_col = size.cols - u16::from(!past_end);
-            let row = mark.row.saturating_sub(extra).min(height - 1);
+            let row = mark
+                .row
+                .saturating_sub(moved)
+                .min(usize::from(size.rows) - 1);
             let col = mark.col.min(usize::from(max_col));
             Pos {
                 // both are limited by a u16 from `size`
@@ -167,21 +195,73 @@ impl Grid {
         self.pos = new_pos(marks[0], old_pos[0]);
         self.saved_pos = new_pos(marks[1], old_pos[1]);
 
-        // rows which were evicted before stay counted
-        self.total_scrolled_off = self.total_scrolled_off
-            - old_scrollback as u64
-            + scrollback.len() as u64;
-        if self.scrollback_offset > 0 {
-            self.scrollback_offset = scrollback.len() - view_top[0].row;
+        self.clamp_rows(old_size.rows);
+    }
+
+    // ccnest patch: changes only the number of rows. nothing is lost, and
+    // nothing comes back from the scrollback, which is what ConPTY does too.
+    // the scroll region keeps its row numbers as far as they still exist
+    // (`clamp_rows`): programs which use one set it again after a resize.
+    fn set_rows(&mut self, count: u16) {
+        let old_rows = self.size.rows;
+        self.size.rows = count;
+        let moved = self.fit_rows(count, usize::from(self.pos.row));
+        for pos in [&mut self.pos, &mut self.saved_pos] {
+            let row = usize::from(pos.row).saturating_sub(moved);
+            // it only gets smaller, so it still fits in a u16
+            pos.row = row.try_into().unwrap();
+            pos.row = pos.row.min(count - 1);
         }
-        self.scrollback = scrollback.into();
-        while self.scrollback.len() > self.scrollback_len {
+        self.clamp_rows(old_rows);
+    }
+
+    // ccnest patch: makes `self.rows` exactly `count` rows long: blank rows
+    // below the cursor go first, then rows from the top move to the
+    // scrollback. missing rows are added at the bottom. returns how many rows
+    // were taken from the top.
+    fn fit_rows(&mut self, count: u16, cursor_row: usize) -> usize {
+        let height = usize::from(count);
+        while self.rows.len() > height
+            && self.rows.len() - 1 > cursor_row
+            && self.rows.last().map_or(false, crate::row::Row::is_blank)
+        {
+            self.rows.pop();
+        }
+        let moved = self.rows.len().saturating_sub(height);
+        let rest = self.rows.split_off(moved);
+        for row in std::mem::replace(&mut self.rows, rest) {
+            self.push_scrollback(row);
+        }
+        self.rows.resize(height, self.new_row());
+        moved
+    }
+
+    // ccnest patch: adds a row which left the screen at the top to the
+    // scrollback. the view stays on the same rows if it is scrolled back.
+    fn push_scrollback(&mut self, row: crate::row::Row) {
+        if self.scrollback_len == 0 {
+            return;
+        }
+        self.scrollback.push_back(row);
+        self.total_scrolled_off += 1;
+        let limit = self.scrollback_limit();
+        while self.scrollback.len() > limit {
             self.scrollback.pop_front();
         }
-        self.scrollback_offset =
-            self.scrollback_offset.min(self.scrollback.len());
+        if self.scrollback_offset > 0 {
+            self.scrollback_offset =
+                self.scrollback.len().min(self.scrollback_offset + 1);
+        }
+    }
 
-        self.clamp_rows(old_size.rows);
+    // ccnest patch: how many rows the scrollback can hold. a row of the width
+    // this grid was created with takes several rows on a narrower screen, so
+    // more of them are allowed there: about as much text, and memory, as
+    // before.
+    fn scrollback_limit(&self) -> usize {
+        let scaled = self.scrollback_len.saturating_mul(self.base_cols.into())
+            / usize::from(self.size.cols.max(1));
+        scaled.max(self.scrollback_len)
     }
 
     // ccnest patch: the part of `set_size` which fits the scroll region and
@@ -677,16 +757,8 @@ impl Grid {
             self.rows
                 .insert(usize::from(self.scroll_bottom) + 1, self.new_row());
             let removed = self.rows.remove(usize::from(self.scroll_top));
-            if self.scrollback_len > 0 && !self.scroll_region_active() {
-                self.scrollback.push_back(removed);
-                self.total_scrolled_off += 1;
-                while self.scrollback.len() > self.scrollback_len {
-                    self.scrollback.pop_front();
-                }
-                if self.scrollback_offset > 0 {
-                    self.scrollback_offset =
-                        self.scrollback.len().min(self.scrollback_offset + 1);
-                }
+            if !self.scroll_region_active() {
+                self.push_scrollback(removed);
             }
         }
     }
@@ -801,6 +873,17 @@ impl Grid {
             let mut prev_pos = self.pos;
             self.pos.col = 0;
             let scrolled = self.row_inc_scroll(1);
+            // ccnest patch: on a screen which is one row high the previous
+            // row is in the scrollback by now, if there is one.
+            if scrolled > prev_pos.row {
+                if let Some(row) = self.scrollback.back_mut() {
+                    row.wrap(wrap);
+                    if pad {
+                        row.set_wrap_pad();
+                    }
+                }
+                return;
+            }
             prev_pos.row -= scrolled;
             let new_pos = self.pos;
             let next = prev_pos.row + 1 == new_pos.row;

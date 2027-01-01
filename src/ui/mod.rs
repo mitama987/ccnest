@@ -1393,7 +1393,10 @@ impl<'a> Widget for PaneCells<'a> {
                     let bx = area.x + x;
                     let by = area.y + y;
                     let bcell = &mut buf[(bx, by)];
-                    if scratch.is_empty() {
+                    // 最終列に全角の 1 桁目だけが来たら (子の画面がまだ前の幅の
+                    // とき)、空白にする。置くと右の枠の列まではみ出す。
+                    let cut = x == area.width - 1 && cell.is_wide();
+                    if scratch.is_empty() || cut {
                         bcell.set_symbol(" ");
                     } else {
                         bcell.set_symbol(&scratch);
@@ -1487,6 +1490,42 @@ fn color_from(c: vt100::Color) -> Color {
 mod tests {
     use super::*;
     use ratatui::layout::Rect;
+
+    /// 子の画面がまだ前の幅のとき (分割・窓を縮めた直後の 1 フレーム)、ペインの
+    /// 最終列に全角の 1 桁目が来ることがある。そのまま置くと端末は右の枠の列まで
+    /// 使って描き、ratatui もその列を送らないので、枠線が欠ける。
+    #[test]
+    fn wide_char_on_the_last_column_does_not_eat_the_border() {
+        let mut parser = vt100::Parser::new(2, 20, 0);
+        parser.process("abcdefgh\x1b[44m日本\r\n\x1b[mabcdefg日本".as_bytes());
+        let parser = std::sync::Mutex::new(parser);
+        // 中身 9 桁 + 右の枠 1 桁。
+        let frame = Rect::new(0, 0, 10, 2);
+        let mut buf = Buffer::empty(frame);
+        for y in 0..2 {
+            buf[(9, y)].set_symbol("│");
+        }
+        PaneCells {
+            parser: &parser,
+            selection: None,
+        }
+        .render(Rect::new(0, 0, 9, 2), &mut buf);
+
+        assert_eq!(buf[(8, 0)].symbol(), " ");
+        assert_eq!(buf[(8, 0)].bg, Color::Indexed(4), "色は残す");
+        // 2 桁とも入る全角はそのまま。
+        assert_eq!(buf[(7, 1)].symbol(), "日");
+        let blank = Buffer::empty(frame);
+        let sent = blank.diff(&buf);
+        for y in 0..2 {
+            assert_eq!(buf[(9, y)].symbol(), "│", "y {y}");
+            assert!(
+                sent.iter()
+                    .any(|(cx, cy, c)| (*cx, *cy) == (9, y) && c.symbol() == "│"),
+                "枠の列が端末へ送られる: y {y}"
+            );
+        }
+    }
 
     /// v0.1.67: キー案内に Alt+↑↓ (全部のタブ) と Alt+←→ (🟨 のタブ) を出す。
     /// v0.1.68: 狭い窓で右が切れても前からの案内が見えるよう、末尾に置く。

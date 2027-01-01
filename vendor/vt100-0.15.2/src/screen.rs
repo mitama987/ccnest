@@ -858,6 +858,11 @@ impl Screen {
             .try_into()
             // width() can only return 0, 1, or 2
             .unwrap();
+        // ccnest patch: a wide character doesn't fit anywhere on a screen
+        // which is one column wide.
+        if width > size.cols {
+            return;
+        }
 
         // it doesn't make any sense to wrap if the last column in a row
         // didn't already have contents. don't try to handle the case where a
@@ -1187,8 +1192,12 @@ impl Screen {
         let visual_bell_count = self.visual_bell_count;
         let errors = self.errors;
         let reset_generation = self.reset_generation;
+        let base_cols = self.grid.base_cols();
 
         *self = Self::new(self.grid.size(), self.grid.scrollback_len());
+        // ccnest patch: the limit of the scrollback doesn't depend on how
+        // wide the screen was when it was reset.
+        self.grid.set_base_cols(base_cols);
 
         self.title = title;
         self.icon_name = icon_name;

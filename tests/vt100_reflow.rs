@@ -418,7 +418,8 @@ fn counter_never_falls_below_the_scrollback() {
         p.set_scrollback(4);
         p.set_size(3, cols);
         let s = p.screen();
-        assert!(s.scrollback_rows() <= 6, "{cols}");
+        let limit = 6.max(6 * 20 / usize::from(cols));
+        assert!(s.scrollback_rows() <= limit, "{cols}");
         assert!(s.scrollback() <= s.scrollback_rows(), "{cols}");
         assert!(
             s.total_scrolled_off() >= s.scrollback_rows() as u64,
@@ -457,7 +458,296 @@ fn only_a_width_change_bumps_the_generation() {
     assert_eq!(p.screen().reset_generation(), start + 2);
 }
 
+// -- 行数だけ変わる --
+
+/// 1 行に 1 つずつ、`from` から `to` までの番号の行。最後は改行しない。
+fn numbered(from: usize, to: usize) -> String {
+    let rows: Vec<String> = (from..=to).map(|i| format!("row{i:02}")).collect();
+    rows.join("\r\n")
+}
+
+#[test]
+fn fewer_rows_drop_the_blank_rows_below_the_cursor_first() {
+    let mut p = vt100::Parser::new(10, 20, 100);
+    p.process(numbered(1, 4).as_bytes());
+    p.set_size(5, 20);
+    assert_eq!(texts(&mut p), ["row01", "row02", "row03", "row04"]);
+    assert_eq!(p.screen().scrollback_rows(), 0);
+    assert_eq!(p.screen().total_scrolled_off(), 0);
+    assert_eq!(p.screen().cursor_position(), (3, 5));
+
+    // 空の行だけでは足りない分は、上の行が履歴へ行く。
+    p.set_size(3, 20);
+    assert_eq!(texts(&mut p), ["row01", "row02", "row03", "row04"]);
+    assert_eq!(row_text(p.screen(), 0), "row02");
+    assert_eq!(p.screen().scrollback_rows(), 1);
+    assert_eq!(p.screen().cursor_position(), (2, 5));
+}
+
+/// カーソルより上の空の行と、カーソルのある空の行は削らない。
+#[test]
+fn fewer_rows_keep_the_blank_row_of_the_cursor() {
+    let mut p = vt100::Parser::new(6, 20, 100);
+    p.process(b"a\r\nb\r\n\r\n");
+    p.set_size(2, 20);
+    assert_eq!(row_text(p.screen(), 0), "");
+    assert_eq!(p.screen().cursor_position(), (1, 0));
+    assert_eq!(p.screen().scrollback_rows(), 2);
+    p.process(b"c");
+    assert_eq!(texts(&mut p), ["a", "b", "", "c"]);
+}
+
+#[test]
+fn fewer_rows_send_the_top_rows_to_the_scrollback() {
+    let mut p = vt100::Parser::new(6, 20, 100);
+    p.process(numbered(1, 8).as_bytes());
+    assert_eq!(p.screen().scrollback_rows(), 2);
+    let generation = p.screen().reset_generation();
+    let abs_of_row08 = p.screen().total_scrolled_off() + 5;
+    // row07 の 3 文字目にカーソルを保存する。
+    p.process(b"\x1b[5;3H\x1b7\x1b[6;6H");
+
+    p.set_size(3, 20);
+    let all: Vec<String> = (1..=8).map(|i| format!("row{i:02}")).collect();
+    assert_eq!(texts(&mut p), all);
+    assert_eq!(row_text(p.screen(), 0), "row06");
+    assert_eq!(p.screen().scrollback_rows(), 5);
+    assert_eq!(p.screen().total_scrolled_off(), 5);
+    assert_eq!(p.screen().cursor_position(), (2, 5));
+    // 同じ行は、履歴から数えた番号も同じ (選択はずれない)。
+    assert_eq!(p.screen().total_scrolled_off() + 2, abs_of_row08);
+    assert_eq!(p.screen().reset_generation(), generation);
+    p.process(b"\x1b8X");
+    assert_eq!(row_text(p.screen(), 1), "roX07");
+}
+
+#[test]
+fn more_rows_add_blank_rows_below_and_pull_nothing_back() {
+    let mut p = vt100::Parser::new(3, 20, 100);
+    p.process(numbered(1, 6).as_bytes());
+    p.set_size(6, 20);
+    assert_eq!(p.screen().scrollback_rows(), 3);
+    assert_eq!(p.screen().total_scrolled_off(), 3);
+    let rows: Vec<String> = (0..6).map(|y| row_text(p.screen(), y)).collect();
+    assert_eq!(rows, ["row04", "row05", "row06", "", "", ""]);
+    assert_eq!(p.screen().cursor_position(), (2, 5));
+
+    // 減らして戻しても、抜けも重なりも無い。
+    for rows in [2, 6, 1, 4, 3, 9] {
+        p.set_size(rows, 20);
+        assert_eq!(squeezed(&mut p), numbered(1, 6).replace("\r\n", ""));
+        assert_eq!(p.screen().cursor_position().1, 5, "{rows}");
+    }
+}
+
+#[test]
+fn scrolled_view_keeps_its_top_row_when_only_the_rows_change() {
+    let mut p = vt100::Parser::new(5, 20, 100);
+    p.process(numbered(1, 20).as_bytes());
+    p.set_scrollback(8);
+    let top = row_text(p.screen(), 0);
+    assert_eq!(top, "row08");
+    for rows in [3, 1, 7, 2, 5] {
+        p.set_size(rows, 20);
+        assert_eq!(row_text(p.screen(), 0), top, "{rows}");
+    }
+    // 一番下を見ているときは、一番下のまま。
+    p.set_scrollback(0);
+    p.set_size(2, 20);
+    assert_eq!(p.screen().scrollback(), 0);
+    assert_eq!(row_text(p.screen(), 0), "row20");
+}
+
+/// カーソルが上のほうにあって下が埋まっているときも、残すのは下の行。
+#[test]
+fn fewer_rows_keep_the_bottom_rows_even_above_the_cursor() {
+    let mut p = vt100::Parser::new(5, 20, 100);
+    p.process(numbered(1, 5).as_bytes());
+    p.process(b"\x1b[1;3H");
+    p.set_size(3, 20);
+    assert_eq!(row_text(p.screen(), 0), "row03");
+    assert_eq!(p.screen().scrollback_rows(), 2);
+    assert_eq!(p.screen().cursor_position(), (0, 2));
+}
+
+/// スクロール領域が残っていても、行は失わない。領域は画面の中の番号のまま、
+/// 新しい高さに収める (アプリが大きさの変化を見て決め直すまでのつなぎ)。
+#[test]
+fn fewer_rows_with_a_scroll_region_lose_nothing() {
+    let mut p = vt100::Parser::new(6, 20, 100);
+    p.process(numbered(1, 6).as_bytes());
+    p.process(b"\x1b[2;5r\x1b[6;6H");
+    p.set_size(4, 20);
+    assert_eq!(squeezed(&mut p), numbered(1, 6).replace("\r\n", ""));
+    assert_eq!(p.screen().scrollback_rows(), 2);
+    assert_eq!(p.screen().cursor_position(), (3, 5));
+    // 領域は 2..=4 行目。その中で流れても、1 行目と履歴は動かない。
+    p.process(b"\r\nnew");
+    assert_eq!(row_text(p.screen(), 0), "row03");
+    assert_eq!(row_text(p.screen(), 3), "new");
+    assert_eq!(p.screen().scrollback_rows(), 2);
+
+    // 領域がまるごと画面の外へ出たら、画面全体に戻る。
+    let mut p = vt100::Parser::new(6, 20, 100);
+    p.process(numbered(1, 6).as_bytes());
+    p.process(b"\x1b[5;6r\x1b[6;6H");
+    p.set_size(3, 20);
+    p.process(b"\r\nrow07");
+    assert_eq!(squeezed(&mut p), numbered(1, 7).replace("\r\n", ""));
+}
+
+/// 代替画面は今までどおり上を残す。裏の本画面は下を残し、何も失わない。
+#[test]
+fn fewer_rows_still_cut_the_bottom_of_the_alternate_screen() {
+    let mut p = vt100::Parser::new(5, 20, 100);
+    p.process(numbered(1, 5).as_bytes());
+    p.process(b"\x1b[?1049h\x1b[H");
+    p.process(numbered(11, 15).as_bytes());
+    p.set_size(3, 20);
+    let rows: Vec<String> = (0..3).map(|y| row_text(p.screen(), y)).collect();
+    assert_eq!(rows, ["row11", "row12", "row13"]);
+    assert_eq!(p.screen().total_scrolled_off(), 0);
+    p.process(b"\x1b[?1049l");
+    assert_eq!(squeezed(&mut p), numbered(1, 5).replace("\r\n", ""));
+    assert_eq!(p.screen().cursor_position(), (2, 5));
+
+    // 履歴を持たない画面も今までどおり。
+    let mut p = vt100::Parser::new(5, 20, 0);
+    p.process(numbered(1, 5).as_bytes());
+    p.set_size(3, 20);
+    assert_eq!(texts(&mut p), ["row01", "row02", "row03"]);
+}
+
+// -- 履歴の上限 --
+
+#[test]
+fn a_narrow_screen_keeps_more_rows() {
+    // 40 桁で 10 行 = 20 桁なら 20 行。
+    let mut p = vt100::Parser::new(3, 40, 10);
+    for i in 0..10 {
+        p.process(format!("{i:02}{}\r\n", "x".repeat(36)).as_bytes());
+    }
+    assert_eq!(p.screen().scrollback_rows(), 8);
+    let before = squeezed(&mut p);
+    // 幅を変えたときの押し出し。履歴の 8 行が 16 行に、画面から 2 行。
+    p.set_size(3, 20);
+    assert_eq!(p.screen().scrollback_rows(), 18);
+    assert_eq!(squeezed(&mut p), before);
+}
+
+#[test]
+fn the_limit_follows_the_width_while_scrolling() {
+    let feed = |p: &mut vt100::Parser| {
+        for i in 0..60 {
+            p.process(format!("{i:02}\r\n").as_bytes());
+        }
+    };
+    let mut p = vt100::Parser::new(3, 40, 10);
+    p.set_size(3, 20);
+    feed(&mut p);
+    assert_eq!(p.screen().scrollback_rows(), 20);
+    // 作ったときより広くしても、もとの行数は下回らない。
+    p.set_size(3, 80);
+    assert_eq!(p.screen().scrollback_rows(), 10);
+    // 残るのは新しいほう。
+    p.set_scrollback(10);
+    assert_eq!(row_text(p.screen(), 0), "48");
+    feed(&mut p);
+    assert_eq!(p.screen().scrollback_rows(), 10);
+
+    // ESC c で作り直しても、「作ったときの幅」は最初のまま。
+    let mut p = vt100::Parser::new(3, 40, 10);
+    p.set_size(3, 20);
+    p.process(b"\x1bc");
+    feed(&mut p);
+    assert_eq!(p.screen().scrollback_rows(), 20);
+    p.set_size(3, 40);
+    feed(&mut p);
+    assert_eq!(p.screen().scrollback_rows(), 10);
+}
+
+// -- 前からあった落ち方 --
+
+/// 保存したカーソルが画面の外に残り、ESC 8 のあとの 1 文字で落ちていた。
+#[test]
+fn restoring_a_cursor_saved_before_the_shrink_does_not_panic() {
+    for alt in ["", "\x1b[?1049h"] {
+        for scrollback in [0, 100] {
+            for (rows, cols) in [(4, 20), (10, 5), (4, 5), (1, 1)] {
+                let mut p = vt100::Parser::new(10, 20, scrollback);
+                p.process(alt.as_bytes());
+                p.process(b"\x1b[10;20H\x1b7\x1b[H");
+                p.set_size(rows, cols);
+                p.process(b"\x1b8");
+                let (y, x) = p.screen().cursor_position();
+                assert!(y < rows && x < cols, "{alt:?} {rows}x{cols}: {y},{x}");
+                p.process(b"\x1b[P\x1b[@x\xe6\x97\xa5y");
+            }
+        }
+    }
+}
+
+/// 1 行だけの画面で折り返すと、前の行はもう履歴にある。そこへ印を付ける。
+#[test]
+fn wrapping_on_a_one_row_screen_does_not_panic() {
+    for scrollback in [0, 100] {
+        let mut p = vt100::Parser::new(1, 5, scrollback);
+        p.process("abcdefghi日本".as_bytes());
+        if scrollback > 0 {
+            assert_eq!(texts(&mut p), ["abcde", "fghi", "日本"]);
+            p.set_size(1, 30);
+            // 画面の 1 行目との境目だけは切れたまま。
+            assert_eq!(texts(&mut p), ["abcdefghi", "日本"]);
+        } else {
+            assert_eq!(texts(&mut p), ["日本"]);
+        }
+    }
+}
+
+/// 幅 1 桁に全角は入らない。落ちずに読み飛ばす。
+#[test]
+fn a_wide_char_on_a_one_column_screen_does_not_panic() {
+    for alt in ["", "\x1b[?1049h"] {
+        let mut p = vt100::Parser::new(3, 1, 100);
+        p.process(alt.as_bytes());
+        p.process("日a本b語\u{3099}".as_bytes());
+        assert_eq!(row_text(p.screen(), 0), "a", "{alt:?}");
+        assert!(row_text(p.screen(), 1).starts_with('b'), "{alt:?}");
+        // 広げればまた書ける。
+        p.set_size(3, 10);
+        p.process("\x1b[3;1H日本".as_bytes());
+        assert_eq!(row_text(p.screen(), 2), "日本", "{alt:?}");
+    }
+}
+
 // -- 乱数・端の大きさ --
+
+#[test]
+fn random_writes_and_sizes_lose_nothing() {
+    let mut rng = Rng(0x5851_f42d_4c95_7f2d);
+    for round in 0..60 {
+        let mut p = vt100::Parser::new(6, 40, 100_000);
+        let mut expected = String::new();
+        for _ in 0..30 {
+            let line = rng.line(90);
+            expected.push_str(&line.replace(' ', ""));
+            p.process(line.as_bytes());
+            p.process(b"\r\n");
+            let cols = match rng.below(3) {
+                0 => 2 + rng.below(90) as u16,
+                _ => p.screen().size().1,
+            };
+            let rows = 1 + rng.below(12) as u16;
+            p.set_scrollback(rng.below(5) as usize);
+            p.set_size(rows, cols);
+            assert_eq!(squeezed(&mut p), expected, "round {round}");
+            assert_no_wide_in_last_column(&mut p);
+            let s = p.screen();
+            assert!(s.cursor_position().0 < rows, "round {round}");
+            assert!(s.total_scrolled_off() >= s.scrollback_rows() as u64);
+        }
+    }
+}
 
 #[test]
 fn random_widths_return_to_the_same_screen() {
@@ -518,22 +808,69 @@ fn one_column_does_not_panic() {
     }
 }
 
+/// 幅を変えるのにかかる時間。本物のペインと同じ大きさの、いっぱいの履歴で測る。
+/// `cargo test --release --test vt100_reflow -- --ignored reflow_perf --nocapture`
+#[test]
+#[ignore = "時間を測るだけ (release で動かす)"]
+fn reflow_perf() {
+    let line = "日本語の文字と ascii の混ざった行。".repeat(8);
+    let long: String = line.chars().take(80).collect();
+    // 全部の行が長い / 半分は短い。
+    for (what, short_every) in [("long", usize::MAX), ("half short", 2)] {
+        let mut p = vt100::Parser::new(40, 140, 2000);
+        for i in 0..2100 {
+            if i % short_every == 1 {
+                p.process(b"short\r\n");
+            } else {
+                p.process(format!("{i:04}{long}\r\n").as_bytes());
+            }
+        }
+        assert_eq!(p.screen().scrollback_rows(), 2000);
+        let mut times = [vec![], vec![]];
+        for _ in 0..200 {
+            for (times, cols) in times.iter_mut().zip([90, 140]) {
+                let start = std::time::Instant::now();
+                p.set_size(40, cols);
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        println!("{what}: {} rows after", p.screen().scrollback_rows());
+        for (times, to) in times.iter_mut().zip(["140->90", "90->140"]) {
+            // 1 回目だけは 2000 行が全部長いまま (狭くすると上限からあふれる)。
+            println!("{what} {to}: first {:.2} ms", times[0]);
+            times.sort_by(f64::total_cmp);
+            println!(
+                "{what} {to}: avg {:.2} ms, median {:.2} ms, max {:.2} ms",
+                times.iter().sum::<f64>() / times.len() as f64,
+                times[times.len() / 2],
+                times[times.len() - 1],
+            );
+        }
+    }
+}
+
 // -- 本物の ConPTY のバイト --
 
-/// `tests/fixtures/resize/<name>.bin` を流す。大きさを変える所ごとに、`set_size` の
-/// 直後に `on_resize(parser, 次の resize までのバイト)` を呼ぶ。`upto` 回目の resize の
-/// 手前で止める。
-fn replay(
-    name: &str,
-    upto: usize,
-    mut on_resize: impl FnMut(usize, &mut vt100::Parser, &[u8]),
-) -> vt100::Parser {
+/// 記録の全部。
+const ALL: [&str; 7] = [
+    "fake-cols",
+    "fake-rows",
+    "fake-both",
+    "fake-short-rows",
+    "fake-alt",
+    "real",
+    "direct",
+];
+
+/// `tests/fixtures/resize/<name>.bin` の中身と、大きさを変えた所 (そこまでのバイト数,
+/// 行, 桁) の並び。
+fn load(name: &str) -> (Vec<u8>, Vec<(usize, u16, u16)>) {
     let path = format!(
         "{}/tests/fixtures/resize/{name}.bin",
         env!("CARGO_MANIFEST_DIR")
     );
     let bytes = std::fs::read(&path).unwrap();
-    let events: Vec<(usize, u16, u16)> = std::fs::read_to_string(format!("{path}.events"))
+    let events = std::fs::read_to_string(format!("{path}.events"))
         .unwrap()
         .lines()
         .map(|l| {
@@ -546,6 +883,18 @@ fn replay(
             )
         })
         .collect();
+    (bytes, events)
+}
+
+/// 記録を流す。大きさを変える所ごとに、`set_size` の直後に
+/// `on_resize(何回目か, parser, 次の resize までのバイト)` を呼ぶ。`upto` 回目の resize
+/// まで流して止める。
+fn replay(
+    name: &str,
+    upto: usize,
+    mut on_resize: impl FnMut(usize, &mut vt100::Parser, &[u8]),
+) -> vt100::Parser {
+    let (bytes, events) = load(name);
     let mut p = vt100::Parser::new(INITIAL.0, INITIAL.1, 2000);
     p.process(&bytes[..events[0].0]);
     for (i, &(at, rows, cols)) in events.iter().enumerate().take(upto) {
@@ -586,18 +935,63 @@ fn fixture_width_change_keeps_every_line_once() {
     assert!(whole >= 29, "{whole}");
 }
 
+/// 高さだけ・両方を変えても、偽 claude の行が全部、抜けも重なりも無く並ぶ。
+#[test]
+fn fixture_row_change_keeps_every_line_once() {
+    for (name, lines) in [("fake-rows", 60), ("fake-both", 60), ("fake-short-rows", 8)] {
+        let expected: String = (1..=lines).map(stub_line).chain(["READY".into()]).collect();
+        for upto in 2..=3 {
+            let mut p = replay(name, upto, |_, _, _| {});
+            assert!(squeezed(&mut p) == expected, "{name} upto {upto}");
+            assert_no_wide_in_last_column(&mut p);
+        }
+    }
+}
+
+/// 全部の記録で、大きさを変えた瞬間に何も消えず、増えもしない。
+#[test]
+fn fixtures_lose_nothing_at_the_moment_of_a_resize() {
+    for name in ALL {
+        if name == "fake-alt" {
+            continue; // 代替画面は切り詰める
+        }
+        let (bytes, events) = load(name);
+        let mut p = vt100::Parser::new(INITIAL.0, INITIAL.1, 2000);
+        let mut at = 0;
+        for (i, (end, rows, cols)) in events.into_iter().enumerate() {
+            p.process(&bytes[at..end]);
+            let before = squeezed(&mut p);
+            p.set_size(rows, cols);
+            assert!(squeezed(&mut p) == before, "{name} resize {i}");
+            at = end;
+        }
+    }
+}
+
+/// 本物の claude の返答【01】〜【40】は、どこかに必ず 1 回は残る。2 回以上出るのは
+/// Claude Code が履歴の分まで書き直すためで、不具合として扱わない。
+#[test]
+fn fixture_real_reply_has_no_missing_item() {
+    // 高さだけ縮めた所では、Claude Code が 1 行少なく書き直すので、画面の一番上の
+    // 1 行が上書きで消える。広げると戻る (ccnest なしでも同じ)。
+    let overwritten = [("real", 4, 35), ("direct", 3, 38)];
+    for name in ["real", "direct"] {
+        for upto in 1..=load(name).1.len() {
+            let all = squeezed(&mut replay(name, upto, |_, _, _| {}));
+            for i in 1..=40 {
+                assert!(
+                    all.contains(&format!("【{i:02}】")) || overwritten.contains(&(name, upto, i)),
+                    "{name} upto {upto} item {i}"
+                );
+            }
+        }
+    }
+}
+
 /// 全部の記録を最後まで流しても落ちず、行の番号の数え方も崩れない。
 #[test]
 fn fixtures_replay_to_the_end() {
-    for name in [
-        "fake-cols",
-        "fake-rows",
-        "fake-both",
-        "fake-short-rows",
-        "fake-alt",
-        "real",
-        "direct",
-    ] {
+    for name in ALL {
         let mut p = replay(name, usize::MAX, |_, p, _| {
             assert_no_wide_in_last_column(p);
             let s = p.screen();
@@ -610,11 +1004,21 @@ fn fixtures_replay_to_the_end() {
 /// 折り返し直した画面とカーソルが、ConPTY の描き直しの 1 枚目とそろう。
 #[test]
 fn fixture_reflow_agrees_with_the_conpty_repaint() {
-    for (name, events) in [("fake-cols", 1..3), ("real", 1..3)] {
-        replay(name, 3, |i, p, bytes| {
-            if !events.contains(&i) {
+    // fake-alt は代替画面、direct の ConPTY は画面を描き直さずに素通しする。
+    for name in [
+        "fake-cols",
+        "fake-rows",
+        "fake-both",
+        "fake-short-rows",
+        "real",
+    ] {
+        let mut compared = 0;
+        replay(name, usize::MAX, |i, p, bytes| {
+            // 1 つ目は起動した直後の大きさ合わせ。まだ何も描いていない。
+            if i == 0 {
                 return;
             }
+            compared += 1;
             let show = b"\x1b[?25h";
             let end = bytes.windows(show.len()).position(|w| w == show).unwrap();
             let screen = |p: &vt100::Parser| {
@@ -631,5 +1035,6 @@ fn fixture_reflow_agrees_with_the_conpty_repaint() {
             }
             assert_eq!(ours.1, theirs.1, "{name} resize {i} cursor");
         });
+        assert_eq!(compared, load(name).1.len() - 1, "{name}");
     }
 }
