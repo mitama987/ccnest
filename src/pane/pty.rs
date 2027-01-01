@@ -115,7 +115,10 @@ impl PtyHandle {
         let Ok(guard) = self.inner.lock() else {
             return false;
         };
-        guard
+        // 位置は送る前に取る。送ったあとだと、先に届いた描き直しの分だけ後ろへずれる。
+        let dump = pty_dump_mode();
+        let dump_offset = dump.offset();
+        let sent = guard
             .master
             .resize(PtySize {
                 rows,
@@ -123,7 +126,11 @@ impl PtyHandle {
                 pixel_width: 0,
                 pixel_height: 0,
             })
-            .is_ok()
+            .is_ok();
+        if sent {
+            dump.write_resize(dump_offset, rows, cols);
+        }
+        sent
     }
 
     /// 子プロセスを子孫ごと終了させる。portable-pty の `Child::kill` は直下の子
@@ -321,7 +328,8 @@ enum PtyDumpMode {
     EscapedLog,
     /// `CCNEST_PTY_DUMP=<path>`。全ペインの ConPTY 出力の生バイトをそのまま
     /// `<path>` に追記する (テストの fixture に起こしやすい)。DSR 等への返信は
-    /// 子への入力なので書かない。
+    /// 子への入力なので書かない。ペインの大きさを送るたびに `<path>.events` へ
+    /// 「そこまでに `<path>` へ書いたバイト数 resize 行x桁」を 1 行足す。
     RawFile(std::path::PathBuf),
 }
 
@@ -331,6 +339,30 @@ impl PtyDumpMode {
             None => Self::Off,
             Some(v) if matches!(v.trim(), "" | "1" | "true" | "on") => Self::EscapedLog,
             Some(v) => Self::RawFile(std::path::PathBuf::from(v)),
+        }
+    }
+
+    /// いままでに生バイトのファイルへ書いた長さ。RawFile 以外は None。
+    fn offset(&self) -> Option<u64> {
+        match self {
+            Self::RawFile(path) => Some(std::fs::metadata(path).map_or(0, |m| m.len())),
+            Self::Off | Self::EscapedLog => None,
+        }
+    }
+
+    /// 大きさを送った記録を `<path>.events` に 1 行足す (`offset` は送る直前の値)。
+    fn write_resize(&self, offset: Option<u64>, rows: u16, cols: u16) {
+        let (Self::RawFile(path), Some(offset)) = (self, offset) else {
+            return;
+        };
+        let mut events = path.clone().into_os_string();
+        events.push(".events");
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(events)
+        {
+            let _ = writeln!(f, "{offset} resize {rows}x{cols}");
         }
     }
 
@@ -381,12 +413,16 @@ impl PtyDumpMode {
 /// (と DSR 等への返信) を記録する診断用 (`PtyDumpMode`)。未設定なら OnceLock
 /// 判定のみでゼロコスト。
 fn dump_pty_bytes(kind: &str, bytes: &[u8]) {
+    pty_dump_mode().write(kind, bytes);
+}
+
+/// 起動時の `CCNEST_PTY_DUMP` (最初に呼ばれたときに 1 回だけ読む)。
+fn pty_dump_mode() -> &'static PtyDumpMode {
     use std::sync::OnceLock;
     static MODE: OnceLock<PtyDumpMode> = OnceLock::new();
     MODE.get_or_init(|| {
         PtyDumpMode::from_env_value(std::env::var("CCNEST_PTY_DUMP").ok().as_deref())
     })
-    .write(kind, bytes);
 }
 
 /// Look for terminal queries in recently-received bytes and return the bytes
@@ -495,6 +531,37 @@ mod tests {
         want.extend_from_slice("日本語\r\n".as_bytes());
         assert_eq!(got, want, "raw dump holds only the output bytes, unescaped");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `<path>.events` の 1 行は「resize を送る直前までに <path> へ書いたバイト数」。
+    #[test]
+    fn pty_dump_raw_file_records_resizes_with_the_byte_offset() {
+        let dir = std::env::temp_dir().join(format!("ccnest-dump-ev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("raw.bin");
+        let mode = PtyDumpMode::RawFile(path.clone());
+        let before_any_output = mode.offset();
+        mode.write_resize(before_any_output, 40, 140);
+        mode.write("out", b"0123456789");
+        let at = mode.offset();
+        // ConPTY の描き直しが、記録より先に reader へ届いても位置はずれない。
+        mode.write("out", b"repaint");
+        mode.write_resize(at, 30, 100);
+        let got = std::fs::read_to_string(dir.join("raw.bin.events")).expect("events file");
+        assert_eq!(got, "0 resize 40x140\n10 resize 30x100\n");
+        assert_eq!(
+            std::fs::read(&path).expect("dump file"),
+            b"0123456789repaint",
+            "resizes never go into the byte dump itself"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pty_dump_has_no_resize_offset_unless_it_is_a_raw_file() {
+        assert_eq!(PtyDumpMode::Off.offset(), None);
+        assert_eq!(PtyDumpMode::EscapedLog.offset(), None);
     }
 
     #[test]
